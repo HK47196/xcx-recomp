@@ -565,6 +565,65 @@ static int test_textures(pool_t *tpool, pool_t *phys) {
     VkImage live_img = live ? live->image : VK_NULL_HANDLE;
     const VkTexImage *slot = vk_texture_by_id(5, NULL, NULL);
     GCHECK(live && slot && slot->image == live_img, "slot 5 does not follow the live texture at its storage");
+    // A newer different-shape slot at recycled storage must not resolve to an older un-finalized live entry
+    VkTexCensus c0, c1;
+    vk_texture_census(&c0);
+    tex_t b3 = make_tex(tpool, 0x40000, 0x42, 32, 24, 1, 5);
+    vk_texture_register(6, &b3, NULL);
+    const VkTexImage *slot6 = vk_texture_by_id(6, NULL, NULL);
+    vk_texture_census(&c1);
+    GCHECK(slot6 && slot6->image != live_img && slot6->format == VK_FORMAT_BC1_RGBA_UNORM_BLOCK &&
+           slot6->width == 32 && slot6->height == 24 && c1.released == c0.released + 1,
+           "slot 6 resolved to stale un-finalized texture or failed to release it");
+    // Finalized slot 5 must re-resolve cleanly to newer b3 after b2 was marked released
+    const VkTexImage *slot5b = vk_texture_by_id(5, NULL, NULL);
+    GCHECK(slot5b && slot5b->image == slot6->image, "slot 5 did not redirect to replacement texture");
+    // Swizzle-only alias still shares the live image and applies the slot's swizzle
+    tex_t b3_swz = b3;
+    b3_swz.serial = 6;
+    b3_swz.d.swizzle_r = NVN_TEXTURE_SWIZZLE_R, b3_swz.d.swizzle_g = NVN_TEXTURE_SWIZZLE_G;
+    b3_swz.d.swizzle_b = NVN_TEXTURE_SWIZZLE_B, b3_swz.d.swizzle_a = NVN_TEXTURE_SWIZZLE_ONE;
+    vk_texture_register(7, &b3_swz, NULL);
+    view_t sv = {0};
+    int shv = 0;
+    const VkTexImage *slot7 = vk_texture_by_id(7, &sv, &shv);
+    GCHECK(slot7 && slot7->image == slot6->image && shv && sv.set_swizzle && sv.swz[3] == NVN_TEXTURE_SWIZZLE_ONE,
+           "slot 7 did not alias live image with slot swizzle");
+    // Linear stride mismatch (LINEAR 32B align vs LINEAR_RENDER_TARGET 128B align) is not same_shape
+    tex_t lin_a = make_tex(tpool, 0x60000, 0x25, 40, 16, 1, 7);
+    lin_a.d.flags = NVN_TEXTURE_FLAGS_LINEAR;
+    nvn_tex_layout(&lin_a.d, &lin_a.L);
+    vk_texture_register(8, &lin_a, NULL);
+    const VkTexImage *slot8 = vk_texture_by_id(8, NULL, NULL);
+    tex_t lin_b = make_tex(tpool, 0x60000, 0x25, 40, 16, 1, 8);
+    lin_b.d.flags = NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET;
+    nvn_tex_layout(&lin_b.d, &lin_b.L);
+    vk_texture_register(9, &lin_b, NULL);
+    const VkTexImage *slot9 = vk_texture_by_id(9, NULL, NULL);
+    GCHECK(slot8 && slot9 && slot9->image != slot8->image, "linear stride mismatch treated as same_shape");
+    // Mirrored texture with gpu_owned = 1 must not be released by a newer different-shape entry
+    tex_t g2 = make_tex(tpool, 0x70000, 0x25, 32, 32, 1, 9);
+    vk_texture_gpu_written(&g2);
+    vk_texture_census(&c0);
+    tex_t g3 = make_tex(tpool, 0x70000, 0x42, 16, 16, 1, 10);
+    vk_texture_register(10, &g3, NULL);
+    const VkTexImage *slot10 = vk_texture_by_id(10, NULL, NULL);
+    vk_texture_census(&c1);
+    GCHECK(slot10 && slot10->format == VK_FORMAT_BC1_RGBA_UNORM_BLOCK && c1.released == c0.released,
+           "gpu_owned mirrored entry was unexpectedly released");
+    // Simultaneous alias-compatible formats (RGBA8 vs RGBA8_SRGB) stay live and do not hijack each other
+    tex_t al_a = make_tex(tpool, 0x80000, 0x25, 32, 32, 1, 11);
+    vk_texture_register(11, &al_a, NULL);
+    const VkTexImage *slot11 = vk_texture_by_id(11, NULL, NULL);
+    vk_texture_census(&c0);
+    tex_t al_b = make_tex(tpool, 0x80000, NVN_FORMAT_RGBA8_SRGB, 32, 32, 1, 12);
+    vk_texture_register(12, &al_b, NULL);
+    const VkTexImage *slot12 = vk_texture_by_id(12, NULL, NULL);
+    const VkTexImage *slot11b = vk_texture_by_id(11, NULL, NULL);
+    vk_texture_census(&c1);
+    GCHECK(slot11 && slot12 && slot11b && slot11b->image == slot11->image && slot12->image != slot11->image &&
+           slot12->format == VK_FORMAT_R8G8B8A8_SRGB && c1.released == c0.released,
+           "simultaneous alias-compatible formats failed to stay live independently");
     samp_par sp;
     memset(&sp, 0, sizeof sp);
     sp.minf = NVN_MIN_FILTER_LINEAR_MIPMAP_LINEAR, sp.magf = NVN_MAG_FILTER_LINEAR, sp.ws = sp.wt = sp.wr = NVN_WRAP_MODE_REPEAT;
@@ -572,8 +631,10 @@ static int test_textures(pool_t *tpool, pool_t *phys) {
     vk_sampler_register(0, &sp);
     VkSampler s0 = vk_sampler_by_id(0), s1 = vk_sampler_for(&sp);
     GCHECK(s0 && s0 == s1 && !vk_sampler_by_id(1), "sampler slots");
-    g_gpu_checks += 7;
-    vk_texture_release(&t), vk_texture_release(&b2), vk_texture_release(&g);
+    g_gpu_checks += 14;
+    vk_texture_release(&t), vk_texture_release(&b2), vk_texture_release(&b3), vk_texture_release(&g);
+    vk_texture_release(&lin_a), vk_texture_release(&lin_b), vk_texture_release(&g2), vk_texture_release(&g3);
+    vk_texture_release(&al_a), vk_texture_release(&al_b);
     for (int i = 0; i < 4; i++) free(lin[i]), free(bl[i]);
     free(gl[0]);
     uint64_t images, ups, reups;

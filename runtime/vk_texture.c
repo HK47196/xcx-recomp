@@ -204,11 +204,19 @@ static int same_but_swizzle(const TexKey *a, const TexKey *b) {
     return !memcmp(&x, &y, sizeof x);
 }
 
-// Keys of the same storage, target, format and geometry, whatever their flags and swizzle.
+// Keys of the same storage, target, format, geometry and effective storage layout, whatever their other flags and swizzle.
 static int same_shape(const TexKey *a, const TexKey *b) {
     const nvn_texdesc *x = &a->d, *y = &b->d;
-    return a->addr == b->addr && x->target == y->target && x->format == y->format && x->samples == y->samples &&
-           x->width == y->width && x->height == y->height && x->depth == y->depth && x->levels == y->levels;
+    if (a->addr != b->addr || x->target != y->target || x->format != y->format || x->samples != y->samples ||
+        x->width != y->width || x->height != y->height || x->depth != y->depth || x->levels != y->levels)
+        return 0;
+    int lx = nvn_tex_is_linear(x);
+    if (lx != nvn_tex_is_linear(y)) return 0;
+    if (lx) return nvn_tex_linear_stride(x) == nvn_tex_linear_stride(y);
+    nvn_texlayout ax, ay;
+    nvn_tex_layout(x, &ax);
+    nvn_tex_layout(y, &ay);
+    return ax.tileH == ay.tileH && ax.tileD == ay.tileD && ax.size == ay.size;
 }
 
 // MNG nvn_mtl.m tex_mirrored: textures whose content the CPU provides in pool memory. Display, compressible, zcull,
@@ -980,13 +988,28 @@ static Tex *entry_of(const tex_t *t) {
         }
         if (!(e = create_tex(t, &k, tex_alias, 0))) return NULL;
         perf_count(PERF_CNT_TEX_NEW);
-        // released entries of another descriptor at this address are replaced by the new one; a live one holding
-        // GPU-written content is the alias source, preferring the one that differs only in swizzle (same_but_swizzle)
+        // Released entries of another descriptor at this address are replaced by the new one; older un-finalized
+        // CPU-mirrored entries of an incompatible shape at recycled storage are marked released (left allocated for
+        // the current command/pass and reclaimed later). Sweep on each release to keep the released cache budget.
+        // Do this in two passes so sweep_released() cannot destroy an already-released entry ahead of nx.
+        for (Tex *p = nvn_hm_get(&by_addr, &k.addr), *nx; p; p = nx) {
+            nx = p->next_at;
+            if (p->released) destroy_tex(p);
+        }
         int alias = 0;
         Tex *src = NULL;
         for (Tex *p = nvn_hm_get(&by_addr, &k.addr), *nx; p; p = nx) {
             nx = p->next_at;
-            if (p->released) { destroy_tex(p); continue; }
+            if (e->pub.mirrored && p->pub.mirrored && !p->pub.gpu_owned &&
+                e->t.serial && p->t.serial && p->t.serial < e->t.serial &&
+                !same_shape(&p->key, &k) && !alias_compatible(e, p)) {
+                p->released = 1;
+                nreleased++;
+                rel_append(p);
+                tex_gen_bump(k.addr);
+                sweep_released();
+                continue;
+            }
             alias = 1;
             if (tex_alias && (!src || (same_but_swizzle(&p->key, &k) && !same_but_swizzle(&src->key, &k))) &&
                 alias_compatible(e, p) && alias_has_gpu_content(p))
@@ -1020,7 +1043,7 @@ static Tex *entry_of(const tex_t *t) {
         __atomic_store_n(&e->wb_count, 0, __ATOMIC_RELAXED);
         e->released = 0, nreleased--, rel_unlink(e), tex_gen_bump(k.addr);
     }
-    e->t = *t;
+    if (!e->t.serial || t->serial >= e->t.serial) e->t = *t;
     return e;
 }
 
@@ -1232,9 +1255,12 @@ static Tex *slot_resolve(TexSlot *s, view_t *view, int *has_view) {
         e = NULL;
         for (Tex *p = nvn_hm_get(&by_addr, &k.addr); p; p = p->next_at) {
             if (p->released) continue;
-            if (!any) any = p;
             if (same_but_swizzle(&p->key, &k)) { e = p; break; }
             if (!shape && same_shape(&p->key, &k)) shape = p;
+            // Follow a different-shape live entry only when it is newer than this slot's texture (for transient targets
+            // replaced at the same storage without re-registering the slot). An older un-finalized entry at a recycled
+            // pool address must not hijack a newly registered texture before entry_of() creates its image.
+            if ((!s->t.serial || p->t.serial > s->t.serial) && (!any || p->t.serial > any->t.serial)) any = p;
         }
         if (!e) e = shape ? shape : any ? any : own;
     }
