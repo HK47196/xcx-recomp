@@ -1528,7 +1528,14 @@ static void mirror_retire(void *arg) {
 #define COW_RECENT 4     // a pool synced by one of the last this many replayed submissions is protected
 #define COW_WRITTEN 8    // in its regions stamped within this many submissions
 #define STG_CHUNK (8ull << 20)
-typedef struct CowStg { struct CowStg *next; VkBuffer buf; VmaAllocation alloc; uint8_t *map; uint64_t used; } CowStg;
+typedef struct CowStg {
+    struct CowStg *next;
+    VkBuffer buf;
+    VmaAllocation alloc;
+    uint8_t *map;
+    uint64_t used, flushed;
+    uint8_t rebar;
+} CowStg;
 typedef struct { PoolRec *r; CowStg *st; uint64_t src, off, size; } CowRange;
 static uint32_t cow_cur;                 // replay: the copy-on-write number of the submission being recorded, 0 none
 static CowStg *stg_free, *stg_cur, *stg_used;   // stg_lock; replay: the current chunk; chunks used this submission
@@ -1560,7 +1567,85 @@ static void wb_prune(void) {   // replay
     nwbe = k;
 }
 static volatile int64_t cow_wb_skips, cow_stage_ns;   // write-back cuts; replay time in cow_stage
-static volatile int64_t cow_pool_wait, cow_sub_n, cow_sub_ns, cow_rd[3], cow_rd_bytes, cow_nostg, stg_chunks;
+static volatile int64_t cow_pool_wait, cow_sub_n, cow_sub_ns, cow_rd[3], cow_rd_bytes, cow_nostg, stg_chunks, stg_rebar_chunks;
+
+// ReBAR (DEVICE_LOCAL | HOST_VISIBLE over >= 2 GiB VRAM heap): mirror staging chunks write straight to mapped VRAM
+// while under 75% of budget, skipping host->VRAM transfer overhead on discrete GPUs like RDNA2/3. Allocated from a
+// dedicated bounded VmaPool (excluded from vk_headroom) so staging neither pins 256-512 MiB default blocks nor hits
+// VmaBlockVector mutex stalls on the game thread.
+#define REBAR_BLOCK (32ull << 20)
+#define REBAR_MAX_BLOCKS 4
+static PlatMutex rebar_lock = PLAT_MUTEX_INIT;
+static int rebar_init, rebar_avail;
+static uint32_t rebar_type, rebar_heap;
+static uint64_t rebar_heap_bytes;
+static VmaPool rebar_pool;
+
+static int rebar_setup(const VkCtx *c) {
+    if (__atomic_load_n(&rebar_init, __ATOMIC_ACQUIRE)) return rebar_avail;
+    plat_mutex_lock(&rebar_lock);
+    if (!rebar_init) {
+        const char *e = cfg_get("XCX_REBAR_STAGING");
+        int knob = !(e && !strcmp(e, "0"));
+        int low = cfg_low_memory();
+        int found = 0, best_uncached = -1;
+        uint32_t best_type = 0, best_heap = 0;
+        uint64_t best_bytes = 0;
+        for (uint32_t t = 0; knob && !low && t < c->mem_props.memoryTypeCount; t++) {
+            VkMemoryPropertyFlags f = c->mem_props.memoryTypes[t].propertyFlags;
+            if ((f & (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) !=
+                (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
+                continue;
+            uint32_t h = c->mem_props.memoryTypes[t].heapIndex;
+            uint64_t hs = c->mem_props.memoryHeaps[h].size;
+            if (c->vram_limit && h == c->vram_limit_heap && c->vram_limit < hs) hs = c->vram_limit;
+            if (hs < (2ull << 30)) continue;
+            int uncached = (f & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) == 0;
+            if (!found || uncached > best_uncached || (uncached == best_uncached && hs > best_bytes)) {
+                found = 1, best_uncached = uncached, best_type = t, best_heap = h, best_bytes = hs;
+            }
+        }
+        if (found) {
+            vk_headroom_ignore(best_type);
+            VmaPoolCreateInfo pi = {.memoryTypeIndex = best_type,
+                                    .flags = VMA_POOL_CREATE_IGNORE_BUFFER_IMAGE_GRANULARITY_BIT,
+                                    .blockSize = REBAR_BLOCK,
+                                    .maxBlockCount = REBAR_MAX_BLOCKS};
+            if (vmaCreatePool(c->vma, &pi, &rebar_pool) == VK_SUCCESS) {
+                rebar_type = best_type, rebar_heap = best_heap, rebar_heap_bytes = best_bytes;
+                rebar_avail = 1;
+            } else {
+                rebar_pool = NULL, rebar_avail = 0;
+            }
+        } else {
+            rebar_avail = 0, rebar_heap_bytes = 0;
+        }
+        if (!knob) rt_log("mem: mirror staging ReBAR off (XCX_REBAR_STAGING=0)");
+        else if (low) rt_log("mem: mirror staging ReBAR off (low memory mode)");
+        else rt_log("mem: mirror staging ReBAR %s (type %u, %.0f MiB visible VRAM heap, %llu MiB pool cap)",
+                    rebar_avail ? "on" : "off", rebar_type, rebar_heap_bytes / 1048576.0,
+                    (unsigned long long)((REBAR_BLOCK * REBAR_MAX_BLOCKS) >> 20));
+        __atomic_store_n(&rebar_init, 1, __ATOMIC_RELEASE);
+    }
+    plat_mutex_unlock(&rebar_lock);
+    return rebar_avail;
+}
+
+static int rebar_staging_ok(void) {
+    const VkCtx *c = vk_ctx();
+    if (!c || !rebar_setup(c)) return 0;
+    VmaBudget vb[VK_MAX_MEMORY_HEAPS];
+    vmaGetHeapBudgets(c->vma, vb);
+    uint64_t used = vb[rebar_heap].usage, budget = vb[rebar_heap].budget;
+    if (c->vram_limit && rebar_heap == c->vram_limit_heap) {
+        uint64_t lim = c->vram_limit - c->vram_limit / 16;
+        if (!budget || lim < budget) budget = lim;
+    }
+    if (budget && used + STG_CHUNK > budget / 100 * 75) return 0;
+    return 1;
+}
+
+static void stg_free_chain(CowStg *s);
 
 static CowStg *stg_get(void) {
     plat_mutex_lock(&stg_lock);
@@ -1568,38 +1653,79 @@ static CowStg *stg_get(void) {
     if (s) stg_free = s->next, stg_nfree--;
     if (stg_nfree < stg_minfree) stg_minfree = stg_nfree;
     plat_mutex_unlock(&stg_lock);
-    if (s) return s->used = 0, s->next = NULL, s;
+    if (s) return s->used = 0, s->flushed = 0, s->next = NULL, s;
     s = calloc(1, sizeof *s);
     if (!s) rt_fatal("vk: out of memory (mirror staging)");
+    const VkCtx *c = vk_ctx();
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = STG_CHUNK,
                              .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                                   .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
                                            VMA_ALLOCATION_CREATE_MAPPED_BIT};
-    VmaAllocationInfo info;
-    if (vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &s->buf, &s->alloc, &info) != VK_SUCCESS) { free(s); return NULL; }
+    VmaAllocationInfo info = {0};
+    VkResult r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    if (rebar_staging_ok() && rebar_pool) {
+        VmaAllocationCreateInfo rai = {.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                                                VMA_ALLOCATION_CREATE_MAPPED_BIT |
+                                                VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT,
+                                       .pool = rebar_pool};
+        r = vmaCreateBuffer(c->vma, &bi, &rai, &s->buf, &s->alloc, &info);
+    }
+    if (r != VK_SUCCESS) r = vmaCreateBuffer(c->vma, &bi, &ai, &s->buf, &s->alloc, &info);
+    if (r != VK_SUCCESS) { free(s); return NULL; }
     s->map = info.pMappedData;
+    s->rebar = (c->mem_props.memoryTypes[info.memoryType].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
     plat_inc64(&stg_chunks);
+    if (s->rebar) plat_inc64(&stg_rebar_chunks);
     return s;
 }
 
 static void stg_put(void *arg) {   // completion thread: a submission's chunks, linked
-    CowStg *s = arg;
+    CowStg *s = arg, *drop = NULL;
+    int allow_rebar = rebar_staging_ok();
     plat_mutex_lock(&stg_lock);
     while (s) {
         CowStg *n = s->next;
-        s->next = stg_free, stg_free = s, stg_nfree++;
+        if (s->rebar && !allow_rebar) s->next = drop, drop = s;
+        else s->next = stg_free, stg_free = s, stg_nfree++;
         s = n;
     }
     plat_mutex_unlock(&stg_lock);
+    stg_free_chain(drop);
+}
+
+static void stg_free_chain(CowStg *s) {
+    VmaAllocator vma = vk_ctx()->vma;
+    while (s) {
+        CowStg *n = s->next;
+        int rb = s->rebar;
+        vmaDestroyBuffer(vma, s->buf, s->alloc);
+        free(s);
+        plat_add64(&stg_chunks, -1);
+        if (rb) plat_add64(&stg_rebar_chunks, -1);
+        s = n;
+    }
 }
 
 // cow_log, every 600 frames: frees the chunks the free list held all along since the last call (a load's peak), but
-// for two. Free chunks are no submission's: they came back once its fence signalled.
+// for two (and drops any ReBAR chunks once VRAM pressure disables ReBAR). Free chunks are no submission's: they came
+// back once its fence signalled.
 static void stg_trim(void) {
+    int allow_rebar = rebar_staging_ok();
     plat_mutex_lock(&stg_lock);
-    int n = stg_minfree - 2;
     CowStg *drop = NULL;
+    if (!allow_rebar) {
+        for (CowStg **pp = &stg_free; *pp;) {
+            CowStg *s = *pp;
+            if (s->rebar) {
+                *pp = s->next, stg_nfree--;
+                s->next = drop, drop = s;
+            } else {
+                pp = &s->next;
+            }
+        }
+    }
+    int n = stg_minfree - 2;
     for (; n > 0 && stg_free; n--) {
         CowStg *s = stg_free;
         stg_free = s->next, stg_nfree--;
@@ -1607,13 +1733,7 @@ static void stg_trim(void) {
     }
     stg_minfree = stg_nfree;
     plat_mutex_unlock(&stg_lock);
-    while (drop) {
-        CowStg *s = drop;
-        drop = s->next;
-        vmaDestroyBuffer(vk_ctx()->vma, s->buf, s->alloc);
-        free(s);
-        plat_add64(&stg_chunks, -1);
-    }
+    stg_free_chain(drop);
 }
 
 // Replay: n bytes (n <= the block size) of staging space, NULL when none can be had.
@@ -1733,6 +1853,22 @@ static void cow_stage_body(void) {
 
 // Replay, in the prologue after the live copies: the staged ones, one vkCmdCopyBuffer per run of chunk and pool.
 static void cow_record(VkCommandBuffer cb) {
+    const VkCtx *c = vk_ctx();
+    VmaAllocator vma = c->vma;
+    VkDeviceSize atom = c->props.limits.nonCoherentAtomSize;
+    for (CowStg *s = stg_used; s; s = s->next)
+        if (s->used > s->flushed) {
+            vmaFlushAllocation(vma, s->alloc, s->flushed, s->used - s->flushed);
+            s->flushed = s->used;
+        }
+    if (stg_cur && stg_cur->used > stg_cur->flushed) {
+        vmaFlushAllocation(vma, stg_cur->alloc, stg_cur->flushed, stg_cur->used - stg_cur->flushed);
+        if (atom > 16) {
+            uint64_t next = (stg_cur->used + atom - 1) & ~(uint64_t)(atom - 1);
+            stg_cur->used = next <= STG_CHUNK ? next : STG_CHUNK;
+        }
+        stg_cur->flushed = stg_cur->used;
+    }
     for (int i = 0; i < ncow_sp;) {
         PoolRec *r = cow_sp[i].r;
         CowStg *st = cow_sp[i].st;
@@ -1769,12 +1905,13 @@ static void cow_log(uint64_t frame) {
     rt_log("mem: copy-on-write frame %llu, per frame: submits %.1f taking %.3f ms; blocks protected %.1f, faults %.1f "
            "taking %.3f ms, saved %.1f, arena full %.2f, released %.1f, left in a thaw hold %.1f; sync reads %.1f MiB: "
            "saved %.1f, protected %.1f, live %.1f, no staging %.2f, write-back cuts %.2f (%d write-backs kept); now %llu "
-           "blocks protected, %llu copies held, %lld staging chunks; protect pass: pool lock %.3f ms, cow lock %.3f ms, "
+           "blocks protected, %llu copies held, %lld staging chunks (%lld ReBAR); protect pass: pool lock %.3f ms, cow lock %.3f ms, "
            "state %.3f ms in %.1f calls, protect %.3f ms in %.1f calls, longest pass %.1f ms; replay staging %.3f ms",
            (unsigned long long)frame, sn / f, sns / 1e6 / f, st[0] / f, st[1] / f, st[7] / 1e6 / f, st[2] / f,
            st[3] / f, st[4] / f, st[14] / f, plat_xchg64(&cow_rd_bytes, 0) / f / 1048576.0, r2 / f, r1 / f, r0 / f,
            nostg / f, plat_xchg64(&cow_wb_skips, 0) / f, nwbe, (unsigned long long)st[5], (unsigned long long)st[6],
-           (long long)__atomic_load_n(&stg_chunks, __ATOMIC_RELAXED), plat_xchg64(&cow_pool_wait, 0) / 1e6 / f,
+           (long long)__atomic_load_n(&stg_chunks, __ATOMIC_RELAXED),
+           (long long)__atomic_load_n(&stg_rebar_chunks, __ATOMIC_RELAXED), plat_xchg64(&cow_pool_wait, 0) / 1e6 / f,
            st[8] / 1e6 / f, st[9] / 1e6 / f, st[12] / f, st[10] / 1e6 / f, st[11] / f, st[13] / 1e6,
            plat_xchg64(&cow_stage_ns, 0) / 1e6 / f);
     // The two fallbacks read pages live and late, as without the snapshot, so explosions can come back: say so loudly.
@@ -2105,7 +2242,19 @@ static void snap_ranges(VkCommandBuffer cb, MRange *a, int n, uint64_t fence) {
         mrep.live_bytes += mrep.upload_bytes - b0;
         return;
     }
-    uint8_t *dst = vk_staging(total, &sb->buf, &sb->alloc);
+    uint8_t *dst = NULL;
+    if (!mirror_snap_check && rebar_staging_ok() && rebar_pool && total <= STG_CHUNK) {
+        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = total,
+                                 .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+        VmaAllocationCreateInfo ai = {.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                                               VMA_ALLOCATION_CREATE_MAPPED_BIT |
+                                               VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT,
+                                      .pool = rebar_pool};
+        VmaAllocationInfo info;
+        if (vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &sb->buf, &sb->alloc, &info) == VK_SUCCESS)
+            dst = info.pMappedData;
+    }
+    if (!dst) dst = vk_staging(total, &sb->buf, &sb->alloc);
     if (mirror_snap_check) sb->map = dst;
     uint64_t pos = 0;
     for (int i = 0; i < n;) {
@@ -2693,6 +2842,20 @@ void vk_mem_shutdown(void) {
     stg_pool = NULL;
     stg_pool_tried = 0;
     plat_rmutex_unlock(&cmd_lock);
+    plat_mutex_lock(&stg_lock);
+    CowStg *all_stg = stg_free;
+    stg_free = NULL;
+    stg_nfree = stg_minfree = 0;
+    plat_mutex_unlock(&stg_lock);
+    stg_free_chain(all_stg);
+    stg_free_chain(stg_used);
+    stg_free_chain(stg_cur);
+    stg_used = stg_cur = NULL;
+    plat_mutex_lock(&rebar_lock);
+    if (rebar_pool) vmaDestroyPool(c->vma, rebar_pool), rebar_pool = NULL;
+    rebar_init = rebar_avail = 0;
+    rebar_type = rebar_heap = 0, rebar_heap_bytes = 0;
+    plat_mutex_unlock(&rebar_lock);
     plat_mutex_lock(&pool_lock);
     for (int i = 0; i < pool_index.n; i++) destroy_rec(c, pool_index.e[i].buf);
     pool_index.n = 0;

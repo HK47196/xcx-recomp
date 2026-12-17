@@ -34,6 +34,7 @@ static struct {
     PlatEvent ev;               // auto-reset: another thread allocated, or stop
     volatile uint32_t tid;      // the headroom thread's id
     volatile int64_t types;    // memory types a thread other than this one allocated device memory of
+    volatile int64_t ignore;   // memory types excluded from headroom pre-allocation
     volatile int64_t made;     // blocks this thread brought in
     volatile int64_t other;    // device memory of 32 MiB or more other threads allocated (VMA blocks, large dedicated)
     VmaAllocation anchor[64]; // per memory type: the half block that keeps the newest spare block from being deleted
@@ -42,6 +43,7 @@ static struct {
 static void VKAPI_PTR on_allocate(VmaAllocator a, uint32_t type, VkDeviceMemory m, VkDeviceSize size, void *user) {
     (void)a, (void)m, (void)size, (void)user;
     if (!H.on || type >= 64) return;
+    if ((uint64_t)__atomic_load_n(&H.ignore, __ATOMIC_RELAXED) >> type & 1) return;
     if (plat_thread_id() == H.tid) {
         plat_inc64(&H.made);
         return;
@@ -136,10 +138,11 @@ static void headroom_main(void *arg) {
         watch |= (uint64_t)plat_xchg64(&H.types, 0);
         HeadroomBudget budget = {0};
         if (H.reserve) budget.physical = plat_memory_available(&budget.commit);
+        uint64_t ign = (uint64_t)__atomic_load_n(&H.ignore, __ATOMIC_RELAXED);
         plat_mutex_lock(&H.lock);
         const VkCtx *c = H.stop ? NULL : vk_ctx();
         for (uint32_t t = 0; c && t < c->mem_props.memoryTypeCount && t < 64; t++)
-            if (watch >> t & 1) top_up(c, t, &budget);
+            if ((watch & ~ign) >> t & 1) top_up(c, t, &budget);
         int stop = H.stop;
         if (stop && (c = vk_ctx()))
             for (uint32_t t = 0; t < 64; t++) drop_anchor(c, t);
@@ -148,19 +151,25 @@ static void headroom_main(void *arg) {
     }
 }
 
+void vk_headroom_ignore(uint32_t type) {
+    if (type < 64) plat_or64(&H.ignore, (int64_t)(1ull << type));
+}
+
 // Before the allocator is destroyed: waits for a running top-up, frees the anchors, and the thread allocates no more.
 void vk_headroom_stop(void) {
-    if (!H.started) return;
+    if (!H.started) { H.ignore = 0; return; }
     plat_mutex_lock(&H.lock);
     H.stop = 1;
     const VkCtx *c = vk_ctx();
     for (uint32_t t = 0; c && t < 64; t++) drop_anchor(c, t);
+    H.ignore = 0;
     plat_mutex_unlock(&H.lock);
     plat_event_set(&H.ev);
 }
 
 void vk_headroom_start(void) {
     if (!H.on || H.started) return;
+    H.ignore = 0;
     plat_mutex_init(&H.lock);
     plat_event_init(&H.ev, 0, 0);
     if (!plat_thread_spawn(headroom_main, NULL, "vk headroom", 0)) {
