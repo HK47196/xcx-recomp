@@ -63,6 +63,8 @@ typedef struct PoolRec {
     uint32_t wb_sub;                   // replay: the last submission that wrote mirror bytes back to guest memory
     uint32_t mgen;                     // gen_lock: every page write stamped up to this generation is in the mirror
                                        // (or in a copy queued before its next use)
+    uint32_t esnap_gen;                // gen_lock: eager snapshot generation already captured for this pool
+    uint32_t esnap_seen_gen;           // gen_lock / release: first eager snapshot generation that included this pool
     uint64_t fl_lo, fl_hi;             // flush_lock: nvnMemoryPoolFlushMappedRange bytes not copied yet (fl_hi 0: none)
     // Shadow storage (POOL_IMPORT in shadow mode, "shadow storage" below): buf is a host-visible copy of the guest pages.
     VmaAllocation salloc;
@@ -513,7 +515,8 @@ static void dirty_frame(uint64_t frame);
 
 static void mirror_log(uint64_t frame);
 static void cow_log(uint64_t frame);
-static int cow_on;
+static void eager_log(uint64_t frame);
+static int cow_on, eager_on;
 static void shadow_log(uint64_t frame);
 static int dead_pending(void);
 
@@ -529,6 +532,7 @@ void vk_mem_census(uint64_t frame) {
     if ((rt_trace & RT_TRACE_PERF) ? frame % 60 == 0 : frame == 600 || frame == 1800)
         mirror_log(frame), shadow_log(frame);   // mirror_log also logs the write-watch line
     if (cow_on && frame % 600 == 0) cow_log(frame);
+    else if (eager_on && frame % 600 == 0) eager_log(frame);
     if (frame == 1200) {   // loading is over: the first window starts here
         for (int c = 0; c < VK_MCLS_N; c++)
             for (int u = 0; u < VK_MUSE_N; u++) plat_xchg64(&traffic[c][u], 0);
@@ -1315,14 +1319,23 @@ static void mirror_mode(int discrete) {
     if (shadow_on) rt_log("mem: shadow storage: CPU-visible pools are host-visible copies of guest memory, not imports%s",
                           sh && *sh ? " (XCX_SHADOW)" : "");
     if (vk_mirror_on && vk_replay_async() && cfg_bool("XCX_MIRROR_COW")) {
-        const char *bk = cfg_get("XCX_MIRROR_COW_BLOCK"), *mb = cfg_get("XCX_MIRROR_COW_MIB");
-        int kib = bk && *bk ? atoi(bk) : 64, shift = 12;
-        while (shift < 21 && (1 << (shift - 10)) < kib) shift++;
-        uint64_t mib = mb && *mb ? strtoull(mb, NULL, 0) : 256;
-        mem_cow_init(shift, mib << 20);
-        cow_on = mem_cow_on();
-        rt_log("mem: copy-on-write snapshot %s: %d KiB blocks, %llu MiB for saved copies", cow_on ? "on" : "off (no arena)",
-               1 << (shift - 10), (unsigned long long)mib);
+        const char *mode_s = cfg_get("XCX_MIRROR_COW_MODE");
+        if (mode_s && !strcmp(mode_s, "lazy")) {
+            const char *bk = cfg_get("XCX_MIRROR_COW_BLOCK"), *mb = cfg_get("XCX_MIRROR_COW_MIB");
+            int kib = bk && *bk ? atoi(bk) : 64, shift = 12;
+            while (shift < 21 && (1 << (shift - 10)) < kib) shift++;
+            uint64_t mib = mb && *mb ? strtoull(mb, NULL, 0) : 256;
+            mem_cow_init(shift, mib << 20);
+            cow_on = mem_cow_on();
+            rt_log("mem: copy-on-write snapshot %s: %d KiB blocks, %llu MiB for saved copies (XCX_MIRROR_COW_MODE=lazy)",
+                   cow_on ? "on" : "off (no arena)", 1 << (shift - 10), (unsigned long long)mib);
+        } else {
+            if (mode_s && *mode_s && strcmp(mode_s, "eager"))
+                rt_log("mem: XCX_MIRROR_COW_MODE=%s is not eager or lazy: eager", mode_s);
+            eager_on = 1;
+            rt_log("mem: mirror snapshot mode eager (submit-time dirty-page copy, zero CoW faults; "
+                   "XCX_MIRROR_COW_MODE=lazy for page-fault CoW)");
+        }
     }
     rt_log("mem: mode %s (%s): %s%s", mode == 2 ? "verify" : mode ? "mirror" : "import", why,
            mode ? "pools used as buffers get a device-local mirror" : "every CPU-visible pool is imported host memory",
@@ -1459,9 +1472,11 @@ static void mirror_create(PoolRec *r) {
     memmove(mlist + at + 1, mlist + at, (size_t)(nm - at) * sizeof *mlist);
     mlist[at] = r;
     nm++;
-    plat_mutex_unlock(&pool_lock);
     r->acc_sub = msub;
+    r->esnap_gen = r->mgen;
+    r->esnap_seen_gen = 0;
     r->mstate = MS_ON;
+    plat_mutex_unlock(&pool_lock);
     range_add(&pend, &npend, &cpend, r, 0, n);
     mrep.first_n++, mrep.first_bytes += n;
     if (host) {
@@ -1472,8 +1487,11 @@ static void mirror_create(PoolRec *r) {
     plat_add64(&m_live_bytes, (int64_t)n);
 }
 
+static void eager_scrub_pool(const PoolRec *r);
+
 static void mirror_forget(PoolRec *r) {
     __atomic_add_fetch(&mirror_gen, 1, __ATOMIC_RELEASE);
+    if (eager_on) eager_scrub_pool(r);
     for (int i = 0; i < nm; i++)
         if (mlist[i] == r) {
             memmove(mlist + i, mlist + i + 1, (size_t)(nm - i - 1) * sizeof *mlist);
@@ -1556,16 +1574,16 @@ static int nwbe, cwbe;
 static void wb_signal(void *arg) {   // completion thread
     __atomic_store_n(&((WbEnt *)arg)->done, plat_now_ns() | 1, __ATOMIC_RELEASE);
 }
-static void wb_prune(void) {   // replay
-    uint64_t old = mem_cow_oldest();
+static void wb_prune_before(uint64_t cutoff) {   // replay
     int k = 0;
     for (int i = 0; i < nwbe; i++) {
         uint64_t d = __atomic_load_n(&wbe[i]->done, __ATOMIC_ACQUIRE);
-        if (d && d < old) free(wbe[i]->r), free(wbe[i]);
+        if (d && d < cutoff) free(wbe[i]->r), free(wbe[i]);
         else wbe[k++] = wbe[i];
     }
     nwbe = k;
 }
+static void wb_prune(void) { wb_prune_before(mem_cow_oldest()); }
 static volatile int64_t cow_wb_skips, cow_stage_ns;   // write-back cuts; replay time in cow_stage
 static volatile int64_t cow_pool_wait, cow_sub_n, cow_sub_ns, cow_rd[3], cow_rd_bytes, cow_nostg, stg_chunks, stg_rebar_chunks;
 
@@ -1748,7 +1766,470 @@ static uint8_t *stg_take(uint64_t n, CowStg **st, uint64_t *off) {
     return stg_cur->map + *off;
 }
 
+// ---- eager submit-time snapshot (XCX_MIRROR_COW_MODE=eager, default with XCX_MIRROR_COW=1)
+// Queries write-watch at submit time on the game thread and copies only dirty 4 KiB pages once into staging/ReBAR
+// chunks while the guest RAM still holds the submission's exact bytes, avoiding mprotect/SIGSEGV faults and the second
+// copy of lazy CoW.
+typedef struct {
+    PoolRec *r;
+    CowStg *st;
+    uint64_t src, off, size;
+} EagerRange;
+
+typedef struct EagerSnap {
+    uint32_t id, gen;
+    uint64_t when;
+    CowStg *chunks;
+    EagerRange *ranges;
+    int nranges, cranges;
+    MRange *oom_pend;
+    int noom_pend, coom_pend;
+    struct EagerSnap *next;
+} EagerSnap;
+
+typedef struct { PoolRec *r; uint64_t off, size; } EDirty;
+
+static PlatMutex eager_sub_lock = PLAT_MUTEX_INIT;   // serializes eager_submit() and e_dirty/e_bad
+static PlatMutex eager_lock = PLAT_MUTEX_INIT;       // guards esub_list and eager_q_*
+static EagerSnap **esub_list;
+static int nesub, cesub;
+static uint32_t eager_next_id = 1;
+static EDirty *e_dirty;
+static int ce_dirty;
+static uint64_t *e_bad;
+static int ce_bad;
+static EagerSnap *eager_q_head, *eager_q_tail;   // guarded by eager_lock
+static int eager_q_ranges;                       // guarded by eager_lock
+static volatile int32_t eager_q_count, eager_q_work;
+static uint32_t eager_cur_gen;                   // replay: gen of the submission being recorded, 0 none
+static volatile int64_t e_sub_n, e_sub_ns, e_query_ns, e_copy_ns, e_bytes, e_ranges, e_oom, e_wb_skips;
+
+static void eager_free_snap(EagerSnap *sn) {
+    if (!sn) return;
+    if (sn->chunks) stg_free_chain(sn->chunks);
+    free(sn->ranges);
+    free(sn->oom_pend);
+    free(sn);
+}
+
+static void eager_scrub_pool(const PoolRec *r) {   // under pool_lock exclusive in mirror_forget
+    plat_mutex_lock(&eager_lock);
+    for (EagerSnap *sn = eager_q_head; sn; sn = sn->next) {
+        for (int i = 0; i < sn->nranges; i++)
+            if (sn->ranges[i].r == r) sn->ranges[i].r = NULL;
+        for (int i = 0; i < sn->noom_pend; i++)
+            if (sn->oom_pend[i].r == r) sn->oom_pend[i].r = NULL;
+    }
+    for (int s = 0; s < nesub; s++) {
+        EagerSnap *sn = esub_list[s];
+        for (int i = 0; i < sn->nranges; i++)
+            if (sn->ranges[i].r == r) sn->ranges[i].r = NULL;
+        for (int i = 0; i < sn->noom_pend; i++)
+            if (sn->oom_pend[i].r == r) sn->oom_pend[i].r = NULL;
+    }
+    plat_mutex_unlock(&eager_lock);
+}
+
+static int eager_query_range(uint64_t qa, uint64_t qb, uint32_t g) {   // gen_lock held exclusively
+    for (;;) {
+        uint64_t n = ww_query(qa, qb - qa);
+        if (n == UINT64_MAX) return 0;
+        for (uint64_t j = 0; j < n; j++) stamp_page(gen_pages[j], g);
+        if (n < sizeof gen_pages / sizeof *gen_pages) return 1;
+    }
+}
+
+static void eager_note_fcand(uint64_t rk) {   // gen_lock held exclusively
+    if (freeze_idle && ww_ep - reg_last[rk] >= (uint32_t)freeze_idle &&
+        ww_ep - reg_tried[rk] >= (uint32_t)freeze_idle) {
+        reg_tried[rk] = ww_ep;
+        if (nfcand == cfcand) grow((void **)&fcand, &cfcand, sizeof *fcand);
+        fcand[nfcand++] = (uint32_t)rk;
+    }
+}
+
+static void eager_flush_run(uint64_t run0, uint64_t run1, uint32_t g, int *nbad) {   // gen_lock held exclusively
+    if (eager_query_range(run0 << SNAP_SHIFT, (run1 + 1) << SNAP_SHIFT, g)) {
+        for (uint64_t rk = run0; rk <= run1; rk++) eager_note_fcand(rk);
+        return;
+    }
+    // A gap-merged query can return UINT64_MAX (e.g. unwatched reservation boundary): fall back per 2 MiB region.
+    for (uint64_t rk = run0; rk <= run1; rk++) {
+        if (mem_frozen(rk << SNAP_SHIFT)) continue;
+        if (eager_query_range(rk << SNAP_SHIFT, (rk + 1) << SNAP_SHIFT, g)) {
+            eager_note_fcand(rk);
+        } else {
+            if (*nbad == ce_bad) grow((void **)&e_bad, &ce_bad, sizeof *e_bad);
+            e_bad[(*nbad)++] = rk;
+        }
+    }
+}
+
+static uint32_t eager_submit(void) {
+    uint64_t t0 = qpc(), tq = 0, tc = 0;
+    plat_mutex_lock(&eager_sub_lock);
+    plat_mutex_lock_shared(&pool_lock);
+    if (!nm) {
+        plat_mutex_unlock_shared(&pool_lock);
+        plat_mutex_unlock(&eager_sub_lock);
+        plat_inc64(&e_sub_n);
+        plat_add64(&e_sub_ns, (int64_t)(qpc() - t0));
+        return 0;
+    }
+    plat_mutex_lock(&gen_lock);
+    uint64_t qt0 = qpc();
+    uint32_t g = ++gen_now;
+    uint64_t when = plat_now_ns();
+    // Query all active mirrored pools' non-frozen 2 MiB regions (merged across non-frozen mirror_gap) without
+    // altering snap_at[], so vk_texture's vk_mem_changed_snap still detects every CPU write to texture storage.
+    uint64_t run0 = 0, run1 = 0;
+    int have = 0, nbad = 0;
+    for (int i = 0; i < nm; i++) {
+        uint64_t a = mlist[i]->import_lo >> SNAP_SHIFT, b = (mlist[i]->import_hi - 1) >> SNAP_SHIFT;
+        for (uint64_t r = a; r <= b; r++) {
+            if (mem_frozen(r << SNAP_SHIFT)) {
+                if (have) { eager_flush_run(run0, run1, g, &nbad); have = 0; }
+                continue;
+            }
+            int gap_frozen = 0;
+            if (have && r <= run1 + 1 + (uint64_t)mirror_gap) {
+                for (uint64_t rk = run1 + 1; rk < r && !gap_frozen; rk++)
+                    gap_frozen = mem_frozen(rk << SNAP_SHIFT);
+            }
+            if (have && r <= run1 + 1 + (uint64_t)mirror_gap && !gap_frozen) {
+                if (r > run1) run1 = r;
+            } else {
+                if (have) eager_flush_run(run0, run1, g, &nbad);
+                run0 = run1 = r;
+                have = 1;
+            }
+        }
+    }
+    if (have) eager_flush_run(run0, run1, g, &nbad);
+    int ndirty = 0;
+    for (int i = 0; i < nm; i++) {
+        PoolRec *r = mlist[i];
+        uint64_t lo = r->import_lo, hi = r->import_hi;
+        uint64_t r0 = lo >> SNAP_SHIFT, r1 = (hi - 1) >> SNAP_SHIFT;
+        int failed = 0;
+        for (int b = 0; b < nbad && !failed; b++)
+            if (e_bad[b] >= r0 && e_bad[b] <= r1) failed = 1;
+        if (failed) {
+            __atomic_store_n(&r->esnap_seen_gen, 0, __ATOMIC_RELEASE);
+            continue;   // let mirror_sync() handle this pool via its untracked fallback
+        }
+        uint32_t since = r->esnap_seen_gen ? r->esnap_gen : r->mgen;
+        if (!r->esnap_seen_gen) __atomic_store_n(&r->esnap_seen_gen, g, __ATOMIC_RELEASE);
+        for (uint64_t k = r0; k <= r1; k++) {
+            if (reg_max[k] <= since) continue;
+            uint64_t a = k << SNAP_SHIFT, b = a + (1ull << SNAP_SHIFT);
+            if (a < lo) a = lo;
+            if (b > hi) b = hi;
+            const uint32_t *ch = gen_chunk[a >> GEN_CHUNK_SHIFT];
+            if (!ch) continue;
+            for (uint64_t x = a; x < b; x += 1ull << GEN_PAGE_SHIFT) {
+                if (ch[(x >> GEN_PAGE_SHIFT) & (GEN_PER_CHUNK - 1)] <= since) continue;
+                uint64_t off = x - lo, sz = 1ull << GEN_PAGE_SHIFT;
+                if (ndirty && e_dirty[ndirty - 1].r == r && e_dirty[ndirty - 1].off + e_dirty[ndirty - 1].size == off) {
+                    e_dirty[ndirty - 1].size += sz;
+                } else {
+                    if (ndirty == ce_dirty) grow((void **)&e_dirty, &ce_dirty, sizeof *e_dirty);
+                    e_dirty[ndirty++] = (EDirty){r, off, sz};
+                }
+            }
+        }
+        r->esnap_gen = g;
+    }
+    tq = qpc() - qt0;
+    plat_mutex_unlock(&gen_lock);
+
+    EagerSnap *sn = calloc(1, sizeof *sn);
+    if (!sn) rt_fatal("vk: out of memory (eager snapshot)");
+    sn->gen = g;
+    sn->when = when;
+    uint64_t copied_bytes = 0;
+    if (ndirty) {
+        uint64_t ct0 = qpc();
+        CowStg *cur = NULL;
+        for (int i = 0; i < ndirty; i++) {
+            PoolRec *r = e_dirty[i].r;
+            uint64_t off = e_dirty[i].off, rem = e_dirty[i].size;
+            while (rem) {
+                if (!cur || cur->used + 16 > STG_CHUNK) {
+                    cur = stg_get();
+                    if (!cur) break;
+                    cur->next = sn->chunks, sn->chunks = cur;
+                }
+                uint64_t avail = STG_CHUNK - cur->used;
+                uint64_t take = rem < avail ? rem : avail;
+                uint64_t src_off = cur->used;
+                // Unlocked memcpy after ww_query already re-armed write-watch: any concurrent guest write re-dirties
+                // the page so the next submit captures it (matches lazy CoW post-protect write behavior without faults).
+                memcpy(cur->map + src_off, (const void *)(uintptr_t)(r->import_lo + off), (size_t)take);
+                cur->used += (take + 15) & ~15ull;
+                if (sn->nranges == sn->cranges) grow((void **)&sn->ranges, &sn->cranges, sizeof *sn->ranges);
+                sn->ranges[sn->nranges++] = (EagerRange){r, cur, src_off, off, take};
+                copied_bytes += take;
+                off += take, rem -= take;
+            }
+            if (rem) {
+                plat_inc64(&e_oom);
+                if (sn->noom_pend == sn->coom_pend) grow((void **)&sn->oom_pend, &sn->coom_pend, sizeof *sn->oom_pend);
+                sn->oom_pend[sn->noom_pend++] = (MRange){r, off, rem};
+            }
+        }
+        VmaAllocator vma = vk_ctx()->vma;
+        for (CowStg *s = sn->chunks; s; s = s->next)
+            if (s->used) vmaFlushAllocation(vma, s->alloc, 0, s->used);
+        tc = qpc() - ct0;
+    }
+
+    // Register sn under eager_lock before releasing pool_lock shared so vk_pool_fini()->eager_scrub_pool() cannot miss it.
+    plat_mutex_lock(&eager_lock);
+    uint32_t id = eager_next_id++;
+    if (!eager_next_id) eager_next_id = 1;
+    sn->id = id;
+    if (nesub == cesub) grow((void **)&esub_list, &cesub, sizeof *esub_list);
+    esub_list[nesub++] = sn;
+    plat_mutex_unlock(&eager_lock);
+    plat_mutex_unlock_shared(&pool_lock);
+    plat_mutex_unlock(&eager_sub_lock);
+
+    plat_inc64(&e_sub_n);
+    plat_add64(&e_sub_ns, (int64_t)(qpc() - t0));
+    plat_add64(&e_query_ns, (int64_t)tq);
+    plat_add64(&e_copy_ns, (int64_t)tc);
+    plat_add64(&e_bytes, (int64_t)copied_bytes);
+    plat_add64(&e_ranges, (int64_t)sn->nranges);
+    return id;
+}
+
+static void eager_use(uint32_t s) {   // replay thread
+    if (!s) {
+        eager_cur_gen = 0;
+        return;
+    }
+    EagerSnap *sn = NULL;
+    plat_mutex_lock(&eager_lock);
+    for (int i = 0; i < nesub; i++)
+        if (esub_list[i]->id == s) {
+            sn = esub_list[i];
+            esub_list[i] = esub_list[--nesub];
+            break;
+        }
+    if (sn) {
+        sn->next = NULL;
+        if (eager_q_tail) eager_q_tail->next = sn;
+        else eager_q_head = sn;
+        eager_q_tail = sn;
+        eager_q_ranges += sn->nranges;
+        __atomic_add_fetch(&eager_q_count, 1, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&eager_q_work, sn->nranges + sn->noom_pend, __ATOMIC_RELEASE);
+    }
+    plat_mutex_unlock(&eager_lock);
+    eager_cur_gen = sn ? sn->gen : 0;
+}
+
+static void eager_done(uint32_t s) {   // replay thread
+    (void)s;
+    eager_cur_gen = 0;
+    EagerSnap *drop = NULL, **dtail = &drop;
+    uint64_t min_when = 0;
+    plat_mutex_lock(&eager_lock);
+    while (eager_q_head && !eager_q_head->nranges && !eager_q_head->chunks && !eager_q_head->noom_pend) {
+        EagerSnap *sn = eager_q_head;
+        eager_q_head = sn->next;
+        if (!eager_q_head) eager_q_tail = NULL;
+        __atomic_sub_fetch(&eager_q_count, 1, __ATOMIC_RELEASE);
+        sn->next = NULL;
+        *dtail = sn;
+        dtail = &sn->next;
+    }
+    for (const EagerSnap *sn = eager_q_head; sn; sn = sn->next)
+        if (!min_when || sn->when < min_when) min_when = sn->when;
+    for (int i = 0; i < nesub; i++)
+        if (!min_when || esub_list[i]->when < min_when) min_when = esub_list[i]->when;
+    plat_mutex_unlock(&eager_lock);
+    while (drop) {
+        EagerSnap *nx = drop->next;
+        eager_free_snap(drop);
+        drop = nx;
+    }
+    if (nwbe) wb_prune_before(min_when ? min_when : plat_now_ns() + 1);
+}
+
+static void eager_batch_flush(VkCommandBuffer cb, PoolRec **cur_r, CowStg **cur_st, int *nb) {
+    if (!*nb) return;
+    vkCmdCopyBuffer(cb, (*cur_st)->buf, (*cur_r)->mbuf, (uint32_t)*nb, mregions);
+    mrep.upload_copies += (uint64_t)*nb;
+    *nb = 0;
+    *cur_r = NULL;
+    *cur_st = NULL;
+}
+
+static void eager_batch_push(VkCommandBuffer cb, PoolRec *r, CowStg *st, uint64_t src, uint64_t dst, uint64_t size,
+                             PoolRec **cur_r, CowStg **cur_st, int *nb, int *emitted) {
+    if (!size) return;
+    uint64_t lim = r->import_hi - r->import_lo;
+    if (dst >= lim) return;
+    if (dst + size > lim) size = lim - dst;
+    if (*cur_r && (*cur_r != r || *cur_st != st)) eager_batch_flush(cb, cur_r, cur_st, nb);
+    *cur_r = r, *cur_st = st;
+    if (*nb && mregions[*nb - 1].srcOffset + mregions[*nb - 1].size == src &&
+        mregions[*nb - 1].dstOffset + mregions[*nb - 1].size == dst) {
+        mregions[*nb - 1].size += size;
+    } else {
+        if (*nb == cregions) grow((void **)&mregions, &cregions, sizeof *mregions);
+        mregions[(*nb)++] = (VkBufferCopy){src, dst, size};
+    }
+    mrep.upload_bytes += size;
+    *emitted = 1;
+}
+
+static void eager_set_mgen(PoolRec *r, uint32_t gen, uint32_t clamp_gen) {
+    if (r->mgen < gen || (gen == clamp_gen && r->mgen != gen)) {
+        plat_mutex_lock(&gen_lock);
+        if (r->mgen < gen || (gen == clamp_gen && r->mgen != gen)) r->mgen = gen;
+        plat_mutex_unlock(&gen_lock);
+    }
+}
+
+static void eager_record(VkCommandBuffer cb, uint64_t fence) {   // replay thread
+    plat_mutex_lock_shared(&pool_lock);
+    plat_mutex_lock(&eager_lock);
+    EagerSnap *head = eager_q_head;
+    eager_q_head = eager_q_tail = NULL;
+    eager_q_ranges = 0;
+    __atomic_store_n(&eager_q_count, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&eager_q_work, 0, __ATOMIC_RELEASE);
+    plat_mutex_unlock(&eager_lock);
+    if (!head) {
+        plat_mutex_unlock_shared(&pool_lock);
+        return;
+    }
+    if (nwbe) wb_prune_before(head->when);
+    uint32_t tail_gen = head->gen;
+    for (const EagerSnap *sn = head; sn; sn = sn->next) tail_gen = sn->gen;
+    uint32_t clamp_gen = eager_cur_gen ? eager_cur_gen : tail_gen;
+    MRange *cuts = NULL;
+    int ncuts = 0, ccuts = 0, prev_emitted = 0;
+    CowStg *retire_head = NULL, *retire_tail = NULL;
+    PoolRec *cur_r = NULL;
+    CowStg *cur_st = NULL;
+    int nb = 0;
+    for (EagerSnap *sn = head; sn; sn = sn->next) {
+        int has_work = sn->nranges > 0 || sn->noom_pend > 0;
+        if (sn != head && prev_emitted && has_work) {
+            eager_batch_flush(cb, &cur_r, &cur_st, &nb);
+            mbarrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
+                     VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        }
+        int sn_emitted = 0;
+        for (int i = 0; i < sn->nranges; i++) {
+            const EagerRange *er = &sn->ranges[i];
+            PoolRec *r = er->r;
+            if (!r) continue;
+            uint64_t o0 = er->off, o1 = er->off + er->size;
+            if (!nwbe) {
+                eager_batch_push(cb, r, er->st, er->src, o0, er->size, &cur_r, &cur_st, &nb, &sn_emitted);
+            } else {
+                uint64_t x = o0;
+                int cut = 0;
+                while (x < o1) {
+                    uint64_t y = o1, skip = 0;
+                    for (int h = 0; h < nwbe; h++) {
+                        uint64_t d = __atomic_load_n(&wbe[h]->done, __ATOMIC_ACQUIRE);
+                        if (d && d < sn->when) continue;   // in guest memory before this snapshot was taken
+                        for (int j = 0; j < wbe[h]->n; j++) {
+                            const MRange *w = &wbe[h]->r[j];
+                            if (w->r != r || w->off + w->size <= x || w->off >= o1) continue;
+                            uint64_t ws = w->off > x ? w->off : x, we = w->off + w->size < o1 ? w->off + w->size : o1;
+                            if (ws < y || (ws == y && we > skip)) y = ws, skip = we;
+                        }
+                    }
+                    if (y > x)
+                        eager_batch_push(cb, r, er->st, er->src + (x - o0), x, y - x, &cur_r, &cur_st, &nb,
+                                         &sn_emitted);
+                    if (y >= o1) break;
+                    cut = 1;
+                    x = skip > y ? skip : y + 1;
+                }
+                if (cut) {
+                    plat_inc64(&e_wb_skips);
+                    range_add(&cuts, &ncuts, &ccuts, r, r->import_lo + o0, o1 - o0);
+                }
+            }
+            eager_set_mgen(r, sn->gen, clamp_gen);
+        }
+        eager_batch_flush(cb, &cur_r, &cur_st, &nb);
+        if (sn->noom_pend) {
+            int n_oom = 0;
+            for (int i = 0; i < sn->noom_pend; i++)
+                if (sn->oom_pend[i].r) sn->oom_pend[n_oom++] = sn->oom_pend[i];
+            if (n_oom) {
+                uint64_t b0 = mrep.upload_bytes;
+                copy_ranges(cb, sn->oom_pend, n_oom, 1, &mrep.upload_bytes, &mrep.upload_copies);
+                mrep.live_bytes += mrep.upload_bytes - b0;
+                for (int i = 0; i < n_oom; i++) eager_set_mgen(sn->oom_pend[i].r, sn->gen, clamp_gen);
+                sn_emitted = 1;
+            }
+        }
+        if (sn_emitted) prev_emitted = 1;
+        if (sn->chunks) {
+            CowStg *tail = sn->chunks;
+            while (tail->next) tail = tail->next;
+            if (!retire_head) retire_head = sn->chunks;
+            else retire_tail->next = sn->chunks;
+            retire_tail = tail;
+            sn->chunks = NULL;
+        }
+    }
+    plat_mutex_unlock_shared(&pool_lock);
+    for (EagerSnap *sn = head; sn;) {
+        EagerSnap *nx = sn->next;
+        free(sn->ranges);
+        free(sn->oom_pend);
+        free(sn);
+        sn = nx;
+    }
+    if (retire_head) vk_completion_add(fence, stg_put, retire_head);
+    if (ncuts) {
+        plat_mutex_lock(&gen_lock);
+        uint32_t g = ++gen_now;
+        for (int i = 0; i < ncuts; i++) {
+            uint64_t lo = cuts[i].off & ~0xfffull, hi = (cuts[i].off + cuts[i].size + 0xfff) & ~0xfffull;
+            stamp_range(lo, hi, g);
+        }
+        plat_mutex_unlock(&gen_lock);
+        free(cuts);
+    }
+}
+
+static void eager_log(uint64_t frame) {
+    static uint64_t last;
+    double f = frame > last ? (double)(frame - last) : 1.0;
+    last = frame;
+    stg_trim();
+    int64_t sn = plat_xchg64(&e_sub_n, 0), sns = plat_xchg64(&e_sub_ns, 0);
+    int64_t qns = plat_xchg64(&e_query_ns, 0), cns = plat_xchg64(&e_copy_ns, 0);
+    int64_t eb = plat_xchg64(&e_bytes, 0), er = plat_xchg64(&e_ranges, 0);
+    int64_t oom = plat_xchg64(&e_oom, 0), wbs = plat_xchg64(&e_wb_skips, 0);
+    rt_log("mem: eager snapshot frame %llu, per frame: submits %.1f taking %.3f ms (query %.3f ms, copy %.3f ms); "
+           "%.2f MiB in %.1f ranges; write-back cuts %.2f (%d write-backs kept), fallback %lld; %lld staging chunks "
+           "(%lld ReBAR)",
+           (unsigned long long)frame, sn / f, sns / 1e6 / f, qns / 1e6 / f, cns / 1e6 / f, eb / 1048576.0 / f,
+           er / f, wbs / f, nwbe, (long long)oom, (long long)__atomic_load_n(&stg_chunks, __ATOMIC_RELAXED),
+           (long long)__atomic_load_n(&stg_rebar_chunks, __ATOMIC_RELAXED));
+    static uint64_t oom_all;
+    oom_all += (uint64_t)oom;
+    if (oom)
+        rt_log("mem: WARNING: eager snapshot fell back to late staging in the last %llu frames: %lld ranges without "
+               "staging memory (since the start %llu)",
+               (unsigned long long)f, (long long)oom, (unsigned long long)oom_all);
+}
+
 uint32_t vk_mem_cow_submit(void) {
+    if (eager_on) return eager_submit();
     if (!cow_on) return 0;
     uint64_t t0 = qpc();
     plat_mutex_lock_shared(&pool_lock);
@@ -1773,11 +2254,13 @@ uint32_t vk_mem_cow_submit(void) {
 }
 
 void vk_mem_cow_use(uint32_t s) {
+    if (eager_on) { eager_use(s); return; }
     cow_cur = cow_on ? s : 0;
     if (cow_cur && nwbe) wb_prune();
 }
 
 void vk_mem_cow_done(uint32_t s) {
+    if (eager_on) { eager_done(s); return; }
     if (!cow_on || !s) return;
     cow_cur = 0;
     mem_cow_done(s);
@@ -1931,6 +2414,28 @@ static void mirror_sync(PoolRec *r) {
     uint64_t t0 = qpc();
     r->acc_sub = msub;
     uint64_t lo = r->import_lo, hi = r->import_hi;
+    if (eager_on && eager_cur_gen) {
+        uint32_t sg = __atomic_load_n(&r->esnap_seen_gen, __ATOMIC_ACQUIRE);
+        if (sg && sg <= eager_cur_gen) {
+            if (r->mgen != eager_cur_gen) {
+                plat_mutex_lock(&gen_lock);
+                if (r->mgen != eager_cur_gen) r->mgen = eager_cur_gen;
+                plat_mutex_unlock(&gen_lock);
+            }
+            if (__atomic_load_n(&r->fl_hi, __ATOMIC_ACQUIRE)) {
+                plat_mutex_lock(&flush_lock);
+                uint64_t a = r->fl_lo, b = r->fl_hi;
+                r->fl_hi = 0;
+                plat_mutex_unlock(&flush_lock);
+                a = a > lo ? a & ~0xfffull : lo;
+                b = b < hi ? (b + 0xfff) & ~0xfffull : hi;
+                if (a < b) range_add(&pend, &npend, &cpend, r, a - lo, b - a);
+            }
+            mrep.syncs++;
+            mrep.sync_t += qpc() - t0;
+            return;
+        }
+    }
     uint64_t r0 = lo >> SNAP_SHIFT, r1 = (hi - 1) >> SNAP_SHIFT;
     int excl = 0;
     plat_mutex_lock_shared(&gen_lock);
@@ -2088,6 +2593,7 @@ void vk_mem_mirror_begin(void) {
     for (int i = 0; i < nm; i++) {
         const PoolRec *r = mlist[i];
         if (r->acc_sub != prev) continue;
+        if (eager_on && __atomic_load_n(&r->esnap_seen_gen, __ATOMIC_ACQUIRE)) continue;   // eager_submit queries it
         uint64_t a = r->import_lo >> SNAP_SHIFT, b = (r->import_hi - 1) >> SNAP_SHIFT;
         if (have && a <= run1 + 1 + (uint64_t)mirror_gap) {
             if (b > run1) run1 = b;
@@ -2106,7 +2612,7 @@ void vk_mem_mirror_begin(void) {
     mrep.presnap_t += qpc() - t0;
 }
 
-int vk_mem_mirror_pending(void) { return npend + ncow_sp; }
+int vk_mem_mirror_pending(void) { return npend + ncow_sp + __atomic_load_n(&eager_q_work, __ATOMIC_RELAXED); }
 
 // Issue 210: the prologue's copies used to read the imported guest buffer when the GPU reached them. A GPU-bound game
 // (100% load at 1440p and up, Mailbox or no frame limit) runs one or two submissions behind, and by then the game has
@@ -2291,7 +2797,9 @@ static void snap_ranges(VkCommandBuffer cb, MRange *a, int n, uint64_t fence) {
 }
 
 void vk_mem_mirror_prologue(VkCommandBuffer cb, uint64_t fence) {
-    if (!npend && !ncow_sp) return;
+    int has_eager = __atomic_load_n(&eager_q_count, __ATOMIC_ACQUIRE) != 0;
+    int has_eager_work = __atomic_load_n(&eager_q_work, __ATOMIC_ACQUIRE) != 0;
+    if (!npend && !ncow_sp && !has_eager) return;
     mbarrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
              VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
     uint64_t b0 = mrep.upload_bytes;
@@ -2308,10 +2816,11 @@ void vk_mem_mirror_prologue(VkCommandBuffer cb, uint64_t fence) {
         nlive = 0;
     }
     mrep.live_bytes += mrep.upload_bytes - b0;
-    if (npend && ncow_sp)   // the staged bytes win where a live copy overlaps them
+    if (npend && (ncow_sp || has_eager_work))   // the staged bytes win where a live copy overlaps them
         mbarrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
                  VK_ACCESS_2_TRANSFER_WRITE_BIT);
     if (ncow_sp) cow_record(cb);
+    if (has_eager) eager_record(cb, fence);
     mbarrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
              VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
     npend = 0;
@@ -2420,7 +2929,7 @@ int vk_mem_mirror_end(VkCommandBuffer cb, uint64_t fence) {
             if (nwbp == cwbp) grow((void **)&wbp, &cwbp, sizeof *wbp);
             wbp[nwbp++] = (WbPend){wbl[i].r, wbl[i].off, wbl[i].size, fence};
         }
-        if (cow_on) {
+        if (cow_on || eager_on) {
             WbEnt *e = calloc(1, sizeof *e);
             if (e) e->r = malloc((size_t)nwbl * sizeof(MRange));
             if (!e || !e->r) rt_fatal("vk: out of memory (mirror write-backs)");
@@ -2842,6 +3351,28 @@ void vk_mem_shutdown(void) {
     stg_pool = NULL;
     stg_pool_tried = 0;
     plat_rmutex_unlock(&cmd_lock);
+    plat_mutex_lock(&eager_lock);
+    for (int i = 0; i < nesub; i++) eager_free_snap(esub_list[i]);
+    free(esub_list);
+    esub_list = NULL, nesub = cesub = 0;
+    for (EagerSnap *sn = eager_q_head; sn;) {
+        EagerSnap *nx = sn->next;
+        eager_free_snap(sn);
+        sn = nx;
+    }
+    eager_q_head = eager_q_tail = NULL, eager_q_ranges = 0, eager_cur_gen = 0;
+    __atomic_store_n(&eager_q_count, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&eager_q_work, 0, __ATOMIC_RELAXED);
+    eager_next_id = 1;
+    plat_mutex_unlock(&eager_lock);
+    free(e_dirty);
+    e_dirty = NULL, ce_dirty = 0;
+    free(e_bad);
+    e_bad = NULL, ce_bad = 0;
+    for (int i = 0; i < nwbe; i++) free(wbe[i]->r), free(wbe[i]);
+    free(wbe);
+    wbe = NULL, nwbe = cwbe = 0;
+    eager_on = 0, cow_on = 0;
     plat_mutex_lock(&stg_lock);
     CowStg *all_stg = stg_free;
     stg_free = NULL;
