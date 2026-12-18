@@ -66,6 +66,7 @@ typedef struct Tex {
     uint64_t gpu_fence;           // fence of the submission that made that write (0: not recorded in one)
     uint64_t wr_fence;            // any entry: newest submission recorded to write its image (render, copy, clear,
                                   // storage binding); ReadTexels waits for it instead of draining the replay queue
+    uint64_t wr_seq;              // monotonic GPU write order across all textures (tex_wr_seq)
     uint8_t listed;               // in owned[]
     uint8_t rb_queued;            // in rbq[]: the submission being recorded copies it to rb (vk_texture_record_readbacks)
     VkBuffer rb;                  // small mirrored target: host-visible copy of its image, rows as storage_texels takes
@@ -125,6 +126,7 @@ static Tex **owned;
 static int nowned, cowned;
 static uint64_t max_owned;   // largest storage size in owned[]
 static uint64_t gpu_writes;  // GPU writes into mirrored textures so far: Tex.gpu_seq
+static uint64_t tex_wr_seq;  // monotonic GPU write sequence across all textures (Tex.wr_seq)
 // Small mirrored targets the submission being recorded writes, for vk_texture_record_readbacks. Under tex_lock.
 static struct Tex **rbq;
 static int nrbq, crbq;
@@ -170,6 +172,11 @@ static void tex_gen_bump(uint64_t addr) {
     slots_gen++;
     uint32_t *g = &agen[agen_idx(addr)];
     __atomic_store_n(g, *g + 1, __ATOMIC_RELEASE);
+}
+
+static void bump_if_aliased(const Tex *e) {
+    Tex *head = nvn_hm_get(&by_addr, &e->key.addr);
+    if (head && (head != e || e->next_at)) tex_gen_bump(e->key.addr);
 }
 
 static volatile int32_t tex_ready;
@@ -996,6 +1003,7 @@ static Tex *entry_of(const tex_t *t) {
         if (tex_alias) {
             if (src && alias_copy(e, src)) {
                 n_alias_copied++;
+                e->wr_seq = src->wr_seq;
                 if (e->pub.mirrored) {   // the content is src's GPU render, newer than the storage bytes
                     vk_mem_changed(e->pub.addr, e->t.L.size, 0, &e->wgen);
                     e->uploaded = 1;
@@ -1015,12 +1023,13 @@ static Tex *entry_of(const tex_t *t) {
         nvn_hm_put(&by_key, &k, e);
         tex_gen_bump(k.addr);
     }
-    if (e->released) {
+    int was_rel = e->released;
+    if (was_rel) {
         e->wb_frame = 0;
         __atomic_store_n(&e->wb_count, 0, __ATOMIC_RELAXED);
         e->released = 0, nreleased--, rel_unlink(e), tex_gen_bump(k.addr);
     }
-    e->t = *t;
+    if (was_rel || !e->t.serial || t->serial >= e->t.serial) e->t = *t;
     return e;
 }
 
@@ -1108,12 +1117,42 @@ static void render_gen(Tex *e) {
     e->gpu_gen = base;
 }
 
+// tex_lock held: record a GPU write to e, bump the address generation when e takes the lead among
+// live same-shape aliases (or regained_gpu transitions a mirrored entry back to live GPU content),
+// and mark any superseded never-written non-mirrored sibling released (left allocated for the current
+// command/pass and reclaimed later) when it carries no extra usage bits.
+static void note_write_locked(Tex *e, int regained_gpu) {
+    uint64_t prev_wr = e->wr_seq;
+    e->wr_seq = ++tex_wr_seq;
+    Tex *head = nvn_hm_get(&by_addr, &e->key.addr);
+    if (!head || (head == e && !e->next_at)) return;
+    int lead = !prev_wr || regained_gpu;
+    int retired = 0;
+    for (Tex *p = head; p; p = p->next_at) {
+        if (p == e || p->released || !same_shape(&p->key, &e->key)) continue;
+        if (!lead && p->wr_seq >= prev_wr) lead = 1;
+        if (!e->pub.mirrored && !p->pub.mirrored && !p->wr_seq && !p->pub.gpu_owned &&
+            !(p->pub.usage & ~e->pub.usage)) {
+            p->released = 1;
+            nreleased++;
+            rel_append(p);
+            retired = 1;
+        }
+    }
+    if (lead || retired) tex_gen_bump(e->key.addr);
+}
+
 void vk_texture_gpu_written(const tex_t *t) {
     if (!t || !t->mem) return;
     vk_exec_frame_written(t);
     lock();
     Tex *e = entry_of(t);
     if (e) {
+        int was_live_gpu = 1;
+        if (e->pub.mirrored) {
+            Tex *head = nvn_hm_get(&by_addr, &e->key.addr);
+            if (head && (head != e || e->next_at)) was_live_gpu = alias_has_gpu_content(e);
+        }
         make_fresh(e);   // a partial render keeps what the storage held before
         e->pub.gpu_owned = 1;
         uint64_t f = vk_exec_recording_fence();
@@ -1150,6 +1189,7 @@ void vk_texture_gpu_written(const tex_t *t) {
             }
             own_add(e);
         }
+        note_write_locked(e, e->pub.mirrored && !was_live_gpu);
     }
     unlock();
 }
@@ -1160,7 +1200,7 @@ void vk_texture_release(const tex_t *t) {
     make_key(t, &k);
     lock();
     Tex *e = nvn_hm_get(&by_key, &k);
-    if (e && !e->released) {
+    if (e && !e->released && !(t->serial && e->t.serial && t->serial < e->t.serial)) {
         e->released = 1;
         nreleased++;
         rel_append(e);
@@ -1215,12 +1255,13 @@ void vk_texture_register(int id, const tex_t *t, const view_t *v) {
 
 // The entry slot s resolves to, and the view and has_view a caller gets with it (the slot's, with the descriptor's
 // swizzle when the entry is another descriptor at the same storage). NULL when the slot names no texture.
-static Tex *slot_resolve(TexSlot *s, view_t *view, int *has_view) {
+static Tex *slot_resolve(TexSlot *s, view_t *view, int *has_view, int need_storage) {
     *view = s->v;
     *has_view = s->has_view;
     TexKey k;
     make_key(&s->t, &k);
-    Tex *e = nvn_hm_get(&by_key, &k);
+    Tex *own = nvn_hm_get(&by_key, &k);
+    Tex *e = own;
     if (!e || e->released) {   // MNG hle_nvn.c: a finalized slot follows the live texture at its storage
         // Prefer the live entry that differs from the slot descriptor only in its swizzle: transient render targets
         // share storage, and the newest one at the address is usually another size. The map screen samples its
@@ -1228,17 +1269,44 @@ static Tex *slot_resolve(TexSlot *s, view_t *view, int *has_view) {
         // Next comes one of the same shape with other flags: the character shadow atlas renders through a 1536x1536
         // D16 texture with flags COMPRESSIBLE and is sampled through one with COMPRESSIBLE | IMAGE, while a 512x512
         // D16 texture at the same storage is newer; following that one drew every character's shadow twice.
-        Tex *own = e, *any = NULL, *shape = NULL;
-        e = NULL;
+        Tex *any = NULL, *best = NULL;
+        int best_swz = 0, own_mir = !own && tex_mirrored(&s->t);
         for (Tex *p = nvn_hm_get(&by_addr, &k.addr); p; p = p->next_at) {
             if (p->released) continue;
+            if (need_storage && !(p->pub.usage & VK_IMAGE_USAGE_STORAGE_BIT)) continue;
+            if (own_mir && p->pub.mirrored && p->pub.gpu_owned && !alias_has_gpu_content(p)) continue;
+            int swz = same_but_swizzle(&p->key, &k);
+            if (swz || same_shape(&p->key, &k)) {
+                if (!best || p->wr_seq > best->wr_seq || (p->wr_seq == best->wr_seq && swz && !best_swz))
+                    best = p, best_swz = swz;
+                continue;
+            }
             if (!any) any = p;
-            if (same_but_swizzle(&p->key, &k)) { e = p; break; }
-            if (!shape && same_shape(&p->key, &k)) shape = p;
         }
-        if (!e) e = shape ? shape : any ? any : own;
+        e = best ? best : any ? any : (own && (!need_storage || (own->pub.usage & VK_IMAGE_USAGE_STORAGE_BIT)) ? own : NULL);
+    } else {
+        // Paired RT/sampled descriptors (e.g. XCX's static shadow tiles: COMPRESSIBLE vs COMPRESSIBLE | IMAGE,
+        // or swizzle-only views) have distinct TexKeys at the same storage. If the sampled slot is touched before
+        // the render target is created, entry_of() creates an empty image under the slot's key; follow a live
+        // same-shape sibling whenever the GPU wrote it more recently.
+        Tex *best = (!need_storage || (e->pub.usage & VK_IMAGE_USAGE_STORAGE_BIT)) ? e : NULL;
+        int best_swz = best != NULL;
+        for (Tex *p = nvn_hm_get(&by_addr, &k.addr); p; p = p->next_at) {
+            if (p == e || p->released) continue;
+            if (need_storage && !(p->pub.usage & VK_IMAGE_USAGE_STORAGE_BIT)) continue;
+            int swz = same_but_swizzle(&p->key, &k);
+            if (!swz && !same_shape(&p->key, &k)) continue;
+            // When e is a mirrored CPU-uploaded entry (not GPU-owned), skip a mirrored GPU-owned sibling whose GPU
+            // content is no longer newer than the pool bytes so e can upload the newer CPU bytes instead.
+            if (e->pub.mirrored && !e->pub.gpu_owned && p->pub.mirrored && p->pub.gpu_owned &&
+                !alias_has_gpu_content(p)) continue;
+            if (!best || p->wr_seq > best->wr_seq || (p->wr_seq == best->wr_seq && swz && !best_swz))
+                best = p, best_swz = swz;
+        }
+        e = best;
     }
-    if (!e) e = s->t.mem ? entry_of(&s->t) : NULL;
+    if (!e && !own) e = s->t.mem ? entry_of(&s->t) : NULL;
+    if (need_storage && e && !(e->pub.usage & VK_IMAGE_USAGE_STORAGE_BIT)) return NULL;
     // A followed texture is another descriptor at the same storage: its image holds the content, but sampling takes the
     // slot descriptor's swizzle. The UI renders text into RGBA8 and samples it through a (A,A,A,A) descriptor; with the
     // render target's RGBA swizzle the text blur saw R = 1 everywhere and drew solid boxes behind tips and labels.
@@ -1294,7 +1362,7 @@ const VkTexImage *vk_texture_by_id_locked(int id, view_t *view, int *has_view) {
     if (!s->ce || s->cgen != g) {   // resolved again: an entry at its address was created, dropped or released, or the
         view_t v;                   // slot registered (s->ce cleared); an empty result is not kept: image creation may
         int hv;                     // succeed later
-        s->ce = slot_resolve(s, &v, &hv);   // entry_of may create an entry and bump g: g read before it
+        s->ce = slot_resolve(s, &v, &hv, 0);   // entry_of may create an entry and bump g: g read before it
         s->cview = v, s->chas_view = (uint8_t)hv;
         s->cgen = g;
         s->cepoch = 0;
@@ -1312,6 +1380,35 @@ const VkTexImage *vk_texture_by_id_locked(int id, view_t *view, int *has_view) {
     }
     if (view) *view = has_view ? s->cview : s->v;
     if (has_view) *has_view = view ? s->chas_view : s->has_view;
+    return e ? &e->pub : NULL;
+}
+
+const VkTexImage *vk_texture_storage_by_id_locked(int id, view_t *view, int *has_view) {
+    if (id < 0 || id >= ntslots || !tslots[id].used) return NULL;
+    TexSlot *s = &tslots[id];
+    uint32_t g = agen[sinfo[id] & 0xffff];
+    Tex *ce = s->ce;
+    if (ce && s->cgen == g && (ce->pub.usage & VK_IMAGE_USAGE_STORAGE_BIT)) {
+        if (s->cepoch != submit_epoch) {
+            if (!ce->uploaded || ce->checked != submit_epoch) {
+                make_fresh_snap(ce);
+                ce->checked = submit_epoch;
+            }
+            s->cepoch = submit_epoch;
+        }
+        if (view) *view = has_view ? s->cview : s->v;
+        if (has_view) *has_view = view ? s->chas_view : s->has_view;
+        return &ce->pub;
+    }
+    view_t v;
+    int hv;
+    Tex *e = slot_resolve(s, &v, &hv, 1);
+    if (e && (!e->uploaded || e->checked != submit_epoch)) {
+        make_fresh_snap(e);
+        e->checked = submit_epoch;
+    }
+    if (view) *view = has_view ? v : s->v;
+    if (has_view) *has_view = view ? hv : s->has_view;
     return e ? &e->pub : NULL;
 }
 
@@ -1631,6 +1728,18 @@ uint32_t vk_texture_epoch(void) { return __atomic_load_n(&submit_epoch, __ATOMIC
 void vk_texture_new_submit(void) {
     lock();
     if (!++submit_epoch) submit_epoch = 1;
+    // Invalidate slot caches / memos for aliased dirty mirrored textures whose storage the CPU overwrote before submit.
+    for (int i = 0; i < nowned; i++) {
+        Tex *e = owned[i];
+        if (!e->gpu_dirty) continue;
+        Tex *head = nvn_hm_get(&by_addr, &e->key.addr);
+        if (!head || (head == e && !e->next_at)) continue;
+        uint32_t now;
+        if (storage_rewritten(e, e->gpu_gen, &now) == 1) {
+            __atomic_store_n(&e->gpu_dirty, 0, __ATOMIC_RELAXED);
+            tex_gen_bump(e->key.addr);
+        }
+    }
     static uint64_t log_at, wb_log_at;
     uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) / 60;
     if (f / 20 != wb_log_at && (n_rb_copies | n_rb_used | n_rb_sync)) {
@@ -1853,13 +1962,21 @@ void vk_write_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r, co
     lock();
     Tex *e = entry_of(t);
     if (e && e->pub.mirrored) {
+        int was_live_gpu = alias_has_gpu_content(e);
         if (!storage_texels(t, &g, r, (uint8_t *)src, 1))
             log_limited(&n_bad, "WriteTexels: region outside level %u of texture %#llx", g.level, (unsigned long long)e->pub.addr);
         vk_guest_written((uintptr_t)t->mem, t->L.size);
-        if (e->pub.gpu_owned) image_texels(e, &g, r, (uint8_t *)src, 1);
-        else if (e->uploaded) e->wt_n++;
+        if (e->pub.gpu_owned) {
+            image_texels(e, &g, r, (uint8_t *)src, 1);
+            note_write_locked(e, 0);
+            if (was_live_gpu) bump_if_aliased(e);
+        } else {
+            if (e->uploaded) e->wt_n++;
+            bump_if_aliased(e);
+        }
     } else if (e) {
         image_texels(e, &g, r, (uint8_t *)src, 1);
+        note_write_locked(e, 0);
     }
     unlock();
 }
@@ -1903,6 +2020,7 @@ static void write_back(Tex *e) {
         e->rd_ok = (uint8_t)(e->t.L.size && plat_mem_readable((uint64_t)(uintptr_t)e->t.mem, e->t.L.size)), e->rd_epoch = ep;
     if (!e->rd_ok) {
         e->gpu_dirty = 0;
+        bump_if_aliased(e);
         return;
     }
     int from_rb = rb_ready(e);
@@ -1923,6 +2041,7 @@ static void write_back(Tex *e) {
     if (from_rb) n_rb_used++;
     else n_rb_sync++;
     e->gpu_dirty = 0;
+    bump_if_aliased(e);
 }
 
 static void rbq_remove(Tex *e) {
@@ -2017,11 +2136,13 @@ static int owned_dirty(uint64_t addr, uint64_t size, Tex **hit) {
 }
 
 // A storage image may be written by the shaders of the submission being recorded (texture lock held, vk_exec_draw.c
-// tex_info). Its storage is not marked GPU-owned: only the write fence for ReadTexels.
-void vk_texture_storage_bound_locked(const VkTexImage *img) {
+// tex_info). Its storage is not marked GPU-owned: only the write fence for ReadTexels, and writable bindings advance
+// wr_seq via note_write_locked so sampled slots at the same storage follow the written storage image.
+void vk_texture_storage_bound_locked(const VkTexImage *img, int writable) {
     Tex *e = (Tex *)img;   // pub is the first member
     uint64_t f = vk_exec_recording_fence();
     if (f > e->wr_fence) e->wr_fence = f;
+    if (writable) note_write_locked(e, 0);
 }
 
 uint64_t vk_texture_last_write(const tex_t *t) {
@@ -2073,7 +2194,7 @@ void vk_texture_write_back(uint64_t addr, uint64_t size) {
     int n = owned_dirty(addr, size, hit), k = 0;   // owned[] cannot change while tex_lock is held
     for (int i = 0; i < n; i++) {
         uint32_t now;
-        if (storage_rewritten(hit[i], hit[i]->gpu_gen, &now) == 1) hit[i]->gpu_dirty = 0;
+        if (storage_rewritten(hit[i], hit[i]->gpu_gen, &now) == 1) hit[i]->gpu_dirty = 0, bump_if_aliased(hit[i]);
         else hit[k++] = hit[i];
     }
     for (int i = 1; i < k; i++)
@@ -2117,7 +2238,7 @@ int vk_texture_write_back_small(uint64_t fence, int sync) {
     int k = 0;
     for (int i = 0; i < n; i++) {
         uint32_t now;
-        if (storage_rewritten(hit[i], hit[i]->gpu_gen, &now) == 1) hit[i]->gpu_dirty = 0;
+        if (storage_rewritten(hit[i], hit[i]->gpu_gen, &now) == 1) hit[i]->gpu_dirty = 0, bump_if_aliased(hit[i]);
         else hit[k++] = hit[i];
     }
     for (int i = 1; i < k; i++)

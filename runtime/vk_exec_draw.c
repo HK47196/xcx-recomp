@@ -1370,15 +1370,16 @@ static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int sto
     if (h) {
         view_t v;
         int hv;
-        const VkTexImage *img = vk_appendage_texture_locked(h, &v, &hv);
-        if (img && !(appendage_handle_tagged(h) && appendage_glyph_failure("view")))
+        const VkTexImage *img = storage ? vk_texture_storage_by_id_locked((int)(h & 0xfffff), &v, &hv)
+                                        : vk_appendage_texture_locked(h, &v, &hv);
+        if (img && !(!storage && appendage_handle_tagged(h) && appendage_glyph_failure("view")))
             view = get_view(ex, img, &v, hv, r->type, storage), *image = img->image;
-        if (!view && appendage_handle_tagged(h)) {
+        if (!view && !storage && appendage_handle_tagged(h)) {
             appendage_glyph_note_fallback();
             img = vk_texture_by_id_locked((int)(h & 0xfffff), &v, &hv);
             if (img) view = get_view(ex, img, &v, hv, r->type, storage), *image = img->image;
         }
-        if (img && storage) vk_texture_storage_bound_locked(img);
+        if (img && view && storage) vk_texture_storage_bound_locked(img, (r->flags & 4) != 0);
         if (img && !storage && ex->nfbl && in_fbl(ex, img->image)) layout = VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
         if (!storage && !separate) {
             // A depth texture sampled without a compare reads one texel on the Switch, whatever the sampler's filter:
