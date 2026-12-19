@@ -472,6 +472,82 @@ site xcx60 main 1a0f9c 1e20294c @page:x9 bd404d21 1e210800 1e20294c
 # patch page's +0x40 (the measured frame time) times the interval (60 / s0) instead, as the menus' frame step (#63):
 # 2/60 s in 30 fps cutscenes, as on the console. x9 is unused in the function and s1 is not read again.
 site xcx60 main 138a90 1e201828 @page:x9 bd404128 52a84e09 1e270121 1e210908 1e201908
+# Texture/resource streaming VRAM LRU cache eviction (worker thread main+0x977f90 -> main+0x979120 / main+0x97c6a0):
+# the streaming worker wakes once per frame and increments i16 age counters by 1 in main+0x97cd20 (+0x90/+0x92,
+# evicting at 1800 frames = 60 s and unloading at 3600 frames = 120 s at 30 fps), main+0x97edac (+0x4a, 1800 frames),
+# and state handlers main+0x97dfe0 and main+0x97e618 (+0x94, 1800 frames normal / 601 frames under pressure).
+# Advance a worker-local 30 Hz accumulator at page+0x224 and whole-tick count at page+0x228 once per sweep at
+# main+0x979138 (x9, x10, s0, s1 dead; thread-local to the streaming worker) and add page+0x228 at all five increment
+# sites (x9 dead at 97cd74/97cdc4/97eea4; x11 dead at 97e188/97e6a8; no flags read or written).
+site xcx60 main 979138 790013ff @page:x9 bd404d20 bd422521 1e202821 1e30002a 1e220140 1e203821 bd022521 b902292a 790013ff
+site xcx60 main 97cd74 11000588 @page:x9 b9422929 0b090188
+site xcx60 main 97cdc4 1100050a @page:x9 b9422929 0b09010a
+site xcx60 main 97eea4 11000509 @page:x9 b9422929 0b090109
+site xcx60 main 97e6a8 11000529 @page:x11 b942296b 0b0b0129
+site xcx60 main 97e188 1100054b @page:x11 b942296b 0b0b014b
+# Streaming worker VRAM pressure / GC hysteresis timers (main+0x978980, called on the same streaming worker thread
+# main+0x977f90 where page+0x228 ticks at 30 Hz): +0x1018 (160-frame = 5.3 s cooldown), +0x101c (31-frame / > 60-frame
+# pressure ramp), +0x101d (60-frame ramp setting +0x101a = 30), +0x101e (60-frame ramp), and +0x101a (30-frame hold,
+# 3 paths). Replace +-1 with page+0x228 (dead scratch regs: x11 at 978a3c, x16 at 978b08, x14 at 978b60, x13 at
+# 978b94, x9 at 978bf4/978c48/978c80; no flags read or written). Also raise the +0x101c clamp at 978b1c from 60 to 61
+# so steady-state > 60 pressure stays latched on tick == 0 frames above 30 fps (otherwise 60 + 0 <= 60 strobes +0x3f0
+# bits 0x38 off on non-tick frames).
+site xcx60 main 978a3c 5100050b @page:x11 b942296b 4b0b010b
+site xcx60 main 978b08 110005f0 @page:x16 b9422a10 0b1001f0
+site xcx60 main 978b1c 5280078c 528007ac
+site xcx60 main 978b60 110005ad @page:x14 b94229ce 0b0e01ad
+site xcx60 main 978b94 1100056b @page:x13 b94229ad 0b0d016b
+site xcx60 main 978bf4 51000508 @page:x9 b9422929 4b090108
+site xcx60 main 978c48 51000508 @page:x9 b9422929 4b090108
+site xcx60 main 978c80 51000508 @page:x9 b9422929 4b090108
+# Render-thread 30 Hz accumulator (main+0x9aceb0, called under main+0x980100 -> main+0x9a95c8):
+# advance page+0x22c and store the whole-tick count at page+0x230 once per sweep (x9, x10, s0, s1 dead).
+site xcx60 main 9acecc b948a268 @page:x9 bd404d20 bd422d21 1e202821 1e30002a 1e220140 1e203821 bd022d21 b902312a b948a268
+# Map-block out-of-range eviction hysteresis (main+0x9f7280, render thread): i16 +0x8c counts frames until > 19
+# (20 frames = 667 ms at 30 fps) before unload in main+0x9acc90. Add page+0x230 instead of 1 (x9 dead).
+site xcx60 main 9f7518 11000508 @page:x9 b9423129 0b090108
+site xcx60 main 9f76d8 11000508 @page:x9 b9423129 0b090108
+# Map-object block out-of-range hysteresis and dither fade (main+0x9f2970, render thread): i16 +0x16a counts
+# out-of-range frames (20/23 frames) and i16 +0x16c steps block alpha (0..255) by +-20/frame (433 ms at 30 fps).
+# Add page+0x230 at 9f2ef4 (x10 dead) and scale +-20 by round(max(1.0f, 20.0f * page[+0x4c])) at 9f2f14
+# (x10/s0/s1 dead) and 9f2f7c (x11/s0/s1 dead, preserving w8 and w10 = 0xff).
+site xcx60 main 9f2ef4 1100050a @page:x10 b942314a 0b0a010a
+site xcx60 main 9f2f14 5100516b 1e269000 @page:x10 bd404d41 1e210800 1e2e1001 1e216800 1e24000a 4b0a016b
+site xcx60 main 9f2f7c 11005129 1e269000 @page:x11 bd404d61 1e210800 1e2e1001 1e216800 1e24000b 0b0b0129
+# Per-instance map-object dither fade (main+0x9f4d00, called from main+0x9f2fd0 on the render thread):
+# *(x19+0xe0)[idx] (0..255 clamped to block alpha x19->+0x16c) steps by +-20/frame across four fade paths.
+# Scale +-20 by round(max(1.0f, 20.0f * page[+0x4c])) using dead x15/s0/s1 (no FP regs used in main+0x9f4d00).
+site xcx60 main 9f4ea0 11005129 1e269000 @page:x15 bd404de1 1e210800 1e2e1001 1e216800 1e24000f 0b0f0129
+site xcx60 main 9f4eec 5100518c 1e269000 @page:x15 bd404de1 1e210800 1e2e1001 1e216800 1e24000f 4b0f018c
+site xcx60 main 9f4f3c 1100514a 1e269000 @page:x15 bd404de1 1e210800 1e2e1001 1e216800 1e24000f 0b0f014a
+site xcx60 main 9f4ff4 510051ad 1e269000 @page:x15 bd404de1 1e210800 1e2e1001 1e216800 1e24000f 4b0f01ad
+# Map-renderer idle debounce and forced-refresh timers (main+0x9a74c4, render thread): 5-frame idle debounce in
+# +0x5a0/+0x5a4 and 900-frame (30 s) forced refresh in +0x5a2/+0x5a6. Add page+0x230 at all six increment sites
+# (x10 overwritten by sxth on the next instruction), and raise the four idle clamps (9a74f4/9a7570/9a7594/9a7610)
+# from 4 to 5 so steady-state idle stays latched on tick == 0 frames instead of clearing bits 17/23 and throttling
+# mip streaming via main+0x973a9c.
+site xcx60 main 9a74e0 11000529 @page:x10 b942314a 0b0a0129
+site xcx60 main 9a74f4 52800089 528000a9
+site xcx60 main 9a751c 11000529 @page:x10 b942314a 0b0a0129
+site xcx60 main 9a754c 11000529 @page:x10 b942314a 0b0a0129
+site xcx60 main 9a7570 52800089 528000a9
+site xcx60 main 9a7580 11000529 @page:x10 b942314a 0b0a0129
+site xcx60 main 9a7594 52800089 528000a9
+site xcx60 main 9a75bc 11000529 @page:x10 b942314a 0b0a0129
+site xcx60 main 9a75ec 11000529 @page:x10 b942314a 0b0a0129
+site xcx60 main 9a7610 52800089 528000a9
+# Render-thread map/model/texture/mip LRU cache eviction timers (main+0x9a7690, called from main+0x9a95c8 on the same
+# render thread main+0x980100 where page+0x230 ticks at 30 Hz):
+# - main+0x9f0abc: i16 +0x2a vs [0x1d87e50] (60 frames = 2 s at 30 fps; 0.42 s at 144 fps) -> evicts via 9a7c44.
+# - main+0x9f0d00: u8  +0x62 vs [0x1d87e54] (60 frames = 2 s at 30 fps; 0.42 s at 144 fps) -> evicts via 9a7e7c.
+# - main+0x9f157c: u8  +0xc4 vs [0x1d87e58] (120 frames = 4 s at 30 fps; 0.83 s at 144 fps) -> evicts via 9a79d8.
+# - main+0x9f15cc: 6-bit +0xc5&0x3f vs [0x1d87e5c] (60 frames = 2 s) -> downgrades high-res buffer via 9f1750; saturate
+#   the 6-bit sum at 63 without touching flags so deferred downgrades cannot wrap past 63 on a multi-tick hitch.
+# Add page+0x230 instead of 1 (dead scratch regs: x10 at 9f0ac4/9f0d2c, x11 at 9f1590, x9/x10 at 9f15d0; no flags touched).
+site xcx60 main 9f0ac4 11000508 @page:x10 b942314a 0b0a0108
+site xcx60 main 9f0d2c 11000508 @page:x10 b942314a 0b0a0108
+site xcx60 main 9f1590 11000529 @page:x11 b942316b 0b0b0129
+site xcx60 main 9f15d0 11000509 1200150a @page:x9 b9423129 0b090149 5306192a 4b0a03ea 2a0a0129
 
 # Grass distance (runtime/grass.c, XCX_GRASS_DISTANCE). runtime/grass.c writes three floats to the patch page: +0x100
 # the scale, +0x104 the fine window (30 m x scale; 30 m with Far grass Lighter) and +0x108 the minimum range (30 m x
