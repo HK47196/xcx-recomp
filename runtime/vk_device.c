@@ -219,7 +219,6 @@ static int pick_device(void) {
         }
     free(qp);
     rt_log("vk: using gpu %d: %s", best, g_vk.props.deviceName);
-    vk_mem_class_log(&g_vk.props, &g_vk.mem_props);
     return 1;
 }
 
@@ -282,7 +281,7 @@ static int create_device(void) {
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, NULL);
     VkExtensionProperties *ep = calloc(ne ? ne : 1, sizeof *ep);
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, ep);
-    const char *ext[49];
+    const char *ext[56];
     uint32_t n_ext = 0;
     for (size_t i = 0; i < sizeof k_required_ext / sizeof *k_required_ext; i++) ext[n_ext++] = k_required_ext[i];
 
@@ -326,15 +325,32 @@ static int create_device(void) {
     }
     // GPU breadcrumbs for a lost device (vk_crumbs.c): AMD's drivers and RADV report it.
     if (has_ext(ep, ne, VK_AMD_BUFFER_MARKER_EXTENSION_NAME)) { g_vk.has_buffer_marker = 1; ext[n_ext++] = VK_AMD_BUFFER_MARKER_EXTENSION_NAME; }
+    vk_caps_driver(g_vk.phys);
 #ifdef _WIN32
     if (g_surface_caps2 && has_ext(ep, ne, "VK_EXT_full_screen_exclusive")) {
         g_vk.has_full_screen_exclusive = 1;
         ext[n_ext++] = "VK_EXT_full_screen_exclusive";   // the name lives in vulkan_win32.h
     }
+#else
+    if (mem_udmabuf_wanted() && !vk_caps.nvidia_prop &&
+        has_ext(ep, ne, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) &&
+        has_ext(ep, ne, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME)) {
+        VkPhysicalDeviceExternalBufferInfo ebi = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO,
+            .usage = vk_mem_pool_usage(&g_vk),
+            .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
+        VkExternalBufferProperties ebp = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
+        vkGetPhysicalDeviceExternalBufferProperties(g_vk.phys, &ebi, &ebp);
+        if (ebp.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) {
+            g_vk.has_dma_buf = 1;
+            ext[n_ext++] = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
+            ext[n_ext++] = VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME;
+        }
+    }
 #endif
     // the temporal upscaler's extensions (NGX's with upscaler = dlss, vk_upscale.c; the two slots after them stay for
     // the library) and feature structures, chained before the library's so that it stays last
-    vk_upscale_device_exts(ep, ne, ext, &n_ext, 47);
+    vk_upscale_device_exts(ep, ne, ext, &n_ext, 52);
     vk_upscale_device_features(ep, ne, &tail);
     // Graphics pipeline library: chained last so it can be dropped again when vk_caps_gpl declines it.
     void **gpl_link = NULL;
@@ -349,7 +365,6 @@ static int create_device(void) {
     // The driver fills the chain with what it supports; the same chain then enables all of it (robustBufferAccess
     // stays on: guest shaders index constant buffers freely and out-of-range reads must stay harmless).
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &c->f2);
-    vk_caps_driver(g_vk.phys);
     vk_caps_features(&c->f2.features);
     if (gpl_link) {
         VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT gp = {
@@ -405,9 +420,22 @@ static int create_device(void) {
     else { g_vk.xfer_queue = g_vk.gfx_queue; g_vk.xfer_shared = 1; }
 
     VkPhysicalDeviceExternalMemoryHostPropertiesEXT emh = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
-    VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &emh};
+    VkPhysicalDeviceVulkan13Properties p13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES, .pNext = &emh};
+    VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &p13};
     vkGetPhysicalDeviceProperties2(g_vk.phys, &p2);
+    g_vk.max_buffer_size = p13.maxBufferSize;
     g_vk.min_imported_host_alignment = (uint32_t)emh.minImportedHostPointerAlignment;
+    g_vk.p_get_host_ptr_props =
+        (PFN_vkGetMemoryHostPointerPropertiesEXT)vkGetDeviceProcAddr(g_vk.device, "vkGetMemoryHostPointerPropertiesEXT");
+#ifndef _WIN32
+    if (g_vk.has_dma_buf) {
+        g_vk.p_get_memory_fd_props =
+            (PFN_vkGetMemoryFdPropertiesKHR)vkGetDeviceProcAddr(g_vk.device, "vkGetMemoryFdPropertiesKHR");
+        g_vk.p_get_buffer_memory_reqs2 =
+            (PFN_vkGetBufferMemoryRequirements2)vkGetDeviceProcAddr(g_vk.device, "vkGetBufferMemoryRequirements2");
+        if (!g_vk.p_get_memory_fd_props || !g_vk.p_get_buffer_memory_reqs2) g_vk.has_dma_buf = 0;
+    }
+#endif
     vk_caps_init(&g_vk);
 
     g_vk.heap_block = vk_large_block(cfg_int("XCX_VMA_BLOCK_MIB"), cfg_low_memory());
@@ -432,6 +460,7 @@ static int create_device(void) {
         return 0;
     }
     vk_crumbs_init(&g_vk);
+    vk_mem_class_log(&g_vk.props, &g_vk.mem_props, g_vk.has_dma_buf);
     return 1;
 }
 

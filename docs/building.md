@@ -260,6 +260,14 @@ writes come back at its fence. In play that costs about 0.2 ms a frame and doubl
 1.1 GB). `XCX_SHADOW=1` turns it on under Windows too. The Steam Deck's RADV has `VK_EXT_external_memory_host` as
 well: the shadow copies are chosen for the measured cost above, not for a missing extension.
 
+Opt-in zero-copy import (`udmabuf = 1` under `[performance]` in `xcx.ini`, or `XCX_UDMABUF=1`) backs the watched guest
+reservations with sealed `memfd` files and imports pools via `/dev/udmabuf` as shared slabs up to 16 MiB (or standalone imports). It requires
+read/write access to `/dev/udmabuf`, Linux 6.7 or later with `UFFD_FEATURE_WP_HUGETLBFS_SHMEM`, and Vulkan DMA-BUF import
+(`VK_KHR_external_memory_fd` and `VK_EXT_external_memory_dma_buf`) on RADV, Intel ANV or Mesa NVK; NVIDIA's proprietary
+driver (`VK_DRIVER_ID_NVIDIA_PROPRIETARY`) is skipped for now. Pools larger than `/sys/module/udmabuf/parameters/size_limit_mb`
+(often 64 MiB by default) or rejected by the driver fall back to shadow copies automatically, and explicit
+`XCX_SHADOW=1` or `XCX_SHADOW_VRAM=1` takes precedence.
+
 The Deck's GPU (Van Gogh) has no native ASTC, so its textures go through the compute decoder (`runtime/vk_astc.c`,
 `XCX_ASTC`) as on desktop AMD GPUs without it; frame times measured there include it.
 

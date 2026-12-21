@@ -44,6 +44,8 @@ void vk_caps_driver(VkPhysicalDevice p) {
     // AMD split RDNA 1 and 2 off into a driver branch of their own; its driverInfo reads
     // "26.10.1 (AMD proprietary shader compiler)" where the RDNA 3 and 4 driver names LLPC.
     vk_caps.amd_sc = drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && strstr(drv.driverInfo, "shader compiler");
+    // AnyPS5 issue #1289 / PR #1329: a small udmabuf import breaks later allocations on NVIDIA's proprietary driver.
+    vk_caps.nvidia_prop = drv.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
 }
 
 // XCX_GPL=0/1 forces graphics pipeline libraries off or on. Default off on AMD's RDNA 1/2 driver branch: every boot

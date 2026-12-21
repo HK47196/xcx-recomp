@@ -398,6 +398,26 @@ void mem_thaw(uint64_t a, uint64_t n) {
     plat_mutex_unlock(&frz_lock);
 }
 
+void mem_thaw_clear_hold(uint64_t a, uint64_t n) {
+    if (!n || a >= RT_ADDRESS_LIMIT) return;
+    uint64_t end = (n > RT_ADDRESS_LIMIT - a) ? RT_ADDRESS_LIMIT - 1 : a + n - 1;
+    uint64_t r0 = a >> FRZ_SHIFT, r1 = end >> FRZ_SHIFT;
+    plat_mutex_lock(&frz_lock);
+    for (uint64_t r = r0; r <= r1; r++) thaw_ms[r] = 0;
+    plat_mutex_unlock(&frz_lock);
+}
+
+int mem_udmabuf_wanted(void) {
+#ifdef _WIN32
+    return 0;
+#else
+    const char *ud = cfg_get("XCX_UDMABUF");
+    const char *sh = cfg_get("XCX_SHADOW");
+    const char *sv = cfg_get("XCX_SHADOW_VRAM");
+    return ud && !strcmp(ud, "1") && !(sh && *sh && strcmp(sh, "0")) && !(sv && !strcmp(sv, "1"));
+#endif
+}
+
 // frz_lock held exclusively. Makes the committed pages of region r read-only when every one of them is read-write;
 // reserved holes (heap pages given back) stay as they are, and thaw_locked finds the read-only runs again.
 static int freeze_locked(uint64_t r) {
@@ -513,6 +533,13 @@ static void decommit(uint64_t a, uint64_t n, const char *what) {
     if (!ok) rt_fatal("memory: decommit %s %#llx+%#llx failed", what, (unsigned long long)a, (unsigned long long)n);
 }
 
+void mem_reclaim_decommitted(uint64_t a, uint64_t n) {
+    if (!n) return;
+    plat_mutex_lock(&frz_lock);
+    plat_mem_reclaim_reserved(a, n);
+    plat_mutex_unlock(&frz_lock);
+}
+
 static void protect(uint64_t a, uint64_t n, int prot, const char *what) {
     plat_mutex_lock(&frz_lock);
     thaw_range_locked(a, n, 3);
@@ -561,6 +588,12 @@ void mem_init(void) {
     // xcx.ini is read here, once the address space is claimed and before the first setting: the pool size below
     // depends on XCX_APP_POOL and on the resolution settings (resolution.c decides them once, on this first call).
     cfg_init();
+    // udmabuf is opt-in: upgrade the still-empty PROT_NONE reservations to sealed memfds when xcx.ini or the
+    // environment enables it without shadow / shadow_vram overrides.
+    if (mem_udmabuf_wanted()) {
+        plat_mem_enable_udmabuf(low, LOW_SIZE);
+        plat_mem_enable_udmabuf(alias, ALIAS_SIZE);
+    }
     const char *pool = cfg_get("XCX_APP_POOL");
     uint64_t app_pool;
     if (pool) {

@@ -334,9 +334,13 @@
 # Linux only. Store large shader pool copies in CPU-visible VRAM on discrete GPUs with a compatible
 # heap of at least 8 GiB. Saves system RAM at the cost of VRAM and can slow CPU reads. Restart to apply.
 # shadow_vram = 0
+# Linux only (opt-in). Share CPU-visible guest memory directly with Vulkan via sealed memfd and /dev/udmabuf DMA-BUF
+# imports instead of keeping shadow copies, reducing CPU copying and host RAM. Falls back to shadow copies if
+# unavailable. Ignored when shadow or shadow_vram is enabled. Restart to apply.
+# udmabuf = 0
 # The keys of this section and of [diagnostics] are for testing and troubleshooting, and take effect at the next start
 # (except tutorials in [diagnostics], which is live). The Advanced tab of the settings menu (F1) shows them except
-# shadow_vram, vma_block_mib, mem_reserve_mib, split_us, wb_fence_limit, state_log and tutorials (ap_first_us shows only
+# shadow_vram, udmabuf, vma_block_mib, mem_reserve_mib, split_us, wb_fence_limit, state_log and tutorials (ap_first_us shows only
 # when async_preempt is 1, and mirror_cow only when replay_async = 1).
 
 # Scheduling.
