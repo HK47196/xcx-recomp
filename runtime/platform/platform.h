@@ -223,6 +223,24 @@ int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end);
 // The pages of a watched reservation written since the last reset, up to max page addresses into pages, in address
 // order; reset: those reported start over as unwritten. UINT64_MAX when writes to the range are not tracked.
 uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset);
+// Linux DMA-BUF export of a page-aligned range inside a write-watched memfd reservation (zero-copy GPU import).
+// plat_mem_udmabuf_ready returns 1 when /dev/udmabuf and shmem write-watch are available; plat_mem_udmabuf_create
+// returns a CLOEXEC dma-buf fd over [addr, addr + size) or -1 when unavailable or outside a memfd reservation.
+int plat_mem_udmabuf_ready(void);
+int plat_mem_udmabuf_create(uint64_t addr, uint64_t size);
+uint64_t plat_mem_udmabuf_limit(void);
+int plat_mem_udmabuf_res_bounds(uint64_t addr, uint64_t size, uint64_t *res_base, uint64_t *res_size);
+typedef struct {
+    int (*begin)(uint64_t addr, uint64_t size, uint64_t *chunk);
+    void (*end)(uint64_t addr, uint64_t size);
+} PlatDecommitHooks;
+void plat_mem_decommit_hooks(const PlatDecommitHooks *h);
+uint64_t plat_mem_committed_bytes(uint64_t addr, uint64_t size);
+void plat_mem_reclaim_reserved(uint64_t addr, uint64_t size);
+uint64_t plat_mem_udmabuf_backing_bytes(void);
+void plat_mem_enable_udmabuf(uint64_t addr, uint64_t size);
+void plat_mem_disable_udmabuf(void);
+void plat_mem_copy_sparse(void *dst, uint64_t addr, uint64_t n);
 // A write that faulted on a read-only page at addr goes to fn first; fn returns 1 when it made the page writable and
 // the write should run again, 0 to let the fault go on (to the crash handler). One hook per process.
 void plat_mem_fault_hook(int (*fn)(uint64_t addr));

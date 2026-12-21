@@ -1300,6 +1300,8 @@ static int test_gpu(void) {
                    .size = 0x40000, .game_mem = h + 0x800000, .span = 0x40000};
     pool_t virt = {.magic = NVN_POOL_MAGIC, .flags = 0x2a1, .mem = (uint8_t *)(uintptr_t)(RT_GPU_VA_BASE + 0x200000000ull),
                    .size = 0x80000, .span = 0x80000};
+    VkMemStats st0;
+    vk_mem_stats(&st0);
     if (test_import(&pool) || test_readfile(pool.mem + 0x38000) || test_virtual(&phys, &virt)) return 1;
     GCHECK(vk_pool_init(&tpool), "vk_pool_init of the texture pool");
     if (test_textures(&tpool, &phys)) return 1;
@@ -1308,9 +1310,106 @@ static int test_gpu(void) {
     GCHECK(st.imported_pools == 2 && st.physical_pools == 1 && st.virtual_pools == 1 && !st.import_failures,
            "pool counts %llu/%llu/%llu, %llu import failures", (unsigned long long)st.imported_pools,
            (unsigned long long)st.physical_pools, (unsigned long long)st.virtual_pools, (unsigned long long)st.import_failures);
+    if (st.udmabuf_active) {
+        int want_one_slab = plat_mem_udmabuf_limit() >= (8ull << 20);
+        // pool, tpool, and test_textures's temporary oob_pool all import through udmabuf (2 remain live).
+        GCHECK(st.udmabuf_imports - st0.udmabuf_imports == 3 && st.udmabuf_fallbacks == 0 &&
+                   (want_one_slab
+                        ? ((st.udmabuf_slabs == 1 && st.udmabuf_dedicated == 0) ||
+                           (st.udmabuf_slabs == 0 && st.udmabuf_dedicated == 2))
+                        : (st.udmabuf_slabs + st.udmabuf_dedicated >= 1)),
+               "udmabuf active but got %llu imports (%llu slabs, %llu dedicated) and %llu fallbacks",
+               (unsigned long long)st.udmabuf_imports, (unsigned long long)st.udmabuf_slabs,
+               (unsigned long long)st.udmabuf_dedicated, (unsigned long long)st.udmabuf_fallbacks);
+        if (want_one_slab && st.udmabuf_slabs == 1) {
+            uint64_t pages[16], n;
+            uint8_t *d = h + 0x600000;
+            uint64_t da = heap + 0x600000;
+            memset(d, 0xA5, 0x10000);
+            GCHECK(plat_mem_decommit(da, 0x10000) && plat_mem_commit(da, 0x10000),
+                   "in-slab decommit/recommit failed");
+            GCHECK(d[0] == 0 && d[0xfff0] == 0, "in-slab decommit did not zero pages");
+            n = mem_written_pages(da, 0x10000, pages, 16);
+            GCHECK(n == 0, "in-slab decommit/recommit left %llu pages dirty (want 0)", (unsigned long long)n);
+            uint64_t prev_imports = st.udmabuf_imports;
+            pool_t pool3 = {.magic = NVN_POOL_MAGIC, .flags = 0x24, .mem = d, .size = 0x10000, .game_mem = d};
+            GCHECK(vk_pool_init(&pool3), "vk_pool_init of pool3 after in-slab decommit");
+            vk_mem_stats(&st);
+            GCHECK(st.udmabuf_imports == prev_imports + 1 && st.udmabuf_slabs == 1 && st.udmabuf_dedicated == 0 &&
+                       st.udmabuf_fallbacks == 0,
+                   "in-slab decommit retired/duplicated slab: %llu imports (%llu slabs, %llu dedicated), %llu fallbacks",
+                   (unsigned long long)st.udmabuf_imports, (unsigned long long)st.udmabuf_slabs,
+                   (unsigned long long)st.udmabuf_dedicated, (unsigned long long)st.udmabuf_fallbacks);
+            memset(d, 0x5A, 256);
+            n = mem_written_pages(da, 0x10000, pages, 16);
+            GCHECK(n == 1 && pages[0] == da, "write after in-slab decommit reported %llu pages", (unsigned long long)n);
+            VkMemSpan sp;
+            GCHECK(vk_mem_resolve(da, 256, &sp) && sp.buffer, "resolve pool3 failed");
+            VkBuffer sb;
+            VmaAllocation sa;
+            uint8_t *s = vk_staging(256, &sb, &sa);
+            memset(s, 0, 256);
+            vmaFlushAllocation(vk_ctx()->vma, sa, 0, VK_WHOLE_SIZE);
+            vk_mem_shadow_sync();
+            copy_wait(sp.buffer, sp.offset, sb, 0, 256);
+            vmaInvalidateAllocation(vk_ctx()->vma, sa, 0, VK_WHOLE_SIZE);
+            int eq = !memcmp(s, d, 256);
+            vmaDestroyBuffer(vk_ctx()->vma, sb, sa);
+            GCHECK(eq, "GPU read after in-slab decommit differs from CPU writes");
+            vk_pool_fini(&pool3);
+            g_gpu_checks += 6;
+        }
+        // Standalone/dedicated import (sparse 64 KiB in a 16 MiB alias slab): verify decommit preserves folio identity.
+        uint64_t aa = mem_layout()->alias.base + 0x4000000ull;
+        if (plat_mem_udmabuf_res_bounds(aa, 0x10000, NULL, NULL) && mem_map_physical(aa, 0x10000) == 0) {
+            uint8_t *ad = (uint8_t *)(uintptr_t)aa;
+            VkMemStats dst0, dst;
+            vk_mem_stats(&dst0);
+            pool_t dpool = {.magic = NVN_POOL_MAGIC, .flags = 0x24, .mem = ad, .size = 0x10000, .game_mem = ad};
+            GCHECK(vk_pool_init(&dpool), "vk_pool_init of sparse standalone pool");
+            vk_mem_stats(&dst);
+            GCHECK(dst.udmabuf_imports == dst0.udmabuf_imports + 1 &&
+                       dst.udmabuf_dedicated == dst0.udmabuf_dedicated + 1 &&
+                       dst.udmabuf_fallbacks == dst0.udmabuf_fallbacks,
+                   "sparse 64 KiB pool did not use standalone import (%llu imports, %llu slabs, %llu dedicated, %llu fallbacks)",
+                   (unsigned long long)dst.udmabuf_imports, (unsigned long long)dst.udmabuf_slabs,
+                   (unsigned long long)dst.udmabuf_dedicated, (unsigned long long)dst.udmabuf_fallbacks);
+            memset(ad, 0xB2, 0x10000);
+            GCHECK(plat_mem_decommit(aa, 0x10000) && plat_mem_commit(aa, 0x10000),
+                   "standalone decommit/recommit failed");
+            GCHECK(ad[0] == 0 && ad[0xfff0] == 0, "standalone decommit did not zero pages");
+            uint64_t pages[16];
+            uint64_t n = mem_written_pages(aa, 0x10000, pages, 16);
+            GCHECK(n == 0, "standalone decommit/recommit left %llu pages dirty (want 0)", (unsigned long long)n);
+            memset(ad, 0x3C, 256);
+            n = mem_written_pages(aa, 0x10000, pages, 16);
+            GCHECK(n == 1 && pages[0] == aa, "write after standalone decommit reported %llu pages", (unsigned long long)n);
+            VkMemSpan sp;
+            GCHECK(vk_mem_resolve(aa, 256, &sp) && sp.buffer, "resolve dpool failed");
+            VkBuffer sb;
+            VmaAllocation sa;
+            uint8_t *s = vk_staging(256, &sb, &sa);
+            memset(s, 0, 256);
+            vmaFlushAllocation(vk_ctx()->vma, sa, 0, VK_WHOLE_SIZE);
+            vk_mem_shadow_sync();
+            copy_wait(sp.buffer, sp.offset, sb, 0, 256);
+            vmaInvalidateAllocation(vk_ctx()->vma, sa, 0, VK_WHOLE_SIZE);
+            int eq = !memcmp(s, ad, 256);
+            vmaDestroyBuffer(vk_ctx()->vma, sb, sa);
+            GCHECK(eq, "GPU read after standalone decommit differs from CPU writes");
+            vk_pool_fini(&dpool);
+            mem_unmap_physical(aa, 0x10000);
+            g_gpu_checks += 6;
+        }
+        vk_mem_stats(&st);
+        printf("probe-vkmem: udmabuf: %llu imports (%llu live slabs, %llu dedicated), %llu fallbacks\n",
+               (unsigned long long)st.udmabuf_imports, (unsigned long long)st.udmabuf_slabs,
+               (unsigned long long)st.udmabuf_dedicated, (unsigned long long)st.udmabuf_fallbacks);
+    }
     vk_pool_fini(&virt), vk_pool_fini(&phys), vk_pool_fini(&tpool), vk_pool_fini(&pool);
     vk_mem_stats(&st);
     GCHECK(!st.imported_pools && !st.physical_pools && !st.virtual_pools, "pools left after fini");
+    GCHECK(!st.udmabuf_slabs, "udmabuf slabs left after fini (%llu)", (unsigned long long)st.udmabuf_slabs);
     g_gpu_checks += 2;
     return 0;
 }

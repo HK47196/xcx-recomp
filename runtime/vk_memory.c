@@ -14,6 +14,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #include "cfg.h"
 #include "low_memory.h"
@@ -37,6 +40,10 @@ enum { MS_NONE, MS_ON, MS_REFUSED };
 
 typedef struct { struct PoolRec *phys; uint64_t off; } VPage;   // virtual page -> physical pool and offset
 
+#ifndef _WIN32
+typedef struct UdmabufSlab UdmabufSlab;
+#endif
+
 typedef struct PoolRec {
     const pool_t *key;
     int kind;
@@ -45,7 +52,10 @@ typedef struct PoolRec {
     uint64_t import_lo, import_hi;     // POOL_IMPORT: the imported host range (aligned outwards)
     VkBuffer buf;
     MirrorCoverage *coverage;          // optional, freed with the mirror after the last GPU use
-    VkDeviceMemory mem;                // POOL_IMPORT
+    VkDeviceMemory mem;                // POOL_IMPORT (dedicated allocation)
+#ifndef _WIN32
+    UdmabufSlab *uslab;                // POOL_IMPORT (shared udmabuf slab, refcounted)
+#endif
     VmaAllocation alloc;               // POOL_PHYS
     VPage *pt;                         // POOL_VIRT: size / 64 KiB entries
     uint64_t npages;
@@ -79,6 +89,8 @@ typedef struct PoolRec {
 static void mirror_forget(PoolRec *r);   // pool_lock exclusive: off the mirrored list
 static int shadow_vram;   // large shader pools may use CPU-visible VRAM instead of cached system RAM
 static int shadow_on;                    // shadow mode: imported pools get shadow storage instead (vk_mem_class_log)
+static int udmabuf_on;                   // Linux zero-copy mode: guest memfd pools imported via /dev/udmabuf
+static int shadow_forced_off;            // XCX_SHADOW=0: disallow shadow fallback
 static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size);
 static void shadow_touch(PoolRec *r);
 static void shadow_forget(PoolRec *r);
@@ -97,9 +109,9 @@ static pidx pool_index;                // POOL_IMPORT, POOL_PHYS and POOL_VIRT r
 static PoolRec **phys_list;            // physical pools by key, for MapVirtual requests
 static int nphys, cap_phys;
 static int32_t n_imports, n_import_failures;
-static PFN_vkGetMemoryHostPointerPropertiesEXT p_host_props;
+static volatile int32_t n_udmabuf_imports, n_udmabuf_fallbacks;
 
-static VkBufferUsageFlags pool_usage(const VkCtx *c) {
+VkBufferUsageFlags vk_mem_pool_usage(const VkCtx *c) {
     VkBufferUsageFlags u = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                            VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT |
                            VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
@@ -111,27 +123,461 @@ static VkBufferUsageFlags pool_usage(const VkCtx *c) {
     return u;
 }
 
-static int memory_type(const VkCtx *c, uint32_t bits, VkMemoryPropertyFlags want) {
+static VkBufferUsageFlags pool_usage(const VkCtx *c) { return vk_mem_pool_usage(c); }
+
+static int memory_type_exact(const VkCtx *c, uint32_t bits, VkMemoryPropertyFlags want) {
     for (uint32_t i = 0; i < c->mem_props.memoryTypeCount; i++)
         if ((bits >> i & 1) && (c->mem_props.memoryTypes[i].propertyFlags & want) == want) return (int)i;
-    for (uint32_t i = 0; i < c->mem_props.memoryTypeCount; i++)
-        if (bits >> i & 1) return (int)i;
     return -1;
 }
 
-// CPU-visible storage: the guest pages themselves become the buffer's memory (VK_EXT_external_memory_host).
+static int memory_type(const VkCtx *c, uint32_t bits, VkMemoryPropertyFlags want) {
+    int i = memory_type_exact(c, bits, want);
+    if (i >= 0) return i;
+    for (uint32_t k = 0; k < c->mem_props.memoryTypeCount; k++)
+        if (bits >> k & 1) return (int)k;
+    return -1;
+}
+
+#ifndef _WIN32
+// Linux zero-copy import: sub-binds guest memfd pools into shared refcounted 16 MiB DMA-BUF slabs so RADV keeps only
+// a few dozen external BOs in its per-submit bo_list instead of one per pool (hundreds to thousands in world scenes).
+// Every DMA-BUF import (shared slab or standalone/dedicated) registers here before pinning so decommit coordinates
+// in-place zeroing vs hole punching uniformly across all imports. On x86-64, HOST_COHERENT GTT is PCIe-snooped
+// alongside the end-of-submission host-read barrier.
+#define UDMABUF_SLAB_MAX (16ull << 20)
+struct UdmabufSlab {
+    uint64_t base, size;
+    VkDeviceMemory mem;
+    uint32_t mem_type;
+    int ref;
+    int creating;
+    int dedicated;
+    int had_decommit;
+};
+typedef struct { uint64_t lo, hi; } SlabPunch;
+// slab_lock is a strict leaf lock: never call UDMABUF_CREATE, vkAllocateMemory, vkFreeMemory, pool_lock, frz_lock or
+// vm_lock while holding it.
+static PlatMutex slab_lock = PLAT_MUTEX_INIT;
+static PlatCond slab_cv = PLAT_COND_INIT;
+static UdmabufSlab **slabs;
+static int nslabs, cap_slabs;
+static SlabPunch *punching;
+static int npunch, cap_punch;
+static int slabs_shutdown;
+static uint64_t slab_pinned_bytes;
+static uint32_t slab_allocs_live;
+static volatile int32_t n_udmabuf_slabs_live, n_udmabuf_dedicated;
+
+static uint64_t udmabuf_slab_budget(void) {
+    static uint64_t cached;
+    uint64_t b = __atomic_load_n(&cached, __ATOMIC_RELAXED);
+    if (b) return b;
+    long pages = sysconf(_SC_PHYS_PAGES);
+    long psize = sysconf(_SC_PAGESIZE);
+    if (pages > 0 && psize > 0) {
+        uint64_t total = (uint64_t)pages * (uint64_t)psize;
+        b = total / 4;
+        if (b < (1ull << 30)) b = (1ull << 30);
+    } else {
+        b = (2ull << 30);
+    }
+    __atomic_store_n(&cached, b, __ATOMIC_RELAXED);
+    return b;
+}
+
+static uint32_t udmabuf_alloc_limit(const VkCtx *c) {
+    uint32_t lim = c->props.limits.maxMemoryAllocationCount;
+    if (!lim) return UINT32_MAX;
+    uint32_t half = lim / 2;
+    return half >= 64 ? half : lim;
+}
+
+static int memory_type_for_size(const VkCtx *c, uint32_t bits, VkMemoryPropertyFlags want, VkDeviceSize size) {
+    for (uint32_t i = 0; i < c->mem_props.memoryTypeCount; i++) {
+        if (!(bits >> i & 1)) continue;
+        const VkMemoryType *mt = &c->mem_props.memoryTypes[i];
+        if ((mt->propertyFlags & want) != want) continue;
+        if (mt->heapIndex < c->mem_props.memoryHeapCount && c->mem_props.memoryHeaps[mt->heapIndex].size < size)
+            continue;
+        return (int)i;
+    }
+    return -1;
+}
+
+static int udmabuf_decommit_begin(uint64_t addr, uint64_t size, uint64_t *chunk) {
+    if (!size) {
+        *chunk = 0;
+        return 0;
+    }
+    uint64_t end = (addr + size < addr) ? UINT64_MAX : addr + size;
+    plat_mutex_lock(&slab_lock);
+    uint64_t cov_end = 0;
+    uint64_t next_lo = end;
+    for (int i = 0; i < nslabs; i++) {
+        UdmabufSlab *s = slabs[i];
+        uint64_t s_end = s->base + s->size;
+        if (s->base <= addr && addr < s_end) {
+            s->had_decommit = 1;
+            if (s_end > cov_end) cov_end = s_end;
+        } else if (s->base > addr && s->base < next_lo) {
+            next_lo = s->base;
+        }
+    }
+    if (cov_end) {
+        uint64_t hi = cov_end < end ? cov_end : end;
+        *chunk = hi - addr;
+        plat_mutex_unlock(&slab_lock);
+        return 1;
+    }
+    *chunk = next_lo - addr;
+    if (npunch == cap_punch) grow((void **)&punching, &cap_punch, sizeof *punching);
+    punching[npunch++] = (SlabPunch){addr, next_lo};
+    plat_mutex_unlock(&slab_lock);
+    return 0;
+}
+
+static void udmabuf_decommit_end(uint64_t addr, uint64_t size) {
+    uint64_t hi = (addr + size < addr) ? UINT64_MAX : addr + size;
+    plat_mutex_lock(&slab_lock);
+    for (int i = 0; i < npunch; i++) {
+        if (punching[i].lo == addr && punching[i].hi == hi) {
+            punching[i] = punching[--npunch];
+            break;
+        }
+    }
+    plat_cond_broadcast(&slab_cv);
+    plat_mutex_unlock(&slab_lock);
+}
+
+static const PlatDecommitHooks udmabuf_decommit_hooks = {udmabuf_decommit_begin, udmabuf_decommit_end};
+
+static void udmabuf_slab_put(VkCtx *c, UdmabufSlab *s) {
+    int last = 0, reclaim = 0;
+    uint64_t rbase = 0, rsize = 0;
+    plat_mutex_lock(&slab_lock);
+    if (--s->ref == 0) {
+        last = 1;
+        for (int i = 0; i < nslabs; i++) {
+            if (slabs[i] == s) {
+                slabs[i] = slabs[--nslabs];
+                break;
+            }
+        }
+        if (slab_allocs_live) slab_allocs_live--;
+        if (s->dedicated) {
+            __atomic_sub_fetch(&n_udmabuf_dedicated, 1, __ATOMIC_RELAXED);
+        } else {
+            __atomic_sub_fetch(&n_udmabuf_slabs_live, 1, __ATOMIC_RELAXED);
+            slab_pinned_bytes -= s->size;
+        }
+        reclaim = !slabs_shutdown;
+        rbase = s->base;
+        rsize = s->size;
+    }
+    plat_mutex_unlock(&slab_lock);
+    if (last) {
+        vkFreeMemory(c->device, s->mem, NULL);
+        free(s);
+        if (reclaim) mem_reclaim_decommitted(rbase, rsize);
+    }
+}
+
+static UdmabufSlab *udmabuf_import_alloc(VkCtx *c, uint64_t base, uint64_t export_size, VkDeviceSize alloc_size,
+                                         uint32_t req_bits, int dedicated, VkBuffer ded_buf) {
+    uint64_t end = base + export_size;
+    uint64_t budget = dedicated ? 0 : udmabuf_slab_budget();
+    uint32_t alloc_limit = udmabuf_alloc_limit(c);
+    UdmabufSlab *ns = NULL;
+    plat_mutex_lock(&slab_lock);
+    for (;;) {
+        if (slabs_shutdown) {
+            plat_mutex_unlock(&slab_lock);
+            return NULL;
+        }
+        int wait = 0;
+        for (int i = 0; i < npunch; i++) {
+            if (punching[i].lo < end && base < punching[i].hi) {
+                wait = 1;
+                break;
+            }
+        }
+        if (wait) {
+            plat_cond_wait(&slab_cv, &slab_lock);
+            continue;
+        }
+        if (!dedicated) {
+            for (int i = 0; i < nslabs; i++) {
+                UdmabufSlab *s = slabs[i];
+                if (!s->dedicated && s->base == base && s->size == export_size) {
+                    if (s->creating) {
+                        wait = 1;
+                        break;
+                    }
+                    if ((req_bits >> s->mem_type) & 1) {
+                        s->ref++;
+                        plat_mutex_unlock(&slab_lock);
+                        return s;
+                    }
+                }
+            }
+            if (wait) {
+                plat_cond_wait(&slab_cv, &slab_lock);
+                continue;
+            }
+            if (plat_mem_committed_bytes(base, export_size) < export_size / 4 ||
+                slab_pinned_bytes + export_size > budget) {
+                plat_mutex_unlock(&slab_lock);
+                return NULL;
+            }
+        }
+        if (slab_allocs_live >= alloc_limit) {
+            plat_mutex_unlock(&slab_lock);
+            return NULL;
+        }
+        ns = calloc(1, sizeof *ns);
+        if (!ns) {
+            plat_mutex_unlock(&slab_lock);
+            return NULL;
+        }
+        ns->base = base;
+        ns->size = export_size;
+        ns->dedicated = dedicated;
+        ns->creating = 1;
+        ns->ref = 1;
+        if (nslabs == cap_slabs) grow((void **)&slabs, &cap_slabs, sizeof *slabs);
+        slabs[nslabs++] = ns;
+        slab_allocs_live++;
+        if (!dedicated) slab_pinned_bytes += export_size;
+        plat_mutex_unlock(&slab_lock);
+        break;
+    }
+
+    int dfd = plat_mem_udmabuf_create(base, export_size);
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    int type = -1;
+    if (dfd >= 0) {
+        VkMemoryFdPropertiesKHR fdp = {.sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
+        VkResult res = c->p_get_memory_fd_props(c->device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, dfd, &fdp);
+        if (res == VK_SUCCESS && fdp.memoryTypeBits) {
+            type = memory_type_for_size(c, req_bits & fdp.memoryTypeBits,
+                                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+                                            VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+                                        alloc_size);
+            if (type < 0)
+                type = memory_type_for_size(c, req_bits & fdp.memoryTypeBits,
+                                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                            alloc_size);
+        }
+        if (type >= 0) {
+            VkMemoryDedicatedAllocateInfo dai = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+                                                 .buffer = ded_buf};
+            VkImportMemoryFdInfoKHR im = {.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
+                                          .pNext = ded_buf ? &dai : NULL,
+                                          .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+                                          .fd = dfd};
+            VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &im,
+                                       .allocationSize = alloc_size, .memoryTypeIndex = (uint32_t)type};
+            if ((res = vkAllocateMemory(c->device, &ai, NULL, &mem)) != VK_SUCCESS) {
+                rt_log("vk: udmabuf %s %#llx+%#llx import failed (%d)", dedicated ? "pool" : "slab",
+                       (unsigned long long)base, (unsigned long long)export_size, (int)res);
+                close(dfd);
+                mem = VK_NULL_HANDLE;
+            }
+            // Vulkan takes ownership of dfd on successful vkAllocateMemory.
+        } else {
+            close(dfd);
+        }
+    }
+
+    plat_mutex_lock(&slab_lock);
+    if (mem) {
+        ns->mem = mem;
+        ns->mem_type = (uint32_t)type;
+        ns->creating = 0;
+        if (dedicated) __atomic_add_fetch(&n_udmabuf_dedicated, 1, __ATOMIC_RELAXED);
+        else __atomic_add_fetch(&n_udmabuf_slabs_live, 1, __ATOMIC_RELAXED);
+        plat_cond_broadcast(&slab_cv);
+        plat_mutex_unlock(&slab_lock);
+        return ns;
+    }
+    for (int i = 0; i < nslabs; i++) {
+        if (slabs[i] == ns) {
+            slabs[i] = slabs[--nslabs];
+            break;
+        }
+    }
+    if (slab_allocs_live) slab_allocs_live--;
+    if (!dedicated) slab_pinned_bytes -= export_size;
+    int reclaim = !slabs_shutdown;
+    plat_cond_broadcast(&slab_cv);
+    plat_mutex_unlock(&slab_lock);
+    free(ns);
+    if (reclaim) mem_reclaim_decommitted(base, export_size);
+    return NULL;
+}
+
+static int slab_interval_cmp(const void *a, const void *b) {
+    const SlabPunch *pa = a, *pb = b;
+    if (pa->lo != pb->lo) return pa->lo < pb->lo ? -1 : 1;
+    if (pa->hi != pb->hi) return pa->hi < pb->hi ? -1 : 1;
+    return 0;
+}
+
+static void udmabuf_census(int *live_slabs, uint64_t *slab_bytes, int *live_ded, uint64_t *ded_bytes,
+                           uint64_t *unique_bytes) {
+    int ls = 0, ld = 0, n = 0;
+    uint64_t sb = 0, db = 0;
+    SlabPunch stack_ivs[256];
+    SlabPunch *heap_ivs = NULL, *ivs = stack_ivs;
+    plat_mutex_lock(&slab_lock);
+    if (nslabs > (int)(sizeof stack_ivs / sizeof stack_ivs[0])) {
+        heap_ivs = malloc((size_t)nslabs * sizeof *heap_ivs);
+        ivs = heap_ivs;
+    }
+    for (int i = 0; i < nslabs; i++) {
+        UdmabufSlab *s = slabs[i];
+        if (s->creating) continue;
+        if (s->dedicated) {
+            ld++;
+            db += s->size;
+        } else {
+            ls++;
+            sb += s->size;
+        }
+        if (ivs) ivs[n++] = (SlabPunch){s->base, s->base + s->size};
+    }
+    plat_mutex_unlock(&slab_lock);
+    uint64_t uniq = 0;
+    if (ivs && n > 0) {
+        qsort(ivs, (size_t)n, sizeof *ivs, slab_interval_cmp);
+        uint64_t lo = ivs[0].lo, hi = ivs[0].hi;
+        for (int i = 1; i < n; i++) {
+            if (ivs[i].lo <= hi) {
+                if (ivs[i].hi > hi) hi = ivs[i].hi;
+            } else {
+                uniq += hi - lo;
+                lo = ivs[i].lo;
+                hi = ivs[i].hi;
+            }
+        }
+        uniq += hi - lo;
+    } else if (!ivs) {
+        uniq = sb + db;
+    }
+    free(heap_ivs);
+    *live_slabs = ls;
+    *slab_bytes = sb;
+    *live_ded = ld;
+    *ded_bytes = db;
+    *unique_bytes = uniq;
+}
+
+static int udmabuf_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
+    if (!c->has_dma_buf || !c->p_get_memory_fd_props || !c->p_get_buffer_memory_reqs2) return 0;
+    r->import_lo = addr & ~0xfffull;
+    r->import_hi = (addr + size + 0xfff) & ~0xfffull;
+    uint64_t n = r->import_hi - r->import_lo;
+    if (c->max_buffer_size && n > c->max_buffer_size) return 0;
+    uint64_t limit = plat_mem_udmabuf_limit();
+    uint64_t res_base = 0, res_size = 0;
+    if (limit < 4096 || n > limit || !plat_mem_udmabuf_res_bounds(r->import_lo, n, &res_base, &res_size)) return 0;
+
+    VkExternalMemoryBufferCreateInfo eb = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
+                                           .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &eb, .size = n,
+                             .usage = pool_usage(c), .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+    VkResult res;
+    if ((res = vkCreateBuffer(c->device, &bi, NULL, &r->buf)) != VK_SUCCESS) {
+        rt_log("vk: pool %#llx: vkCreateBuffer for udmabuf failed (%d)", (unsigned long long)addr, (int)res);
+        return 0;
+    }
+    VkMemoryDedicatedRequirements ded = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
+    VkMemoryRequirements2 req2 = {.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, .pNext = &ded};
+    VkBufferMemoryRequirementsInfo2 info2 = {.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2,
+                                             .buffer = r->buf};
+    c->p_get_buffer_memory_reqs2(c->device, &info2, &req2);
+    if (req2.memoryRequirements.size > n) {
+        rt_log("vk: pool %#llx: udmabuf buffer size %#llx exceeds %#llx", (unsigned long long)addr,
+               (unsigned long long)req2.memoryRequirements.size, (unsigned long long)n);
+        vkDestroyBuffer(c->device, r->buf, NULL);
+        r->buf = VK_NULL_HANDLE;
+        return 0;
+    }
+
+    uint64_t slab_sz = UDMABUF_SLAB_MAX;
+    while (slab_sz > limit && slab_sz > 4096) slab_sz >>= 1;
+    uint64_t s_base = res_base + ((r->import_lo - res_base) & ~(slab_sz - 1));
+    uint64_t s_end = s_base + slab_sz;
+    if (s_end > res_base + res_size) s_end = res_base + res_size;
+    uint64_t s_size = s_end - s_base;
+    uint64_t bind_off = r->import_lo - s_base;
+    int can_slab = !ded.requiresDedicatedAllocation && r->import_hi <= s_end &&
+                   bind_off + req2.memoryRequirements.size <= s_size &&
+                   (!req2.memoryRequirements.alignment || (bind_off % req2.memoryRequirements.alignment) == 0);
+    if (can_slab) {
+        UdmabufSlab *slab = udmabuf_import_alloc(c, s_base, s_size, s_size, req2.memoryRequirements.memoryTypeBits, 0,
+                                                 VK_NULL_HANDLE);
+        if (slab) {
+            if ((res = vkBindBufferMemory(c->device, r->buf, slab->mem, bind_off)) == VK_SUCCESS) {
+                r->uslab = slab;
+                r->mem = VK_NULL_HANDLE;
+                plat_inc32(&n_imports);
+                plat_inc32(&n_udmabuf_imports);
+                return 1;
+            }
+            rt_log("vk: pool %#llx+%#llx: udmabuf slab bind failed (%d)", (unsigned long long)addr,
+                   (unsigned long long)size, (int)res);
+            udmabuf_slab_put(c, slab);
+            vkDestroyBuffer(c->device, r->buf, NULL);
+            r->buf = VK_NULL_HANDLE;
+            return 0;
+        }
+    }
+
+    VkBuffer ded_buf = (ded.prefersDedicatedAllocation || ded.requiresDedicatedAllocation) ? r->buf : VK_NULL_HANDLE;
+    UdmabufSlab *slab = udmabuf_import_alloc(c, r->import_lo, n, req2.memoryRequirements.size,
+                                             req2.memoryRequirements.memoryTypeBits, 1, ded_buf);
+    if (!slab) {
+        vkDestroyBuffer(c->device, r->buf, NULL);
+        r->buf = VK_NULL_HANDLE;
+        return 0;
+    }
+    if ((res = vkBindBufferMemory(c->device, r->buf, slab->mem, 0)) != VK_SUCCESS) {
+        rt_log("vk: pool %#llx+%#llx: udmabuf bind failed (%d)", (unsigned long long)addr,
+               (unsigned long long)size, (int)res);
+        udmabuf_slab_put(c, slab);
+        vkDestroyBuffer(c->device, r->buf, NULL);
+        r->buf = VK_NULL_HANDLE;
+        return 0;
+    }
+    r->uslab = slab;
+    r->mem = VK_NULL_HANDLE;
+    plat_inc32(&n_imports);
+    plat_inc32(&n_udmabuf_imports);
+    return 1;
+}
+#endif
+
+// CPU-visible storage: the guest pages themselves become the buffer's memory (VK_EXT_external_memory_host or udmabuf).
 static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
+#ifndef _WIN32
+    if (udmabuf_on) {
+        if (udmabuf_pool(c, r, addr, size)) return 1;
+        plat_inc32(&n_udmabuf_fallbacks);
+        if (!shadow_forced_off) return shadow_pool(c, r, addr, size);
+    }
+#endif
     if (shadow_on) return shadow_pool(c, r, addr, size);
-    if (!p_host_props)
-        p_host_props = (PFN_vkGetMemoryHostPointerPropertiesEXT)vkGetDeviceProcAddr(c->device, "vkGetMemoryHostPointerPropertiesEXT");
     uint64_t al = c->min_imported_host_alignment ? c->min_imported_host_alignment : 0x1000;
     r->import_lo = addr & ~(al - 1);
     r->import_hi = (addr + size + al - 1) & ~(al - 1);
     uint64_t n = r->import_hi - r->import_lo;
     VkMemoryHostPointerPropertiesEXT hp = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
-    VkResult res = p_host_props ? p_host_props(c->device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
-                                               (void *)(uintptr_t)r->import_lo, &hp)
-                                : VK_ERROR_EXTENSION_NOT_PRESENT;
+    VkResult res = c->p_get_host_ptr_props
+                       ? c->p_get_host_ptr_props(c->device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+                                                 (void *)(uintptr_t)r->import_lo, &hp)
+                       : VK_ERROR_EXTENSION_NOT_PRESENT;
     if (res != VK_SUCCESS || !hp.memoryTypeBits) {
         rt_log("vk: pool %#llx+%#llx: host pointer not importable (%d)", (unsigned long long)addr, (unsigned long long)size, (int)res);
         return 0;
@@ -258,6 +704,9 @@ static void destroy_rec(VkCtx *c, PoolRec *r) {
     if (r->mbuf) vmaDestroyBuffer(c->vma, r->mbuf, r->malloc_);
     if (r->salloc) vmaDestroyBuffer(c->vma, r->buf, r->salloc), r->buf = VK_NULL_HANDLE;
     if (r->buf) vkDestroyBuffer(c->device, r->buf, NULL);
+#ifndef _WIN32
+    if (r->uslab) udmabuf_slab_put(c, r->uslab), r->uslab = NULL;
+#endif
     if (r->mem) vkFreeMemory(c->device, r->mem, NULL);
     if (r->alloc) vmaFreeMemory(c->vma, r->alloc);
     free(r->pt);
@@ -420,7 +869,7 @@ int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out) {
         out->cls = h->cls;
         out->pool = h->pool;
         if (h->alloc) out->alloc_offset = out->offset;
-        if (shadow_on && h->pool && !((PoolRec *)h->pool)->stouched) shadow_touch(h->pool);
+        if (h->pool && ((PoolRec *)h->pool)->smap && !((PoolRec *)h->pool)->stouched) shadow_touch(h->pool);
         if (resolve_check_on()) {
             VkMemSpan s;
             if (!resolve_locked(addr, size, &s) || memcmp(&s, out, sizeof s))
@@ -706,11 +1155,15 @@ int vk_mem_changed(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now) 
     uint32_t g = ++gen_now;
     int tracked = 1, frozen = 1;
     for (uint64_t a = lo & ~((1ull << REG_SHIFT) - 1); a < hi && frozen; a += 1ull << REG_SHIFT) frozen = mem_frozen(a);
-    while (!frozen) {
-        uint64_t n = ww_query(lo, hi - lo);
+    uint64_t cur = lo;
+    while (!frozen && cur < hi) {
+        uint64_t n = ww_query(cur, hi - cur);
         if (n == UINT64_MAX) { tracked = 0; break; }
         for (uint64_t k = 0; k < n; k++) stamp_page(gen_pages[k], g);
         if (n < sizeof gen_pages / sizeof *gen_pages) break;   // a full answer may have left pages for the next call
+        uint64_t next = gen_pages[n - 1] + (1ull << GEN_PAGE_SHIFT);
+        if (next <= cur) break;
+        cur = next;
     }
     int changed = 0;
     for (uint64_t a = lo; tracked && a < hi && !changed; a += 1ull << GEN_PAGE_SHIFT) {
@@ -759,11 +1212,14 @@ static uint64_t snap_regions(uint64_t r0, uint64_t r1, uint32_t epoch) {
         uint64_t a = r << SNAP_SHIFT, b = (k + 1) << SNAP_SHIFT;
         int tracked = 1;
         if (!g) g = ++gen_now;
-        for (;;) {
-            uint64_t n = ww_query(a, b - a);
+        for (uint64_t cur = a; cur < b;) {
+            uint64_t n = ww_query(cur, b - cur);
             if (n == UINT64_MAX) { tracked = 0; break; }
             for (uint64_t j = 0; j < n; j++) stamp_page(gen_pages[j], g);
             if (n < sizeof gen_pages / sizeof *gen_pages) break;
+            uint64_t next = gen_pages[n - 1] + (1ull << GEN_PAGE_SHIFT);
+            if (next <= cur) break;
+            cur = next;
         }
         calls++;
         for (uint64_t j = r; j <= k; j++) {
@@ -862,12 +1318,16 @@ static uint64_t page_hi(const PoolRec *r) { return (r->lo + r->size + 0xfff) & ~
 
 // gen_lock held exclusively. 0: the range is not write-watched.
 static int query_stamp(uint64_t lo, uint64_t hi, uint32_t g) {
-    for (;;) {
-        uint64_t n = ww_query(lo, hi - lo);
+    for (uint64_t cur = lo; cur < hi;) {
+        uint64_t n = ww_query(cur, hi - cur);
         if (n == UINT64_MAX) return 0;
         for (uint64_t k = 0; k < n; k++) stamp_page(gen_pages[k], g);
         if (n < sizeof gen_pages / sizeof *gen_pages) return 1;
+        uint64_t next = gen_pages[n - 1] + (1ull << GEN_PAGE_SHIFT);
+        if (next <= cur) return 1;
+        cur = next;
     }
+    return 1;
 }
 
 // ---------------------------------------------------------------- shadow storage
@@ -896,7 +1356,8 @@ static int nstouch, cstouch;
 static SRange *spend;                             // shadow_lock: GPU writes recorded and not copied back yet
 static int nspend, cspend;
 static uint64_t s_direct_pending, s_direct_written, s_direct_ticks;   // uncached shadow reads under shadow_lock
-static int64_t s_live_n, s_live_bytes;            // shadow_lock
+static int64_t s_live_n, s_live_bytes;            // shadow_lock (s_live_n atomic for fast-path gate)
+static int64_t s_pend_n;                          // shadow_lock (atomic for fast-path drain gate)
 static uint64_t s_syncs, s_copied, s_queries, s_untracked, s_wb_bytes, s_ticks, s_noted, s_base_bytes, s_base_max;   // shadow_lock: since the last log
 
 static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
@@ -960,9 +1421,10 @@ static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
     plat_mutex_lock(&gen_lock);
     r->sgen = gen_now;   // the copy below holds every write stamped so far; later stamps are copied again
     plat_mutex_unlock(&gen_lock);
-    memcpy(r->smap, (const void *)(uintptr_t)r->import_lo, n);
+    plat_mem_copy_sparse(r->smap, r->import_lo, n);
     plat_mutex_lock(&shadow_lock);
-    s_live_n++, s_live_bytes += (int64_t)n;
+    __atomic_add_fetch(&s_live_n, 1, __ATOMIC_RELEASE);
+    s_live_bytes += (int64_t)n;
     plat_mutex_unlock(&shadow_lock);
     plat_inc32(&n_imports);
     return 1;
@@ -983,7 +1445,8 @@ static void shadow_forget(PoolRec *r) {
     plat_mutex_lock(&shadow_lock);
     for (int i = 0; i < nstouch; i++)
         if (stouch[i] == r) { stouch[i] = stouch[--nstouch]; break; }
-    s_live_n--, s_live_bytes -= (int64_t)(r->import_hi - r->import_lo);
+    __atomic_sub_fetch(&s_live_n, 1, __ATOMIC_RELAXED);
+    s_live_bytes -= (int64_t)(r->import_hi - r->import_lo);
     plat_mutex_unlock(&shadow_lock);
 }
 
@@ -1047,9 +1510,10 @@ static void shadow_sync_pool(PoolRec *r) {
         while (b < hi && !mem_frozen(b)) b = b + (1ull << REG_SHIFT) < hi ? b + (1ull << REG_SHIFT) : hi;
         s_queries++;
         if (!query_stamp(a, b, g)) tracked = 0;
-        else if (r->direct) {
-            // A direct shadow bypasses mirror_sync and its snapshot. Keep feeding
-            // idle regions to freeze_pass so every submit need not scan the entire pool.
+        else if (r->direct || (!vk_mirror_on && udmabuf_on)) {
+            // A direct shadow (or UMA fallback shadow pool when udmabuf is active) bypasses
+            // mirror_sync and its snapshot. Keep feeding idle regions to freeze_pass so every
+            // submit need not scan the entire pool.
             for (uint64_t j = a >> REG_SHIFT; j <= (b - 1) >> REG_SHIFT; j++) note_freeze_candidate(j);
         }
         a = b;
@@ -1081,7 +1545,7 @@ static void shadow_sync_pool(PoolRec *r) {
 }
 
 void vk_mem_shadow_sync(void) {
-    if (!shadow_on) return;
+    if (!__atomic_load_n(&s_live_n, __ATOMIC_ACQUIRE)) return;
     uint64_t t0 = qpc();
     plat_mutex_lock(&shadow_lock);
     if (nstouch) {
@@ -1096,10 +1560,14 @@ void vk_mem_shadow_sync(void) {
 }
 
 void vk_mem_gpu_pending(uint64_t addr, uint64_t size) {
-    if (!shadow_on || !size) return;
+    if (!__atomic_load_n(&s_live_n, __ATOMIC_ACQUIRE) || !size) return;
     plat_mutex_lock_shared(&pool_lock);
     const pidx_ent *e = pidx_find(&pool_index, addr, size);
     const PoolRec *r = e ? e->buf : NULL;
+    if (r && !r->smap) {
+        plat_mutex_unlock_shared(&pool_lock);
+        return;
+    }
     plat_mutex_lock(&shadow_lock);
     uint8_t *base = NULL;
     if (r && r->smap && addr >= r->import_lo && addr + size <= r->import_hi && (base = malloc(size))) {
@@ -1115,6 +1583,7 @@ void vk_mem_gpu_pending(uint64_t addr, uint64_t size) {
     }
     if (nspend == cspend) grow((void **)&spend, &cspend, sizeof *spend);
     spend[nspend++] = (SRange){addr, addr + size, base};
+    __atomic_store_n(&s_pend_n, nspend, __ATOMIC_RELEASE);
     s_noted++;
     if (base) s_base_bytes += size, s_base_max = size > s_base_max ? size : s_base_max;
     plat_mutex_unlock(&shadow_lock);
@@ -1122,7 +1591,7 @@ void vk_mem_gpu_pending(uint64_t addr, uint64_t size) {
 }
 
 void vk_gpu_written(uint64_t addr, uint64_t size) {
-    if (shadow_on && size) {
+    if ((__atomic_load_n(&s_live_n, __ATOMIC_ACQUIRE) || __atomic_load_n(&s_pend_n, __ATOMIC_ACQUIRE)) && size) {
         plat_mutex_lock_shared(&pool_lock);
         const pidx_ent *e = pidx_find(&pool_index, addr, size);
         PoolRec *r = e ? e->buf : NULL;
@@ -1145,7 +1614,11 @@ void vk_gpu_written(uint64_t addr, uint64_t size) {
             if (start) s_direct_written += size, s_direct_ticks += qpc() - start;
             s_wb_bytes += size;
         }
-        if (me >= 0) free(spend[me].base), spend[me] = spend[--nspend];
+        if (me >= 0) {
+            free(spend[me].base);
+            spend[me] = spend[--nspend];
+            __atomic_store_n(&s_pend_n, nspend, __ATOMIC_RELEASE);
+        }
         plat_mutex_unlock(&shadow_lock);
         plat_mutex_unlock_shared(&pool_lock);
     }
@@ -1153,7 +1626,23 @@ void vk_gpu_written(uint64_t addr, uint64_t size) {
 }
 
 static void shadow_log(uint64_t frame) {
-    if (!shadow_on) return;
+    int64_t live = __atomic_load_n(&s_live_n, __ATOMIC_ACQUIRE);
+    if (udmabuf_on) {
+#ifndef _WIN32
+        int live_slabs = 0, live_ded = 0;
+        uint64_t slab_bytes = 0, ded_bytes = 0, unique_bytes = 0;
+        udmabuf_census(&live_slabs, &slab_bytes, &live_ded, &ded_bytes, &unique_bytes);
+        uint64_t overlap_bytes = (slab_bytes + ded_bytes > unique_bytes) ? (slab_bytes + ded_bytes - unique_bytes) : 0;
+        uint64_t backing_bytes = plat_mem_udmabuf_backing_bytes();
+        rt_log("mem: udmabuf at frame %llu: %d imports (%d live slabs %.1f MiB, %d dedicated %.1f MiB, unique %.1f MiB, "
+               "overlap %.1f MiB, memfd %.1f MiB), %d fallbacks",
+               (unsigned long long)frame, (int)__atomic_load_n(&n_udmabuf_imports, __ATOMIC_RELAXED), live_slabs,
+               slab_bytes / 1048576.0, live_ded, ded_bytes / 1048576.0, unique_bytes / 1048576.0,
+               overlap_bytes / 1048576.0, backing_bytes / 1048576.0,
+               (int)__atomic_load_n(&n_udmabuf_fallbacks, __ATOMIC_RELAXED));
+#endif
+    }
+    if (!shadow_on && !live) return;
     plat_mutex_lock(&shadow_lock);
     rt_log("mem: shadow at frame %llu: %lld pools %.1f MiB; since the last: %llu pool syncs, %llu queries, %.1f MiB "
            "copied in (%llu untracked), %.1f MiB written back, %.2f ms, %d GPU writes pending; %llu noted, %.1f MiB of agreed "
@@ -1352,7 +1841,7 @@ static volatile int64_t m_flush_calls, m_flush_bytes, v_pages, v_skipped, v_mism
 
 static void eager_cap_init(void);
 
-static void mirror_mode(int discrete) {
+static void mirror_mode(int discrete, int has_dma_buf) {
     const char *e = cfg_value("XCX_MEMORY");
     int mode = discrete ? 1 : 0;   // 0 import, 1 mirror, 2 verify
     const char *why = discrete ? "auto, discrete gpu" : "auto, uma";
@@ -1379,10 +1868,31 @@ static void mirror_mode(int discrete) {
     const char *sh = cfg_get("XCX_SHADOW");
 #ifdef _WIN32
     shadow_on = sh && *sh && strcmp(sh, "0");
+    udmabuf_on = 0;
+    shadow_forced_off = 0;
 #else
-    shadow_on = !sh || !*sh || strcmp(sh, "0");
+    const char *ud = cfg_get("XCX_UDMABUF");
     const char *vram = cfg_get("XCX_SHADOW_VRAM");
+    shadow_forced_off = sh && !strcmp(sh, "0");
+    int shadow_forced_on = sh && *sh && strcmp(sh, "0");
+    int ud_on = ud && !strcmp(ud, "1");
     shadow_vram = vram && !strcmp(vram, "1") && discrete;
+    if (ud_on && !shadow_forced_on && !shadow_vram && has_dma_buf && plat_mem_udmabuf_ready()) {
+        plat_mutex_lock(&slab_lock);
+        slabs_shutdown = 0;
+        plat_mutex_unlock(&slab_lock);
+        udmabuf_on = 1;
+        shadow_on = 0;
+        plat_mem_decommit_hooks(&udmabuf_decommit_hooks);
+        rt_log("mem: udmabuf import: CPU-visible pools share guest pages via DMA-BUF (zero-copy; XCX_UDMABUF=0 for shadow copies)");
+    } else {
+        if (ud_on && !shadow_forced_on && !shadow_vram)
+            rt_log("mem: udmabuf requested (XCX_UDMABUF=1) but unavailable (%s); using %s",
+                   !has_dma_buf ? "no Vulkan DMA-BUF import" : "no /dev/udmabuf or shmem write-watch",
+                   shadow_forced_off ? "host-pointer import" : "shadow copies");
+        udmabuf_on = 0;
+        shadow_on = !shadow_forced_off;
+    }
 #endif
     if (shadow_on) rt_log("mem: shadow storage: CPU-visible pools are host-visible copies of guest memory, not imports%s",
                           sh && *sh ? " (XCX_SHADOW)" : "");
@@ -1929,12 +2439,16 @@ static void eager_scrub_pool(const PoolRec *r) {   // under pool_lock exclusive 
 }
 
 static int eager_query_range(uint64_t qa, uint64_t qb, uint32_t g) {   // gen_lock held exclusively
-    for (;;) {
-        uint64_t n = ww_query(qa, qb - qa);
+    for (uint64_t cur = qa; cur < qb;) {
+        uint64_t n = ww_query(cur, qb - cur);
         if (n == UINT64_MAX) return 0;
         for (uint64_t j = 0; j < n; j++) stamp_page(gen_pages[j], g);
         if (n < sizeof gen_pages / sizeof *gen_pages) return 1;
+        uint64_t next = gen_pages[n - 1] + (1ull << GEN_PAGE_SHIFT);
+        if (next <= cur) return 1;
+        cur = next;
     }
+    return 1;
 }
 
 static void eager_flush_run(uint64_t run0, uint64_t run1, uint32_t g, int *nbad) {   // gen_lock held exclusively
@@ -2115,10 +2629,10 @@ static uint32_t eager_submit(void) {
                 // synchronize writes to bytes these commands read. A racing write can enter this copy,
                 // but ww_query already rearmed write watch, so the next submit picks up the page again.
                 // Lazy mode preserves the old bytes of protected blocks on the first write.
-                // In shadow mode, hold shadow_lock around only this memcpy to serialize with vk_gpu_written().
-                if (shadow_on) plat_mutex_lock(&shadow_lock);
+                // For shadow pools, hold shadow_lock around only this memcpy to serialize with vk_gpu_written().
+                if (r->smap) plat_mutex_lock(&shadow_lock);
                 memcpy(cur->map + src_off, (const void *)(uintptr_t)(r->import_lo + off), (size_t)take);
-                if (shadow_on) plat_mutex_unlock(&shadow_lock);
+                if (r->smap) plat_mutex_unlock(&shadow_lock);
                 cur->used += (take + 15) & ~15ull;
                 if (sn->nranges == sn->cranges) grow((void **)&sn->ranges, &sn->cranges, sizeof *sn->ranges);
                 sn->ranges[sn->nranges++] = (EagerRange){r, cur, src_off, off, take};
@@ -2381,7 +2895,7 @@ static void eager_record(VkCommandBuffer cb, uint64_t fence) {   // replay threa
             for (int i = 0; i < sn->noom_pend; i++)
                 if (sn->oom_pend[i].r) sn->oom_pend[n_oom++] = sn->oom_pend[i];
             if (n_oom) {
-                if (shadow_on) {
+                if (__atomic_load_n(&s_live_n, __ATOMIC_ACQUIRE)) {
                     plat_mutex_lock(&shadow_lock);
                     for (int i = 0; i < n_oom; i++) {
                         PoolRec *r = sn->oom_pend[i].r;
@@ -2770,9 +3284,15 @@ int vk_mem_mirror_probe(uint64_t addr) {
     return ((PoolRec *)sp.pool)->mstate == MS_ON;
 }
 
+static int udmabuf_sub_wrote;   // replay thread: submission recorded a direct GPU write into a udmabuf buffer
+
 void vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size) {
     PoolRec *r = sp->pool;
-    if (!vk_mirror_on || !r || !size) return;
+    if (!r || !size) return;
+#ifndef _WIN32
+    if (udmabuf_on && r->uslab && sp->buffer == r->buf) udmabuf_sub_wrote = 1;
+#endif
+    if (!vk_mirror_on) return;
     if (r->mstate == MS_NONE && sp->buffer == r->buf) {
         // vk_sync_submit publishes the next value only after recording all parts of this submission.
         r->import_write = vk_sync_issued() + 1;
@@ -2780,6 +3300,12 @@ void vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size) {
     }
     if (r->mstate != MS_ON || sp->buffer != r->mbuf) return;
     range_add(&wbl, &nwbl, &cwbl, r, sp->offset, size);
+}
+
+int vk_mem_take_udmabuf_write(void) {
+    int w = udmabuf_sub_wrote;
+    udmabuf_sub_wrote = 0;
+    return w;
 }
 
 void nvn_pool_flushed(const pool_t *p, uint64_t off, uint64_t size) {
@@ -2812,7 +3338,7 @@ static void freeze_pass(void) {
         if (ww_ep - reg_last[j] < (uint32_t)freeze_idle || mem_frozen(a)) continue;
         done++;
         if (!mem_freeze(a)) { n_frz_refused++; continue; }
-        query_stamp(a, a + (1ull << REG_SHIFT), ++gen_now);
+        if (!query_stamp(a, a + (1ull << REG_SHIFT), ++gen_now)) mem_thaw(a, 1ull << REG_SHIFT);
     }
 }
 
@@ -3268,7 +3794,8 @@ static void vram_log(uint64_t frame) {
 
 // Device class: INTEGRATED -> uma; a discrete GPU with a DEVICE_LOCAL heap of 1 GiB or more beside a
 // heap that is not device-local (host memory) -> discrete; otherwise uma (import everywhere). Sets the mirror mode.
-void vk_mem_class_log(const VkPhysicalDeviceProperties *p, const VkPhysicalDeviceMemoryProperties *m) {
+void vk_mem_class_log(const VkPhysicalDeviceProperties *p, const VkPhysicalDeviceMemoryProperties *m,
+                      int has_dma_buf) {
     int big_local = -1, host_heap = -1;
     for (uint32_t h = 0; h < m->memoryHeapCount; h++) {
         if (m->memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
@@ -3304,7 +3831,7 @@ void vk_mem_class_log(const VkPhysicalDeviceProperties *p, const VkPhysicalDevic
                               f & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT ? " LAZY" : "");
     }
     rt_log("%s", line);
-    mirror_mode(discrete);
+    mirror_mode(discrete, has_dma_buf);
 }
 
 // ---------------------------------------------------------------- upload batches and deferred destruction
@@ -3576,6 +4103,13 @@ void vk_mem_stats(VkMemStats *s) {
     plat_mutex_unlock_shared(&pool_lock);
     s->import_failures = (uint64_t)n_import_failures;
     s->upload_batches = next_seq;
+    s->udmabuf_active = udmabuf_on;
+    s->udmabuf_imports = (uint64_t)__atomic_load_n(&n_udmabuf_imports, __ATOMIC_RELAXED);
+    s->udmabuf_fallbacks = (uint64_t)__atomic_load_n(&n_udmabuf_fallbacks, __ATOMIC_RELAXED);
+#ifndef _WIN32
+    s->udmabuf_slabs = (uint64_t)__atomic_load_n(&n_udmabuf_slabs_live, __ATOMIC_RELAXED);
+    s->udmabuf_dedicated = (uint64_t)__atomic_load_n(&n_udmabuf_dedicated, __ATOMIC_RELAXED);
+#endif
 }
 
 void vk_mem_shutdown(void) {
@@ -3645,6 +4179,18 @@ void vk_mem_shutdown(void) {
     stg_free_chain(stg_used);
     stg_free_chain(stg_cur);
     stg_used = stg_cur = NULL;
+#ifndef _WIN32
+    plat_mutex_lock(&slab_lock);
+    slabs_shutdown = 1;
+    for (;;) {
+        int busy = 0;
+        for (int i = 0; i < nslabs; i++)
+            if (slabs[i]->creating) { busy = 1; break; }
+        if (!busy) break;
+        plat_cond_wait(&slab_cv, &slab_lock);
+    }
+    plat_mutex_unlock(&slab_lock);
+#endif
     plat_mutex_lock(&pool_lock);
     for (int i = 0; i < pool_index.n; i++) destroy_rec(c, pool_index.e[i].buf);
     pool_index.n = 0;
@@ -3652,10 +4198,37 @@ void vk_mem_shutdown(void) {
     plat_mutex_lock(&shadow_lock);
     for (int i = 0; i < nspend; i++) free(spend[i].base);
     nstouch = nspend = 0;   // shadows too
-    s_live_n = s_live_bytes = 0;
+    __atomic_store_n(&s_live_n, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_pend_n, 0, __ATOMIC_RELAXED);
+    s_live_bytes = 0;
+    udmabuf_on = 0;
+    shadow_forced_off = 0;
+    __atomic_store_n(&n_udmabuf_imports, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&n_udmabuf_fallbacks, 0, __ATOMIC_RELAXED);
     plat_mutex_unlock(&shadow_lock);
     for (int i = 0; i < nretiring; i++) destroy_rec(c, retiring[i]);   // finalized ones whose callback never ran
     nretiring = 0;
+#ifndef _WIN32
+    plat_mem_decommit_hooks(NULL);
+    plat_mutex_lock(&slab_lock);
+    UdmabufSlab **left = slabs;
+    int nleft = nslabs;
+    slabs = NULL;
+    nslabs = cap_slabs = 0;
+    slab_pinned_bytes = 0;
+    slab_allocs_live = 0;
+    free(punching);
+    punching = NULL;
+    npunch = cap_punch = 0;
+    __atomic_store_n(&n_udmabuf_slabs_live, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&n_udmabuf_dedicated, 0, __ATOMIC_RELAXED);
+    plat_mutex_unlock(&slab_lock);
+    for (int i = 0; i < nleft; i++) {
+        if (left[i]->mem) vkFreeMemory(c->device, left[i]->mem, NULL);
+        free(left[i]);
+    }
+    free(left);
+#endif
     __atomic_add_fetch(&pool_gen, 1, __ATOMIC_RELEASE);
     nphys = 0;
     plat_mutex_unlock(&pool_lock);

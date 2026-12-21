@@ -513,6 +513,13 @@ static void decommit(uint64_t a, uint64_t n, const char *what) {
     if (!ok) rt_fatal("memory: decommit %s %#llx+%#llx failed", what, (unsigned long long)a, (unsigned long long)n);
 }
 
+void mem_reclaim_decommitted(uint64_t a, uint64_t n) {
+    if (!n) return;
+    plat_mutex_lock(&frz_lock);
+    plat_mem_reclaim_reserved(a, n);
+    plat_mutex_unlock(&frz_lock);
+}
+
 static void protect(uint64_t a, uint64_t n, int prot, const char *what) {
     plat_mutex_lock(&frz_lock);
     thaw_range_locked(a, n, 3);
@@ -561,6 +568,16 @@ void mem_init(void) {
     // xcx.ini is read here, once the address space is claimed and before the first setting: the pool size below
     // depends on XCX_APP_POOL and on the resolution settings (resolution.c decides them once, on this first call).
     cfg_init();
+    // udmabuf is opt-in: upgrade the still-empty PROT_NONE reservations to sealed memfds when xcx.ini or the
+    // environment enables it (without shadow / shadow_vram overrides), or revert an env-enabled memfd mapping if
+    // xcx.ini disables it before anything commits so shadow copies never fault zero pages into shmem.
+    const char *ud = cfg_get("XCX_UDMABUF"), *sh = cfg_get("XCX_SHADOW"), *sv = cfg_get("XCX_SHADOW_VRAM");
+    if (ud && !strcmp(ud, "1") && !(sh && *sh && strcmp(sh, "0")) && !(sv && !strcmp(sv, "1"))) {
+        plat_mem_enable_udmabuf(low, LOW_SIZE);
+        plat_mem_enable_udmabuf(alias, ALIAS_SIZE);
+    } else {
+        plat_mem_disable_udmabuf();
+    }
     const char *pool = cfg_get("XCX_APP_POOL");
     uint64_t app_pool;
     if (pool) {

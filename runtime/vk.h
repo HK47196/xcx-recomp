@@ -36,6 +36,7 @@ typedef struct VkCtx {
         has_robustness2, has_buffer_device_address, has_fragment_shader_interlock, has_buffer_marker,
         has_astc_ldr,                       // textureCompressionASTC_LDR (enabled when reported)
         has_hdr_metadata,                   // VK_EXT_hdr_metadata (vk_hdr.c vk_hdr_metadata)
+        has_dma_buf,                        // VK_KHR_external_memory_fd + VK_EXT_external_memory_dma_buf (Linux)
         has_full_screen_exclusive;          // VK_EXT_full_screen_exclusive, Windows (gfx_present.c create_swapchain)
     // Feedback loops (maxwell.md 1.9, vk_exec_draw.c feedback_prepare): a draw samples a target of its open pass that
     // an earlier draw of the pass wrote. XCX_FEEDBACK=0: VK_FEEDBACK_OFF (sampled in GENERAL without a barrier, the
@@ -44,11 +45,17 @@ typedef struct VkCtx {
     // VK_FEEDBACK_RESTART (the pass ends and restarts behind the full barrier).
     int feedback;                           // VK_FEEDBACK_*
     uint32_t min_imported_host_alignment;   // VK_EXT_external_memory_host
+    VkDeviceSize max_buffer_size;           // VkPhysicalDeviceVulkan13Properties.maxBufferSize
     int device_index;                       // index in vkEnumeratePhysicalDevices
     VkDeviceSize heap_block;                // preferred block size for heaps over 1 GiB, shared with vk_headroom.c
     unsigned texture_pressure;              // percent of the device-local budget, zero disables periodic trimming
     uint64_t vram_limit;                    // XCX_VRAM_LIMIT: bytes VMA may allocate from heap vram_limit_heap, 0 none
     uint32_t vram_limit_heap;               //   (vk_device.c vram_limit)
+    PFN_vkGetMemoryHostPointerPropertiesEXT p_get_host_ptr_props;
+#ifndef _WIN32
+    PFN_vkGetMemoryFdPropertiesKHR p_get_memory_fd_props;
+    PFN_vkGetBufferMemoryRequirements2 p_get_buffer_memory_reqs2;
+#endif
 } VkCtx;
 enum { VK_FEEDBACK_OFF, VK_FEEDBACK_RESTART, VK_FEEDBACK_LAYOUT };
 
@@ -221,6 +228,7 @@ void vk_mem_pick(VkMemSpan *sp, uint64_t bytes);
 } while (0)
 #define VK_MEM_PICK(sp, bytes) do { if (vk_mirror_on && (sp).pool) vk_mem_pick(&(sp), (bytes)); } while (0)
 void vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size);
+int vk_mem_take_udmabuf_write(void);
 // Uniform blocks as of the submit call (vk_usnap.c): vk_exec_record copies the uniform ranges a submission binds before
 // it records, ubo bindings take the copy (0: not copied, bind memory), GPU writes of the replay drop the copies they touch.
 void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence);
@@ -258,7 +266,9 @@ void vk_gpu_written(uint64_t addr, uint64_t size);
 void vk_mem_coverage_probe(void);   // report live mirrors after the transfer probe
 int vk_mem_mirror_probe(uint64_t addr);   // --probe-vkexec: the pool at addr gets its mirror as on a first buffer use;
                                           // 1 when it has one
-void vk_mem_class_log(const VkPhysicalDeviceProperties *p, const VkPhysicalDeviceMemoryProperties *m);   // once
+VkBufferUsageFlags vk_mem_pool_usage(const VkCtx *c);
+void vk_mem_class_log(const VkPhysicalDeviceProperties *p, const VkPhysicalDeviceMemoryProperties *m,
+                      int has_dma_buf);   // once
 int vk_mem_class_of(uint64_t addr);               // VK_MCLS_* of the pool at addr (NONE when unbacked)
 void vk_mem_census(uint64_t frame);               // at each present: pool census and traffic, logged at frame 1800 and,
                                                   // with XCX_TRACE=perf, every 1800 frames
@@ -328,7 +338,11 @@ void vk_astc_time_summary(void);        // logs the totals
 void vk_astc_release(void);             // vk_device.c, before the device goes: frees the decoder's objects
 void vk_mem_note_submit(uint64_t timeline_value);  // vk_sync.c: before recording each submission that signals ctx->timeline with this value
 void vk_mem_collect(void);                         // frees what has completed
-typedef struct { uint64_t imported_pools, physical_pools, virtual_pools, import_failures, upload_batches; } VkMemStats;
+typedef struct {
+    uint64_t imported_pools, physical_pools, virtual_pools, import_failures, upload_batches;
+    int udmabuf_active;
+    uint64_t udmabuf_imports, udmabuf_fallbacks, udmabuf_slabs, udmabuf_dedicated;
+} VkMemStats;
 void vk_mem_stats(VkMemStats *s);
 void vk_mem_shutdown(void);                        // before vk_shutdown: waits idle, frees every memory and texture object
 

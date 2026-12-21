@@ -5,6 +5,9 @@
 // Needs no game files.
 #include <stddef.h>
 #include <stdio.h>
+#ifndef _WIN32
+#include <sys/mman.h>
+#endif
 
 #include "gfx.h"
 #include "platform/platform.h"
@@ -44,6 +47,9 @@ static void check_write_watch(void) {
     CHECK(mem_set_heap_size(0x200000, &heap) == 0 && heap == g->heap.base, "SetHeapSize 2 MiB");
     mem_written_pages(heap, 0x200000, pages, 8);   // drop whatever the commit itself marked
     volatile uint8_t *p = (volatile uint8_t *)(uintptr_t)heap;
+    volatile uint8_t z = p[0x1000];
+    (void)z;
+    CHECK(mem_written_pages(heap, 0x200000, pages, 8) == 0, "read of untouched heap page reported as written");
     p[0x5000] = 1;
     n = mem_written_pages(heap, 0x200000, pages, 8);
     CHECK(n == 1 && pages[0] == heap + 0x5000, "heap write: %llu pages reported (want 1 at %#llx)",
@@ -60,6 +66,25 @@ static void check_write_watch(void) {
     uint64_t m = mem_written_pages(heap, 0x200000, pages + 2, 6);
     printf("write-watch: three pages written, max 2: %llu then %llu\n", (unsigned long long)n, (unsigned long long)m);
     CHECK(n == 2 && m == 1, "max 2 reported %llu, then %llu (want 2, 1)", (unsigned long long)n, (unsigned long long)m);
+
+#ifndef _WIN32
+    if (plat_mem_udmabuf_res_bounds(heap + 0x7000, 0x1000, NULL, NULL)) {
+        // Simulate kernel PTE reclaim on a written MAP_SHARED shmem page: MADV_DONTNEED drops the PTE while keeping
+        // the file backing, so the page still lacks its UFFD_WP marker and write watch must still report it.
+        p[0x7000] = 0x5A;
+        CHECK(madvise((void *)(uintptr_t)(heap + 0x7000), 0x1000, MADV_DONTNEED) == 0, "madvise MADV_DONTNEED for reclaim simulation");
+        n = mem_written_pages(heap + 0x7000, 0x1000, pages, 8);
+        CHECK(n == 1 && pages[0] == heap + 0x7000, "reclaimed written page: %llu reported (want 1)", (unsigned long long)n);
+        CHECK(mem_written_pages(heap + 0x7000, 0x1000, pages, 8) == 0, "reclaimed page: second call reported dirty");
+        volatile uint8_t rb = p[0x7000];
+        CHECK(rb == 0x5A, "reclaimed shmem page lost data (got %#x, want 0x5a)", rb);
+        CHECK(mem_written_pages(heap + 0x7000, 0x1000, pages, 8) == 0, "reading reclaimed page reported dirty");
+        p[0x7000] = 0xA5;
+        n = mem_written_pages(heap + 0x7000, 0x1000, pages, 8);
+        CHECK(n == 1 && pages[0] == heap + 0x7000, "rewrite after reclaim: %llu reported (want 1)", (unsigned long long)n);
+        printf("write-watch: reclaimed shmem page stays reported until reset, keeps data, read stays clean\n");
+    }
+#endif
 
     // Frozen region: read-only until the first write thaws it (the write lands and is reported); mem_thaw (a file
     // read) thaws it and holds it thawed; SetHeapSize below decommits it.
@@ -80,6 +105,9 @@ static void check_write_watch(void) {
     uint64_t a = g->alias.base + 0x10000;
     CHECK(mem_map_physical(a, 0x4000) == 0, "MapPhysicalMemory");
     mem_written_pages(a, 0x4000, pages, 8);
+    volatile uint8_t az = *(volatile uint8_t *)(uintptr_t)a;
+    (void)az;
+    CHECK(mem_written_pages(a, 0x4000, pages, 8) == 0, "read of untouched alias page reported as written");
     *(volatile uint8_t *)(uintptr_t)(a + 0x1000) = 1;
     n = mem_written_pages(a, 0x4000, pages, 8);
     CHECK(n == 1 && pages[0] == a + 0x1000, "alias write: %llu pages reported (want 1)", (unsigned long long)n);

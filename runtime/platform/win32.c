@@ -871,6 +871,23 @@ int plat_mem_protect(uint64_t addr, uint64_t n, int prot) {
     return VirtualProtect((void *)(uintptr_t)addr, n, p, &old) != 0;
 }
 
+int plat_mem_udmabuf_ready(void) { return 0; }
+int plat_mem_udmabuf_create(uint64_t addr, uint64_t size) { (void)addr, (void)size; return -1; }
+uint64_t plat_mem_udmabuf_limit(void) { return 0; }
+int plat_mem_udmabuf_res_bounds(uint64_t addr, uint64_t size, uint64_t *res_base, uint64_t *res_size) {
+    (void)addr, (void)size, (void)res_base, (void)res_size;
+    return 0;
+}
+void plat_mem_decommit_hooks(const PlatDecommitHooks *h) { (void)h; }
+uint64_t plat_mem_committed_bytes(uint64_t addr, uint64_t size) { (void)addr, (void)size; return 0; }
+void plat_mem_reclaim_reserved(uint64_t addr, uint64_t size) { (void)addr, (void)size; }
+uint64_t plat_mem_udmabuf_backing_bytes(void) { return 0; }
+void plat_mem_enable_udmabuf(uint64_t addr, uint64_t size) { (void)addr, (void)size; }
+void plat_mem_disable_udmabuf(void) {}
+void plat_mem_copy_sparse(void *dst, uint64_t addr, uint64_t n) {
+    if (n) memcpy(dst, (const void *)(uintptr_t)addr, (size_t)n);
+}
+
 int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end) {
     MEMORY_BASIC_INFORMATION mbi;
     if (!VirtualQuery((void *)(uintptr_t)addr, &mbi, sizeof mbi)) {

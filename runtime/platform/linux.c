@@ -10,8 +10,14 @@
 #include <limits.h>
 #include <locale.h>
 #include <pwd.h>
+#include <linux/falloc.h>
 #include <linux/fs.h>
 #include <linux/futex.h>
+#if defined(__has_include)
+#if __has_include(<linux/udmabuf.h>)
+#include <linux/udmabuf.h>
+#endif
+#endif
 #include <linux/userfaultfd.h>
 #include <pthread.h>
 #include <sched.h>
@@ -71,12 +77,46 @@ struct pm_scan_arg {
 #define PM_SCAN_WP_MATCHING (1 << 0)
 #define PM_SCAN_CHECK_WPASYNC (1 << 1)
 #endif
+#ifndef UFFD_FEATURE_WP_HUGETLBFS_SHMEM
+#define UFFD_FEATURE_WP_HUGETLBFS_SHMEM (1 << 12)
+#endif
 #ifndef UFFD_FEATURE_WP_ASYNC
 #define UFFD_FEATURE_WP_UNPOPULATED (1 << 13)
 #define UFFD_FEATURE_WP_ASYNC (1 << 15)
 #endif
 #ifndef UFFD_USER_MODE_ONLY
 #define UFFD_USER_MODE_ONLY 1
+#endif
+#ifndef UFFDIO_WRITEPROTECT_MODE_WP
+#define UFFDIO_WRITEPROTECT_MODE_WP (1ull << 0)
+#endif
+#ifndef FALLOC_FL_KEEP_SIZE
+#define FALLOC_FL_KEEP_SIZE 0x01
+#endif
+#ifndef FALLOC_FL_PUNCH_HOLE
+#define FALLOC_FL_PUNCH_HOLE 0x02
+#endif
+#ifndef MFD_CLOEXEC
+#define MFD_CLOEXEC 0x0001u
+#endif
+#ifndef MFD_ALLOW_SEALING
+#define MFD_ALLOW_SEALING 0x0002u
+#endif
+#ifndef F_ADD_SEALS
+#define F_ADD_SEALS 1033
+#endif
+#ifndef F_SEAL_SHRINK
+#define F_SEAL_SHRINK 0x0002
+#endif
+#ifndef UDMABUF_FLAGS_CLOEXEC
+#define UDMABUF_FLAGS_CLOEXEC 0x01
+struct udmabuf_create {
+    __u32 memfd;
+    __u32 flags;
+    __u64 offset;
+    __u64 size;
+};
+#define UDMABUF_CREATE _IOW('u', 0x42, struct udmabuf_create)
 #endif
 
 extern char **environ;
@@ -916,20 +956,49 @@ int plat_file_list(const char *dir, const char *ext, int (*cb)(const char *name,
 enum { PS_FREE, PS_RESERVED, PS_NONE, PS_READ, PS_RW };   // PS_NONE.. are committed: PLAT_PROT_* + PS_NONE
 static uint8_t *pstate;
 static int ww_fd = -1, pm_fd = -1;   // userfaultfd and /proc/self/pagemap; -1 when write watch is unavailable
+static int ww_shmem_ok;              // UFFD_FEATURE_WP_HUGETLBFS_SHMEM accepted
+static int udmabuf_tried, udmabuf_fd = -1;
+static uint64_t udmabuf_limit_bytes;
+#define MAX_MEMFD_RES 16
+static struct { uint64_t base, size; int fd; int ww_ok; } memfd_res[MAX_MEMFD_RES];
+static int n_memfd_res;
+static const PlatDecommitHooks *decommit_hooks;
 static PlatMutex vm_lock = PLAT_MUTEX_INIT;
 
+void plat_mem_decommit_hooks(const PlatDecommitHooks *h) {
+    __atomic_store_n(&decommit_hooks, h, __ATOMIC_RELEASE);
+}
+
 static void ps_set(uint64_t addr, uint64_t n, uint8_t v) {
-    if (addr < PS_LIMIT) memset(pstate + addr / PG, v, (size_t)((n + PG - 1) / PG));
+    uint8_t *ps = __atomic_load_n(&pstate, __ATOMIC_ACQUIRE);
+    if (!ps || !n || addr >= PS_LIMIT) return;
+    uint64_t end = (addr + n < addr || addr + n > PS_LIMIT) ? PS_LIMIT : addr + n;
+    uint64_t first = addr / PG, last = (end + PG - 1) / PG;
+    for (uint64_t i = first; i < last; i++) __atomic_store_n(&ps[i], v, __ATOMIC_RELEASE);
 }
 
 static void ww_open(void) {
     int fd = (int)syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK | UFFD_USER_MODE_ONLY);
     struct uffdio_api api = {.api = UFFD_API,
-                             .features = UFFD_FEATURE_WP_ASYNC | UFFD_FEATURE_WP_UNPOPULATED};
-    if (fd < 0 || ioctl(fd, UFFDIO_API, &api)) {
+                             .features = UFFD_FEATURE_WP_ASYNC | UFFD_FEATURE_WP_UNPOPULATED |
+                                         UFFD_FEATURE_WP_HUGETLBFS_SHMEM};
+    int shmem = 1;
+    if (fd >= 0 && ioctl(fd, UFFDIO_API, &api)) {
+        close(fd);
+        shmem = 0;
+        fd = (int)syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK | UFFD_USER_MODE_ONLY);
+        api = (struct uffdio_api){.api = UFFD_API,
+                                  .features = UFFD_FEATURE_WP_ASYNC | UFFD_FEATURE_WP_UNPOPULATED};
+        if (fd >= 0 && ioctl(fd, UFFDIO_API, &api)) {
+            fprintf(stderr, "platform: no asynchronous userfaultfd write protection (%s): written memory is not tracked\n",
+                    strerror(errno));
+            close(fd);
+            return;
+        }
+    }
+    if (fd < 0) {
         fprintf(stderr, "platform: no asynchronous userfaultfd write protection (%s): written memory is not tracked\n",
                 strerror(errno));
-        if (fd >= 0) close(fd);
         return;
     }
     pm_fd = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
@@ -937,20 +1006,90 @@ static void ww_open(void) {
         close(fd);
         return;
     }
+    ww_shmem_ok = shmem;
     ww_fd = fd;
+}
+
+static int udmabuf_env_requested(void) {
+    const char *ud = getenv("XCX_UDMABUF");
+    const char *sh = getenv("XCX_SHADOW");
+    const char *sv = getenv("XCX_SHADOW_VRAM");
+    return ud && !strcmp(ud, "1") && !(sh && *sh && strcmp(sh, "0")) && !(sv && !strcmp(sv, "1"));
+}
+
+static void udmabuf_open_locked(void) {
+    if (udmabuf_tried) return;
+    udmabuf_tried = 1;
+    if (ww_fd < 0 || !ww_shmem_ok) return;
+    int fd = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
+    if (fd < 0) return;
+    uint64_t limit_mb = 64;
+    int lfd = open("/sys/module/udmabuf/parameters/size_limit_mb", O_RDONLY | O_CLOEXEC);
+    if (lfd >= 0) {
+        char buf[64];
+        ssize_t k = read(lfd, buf, sizeof buf - 1);
+        close(lfd);
+        if (k > 0) {
+            buf[k] = 0;
+            char *ep = NULL;
+            unsigned long long v = strtoull(buf, &ep, 10);
+            if (ep != buf) {
+                if (v == 0) {
+                    close(fd);
+                    return;
+                }
+                limit_mb = v;
+            }
+        }
+    }
+    udmabuf_limit_bytes = limit_mb > (UINT64_MAX >> 20) ? UINT64_MAX : limit_mb << 20;
+    udmabuf_fd = fd;
 }
 
 int plat_mem_reserve(uint64_t addr, uint64_t n, int watch) {
     plat_mutex_lock(&vm_lock);
     if (!pstate) {
         void *p = mmap(NULL, PS_LIMIT / PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        pstate = p == MAP_FAILED ? NULL : p;
+        __atomic_store_n(&pstate, p == MAP_FAILED ? NULL : p, __ATOMIC_RELEASE);
     }
     if (watch && ww_fd < 0 && pm_fd < 0) ww_open();
-    void *p = pstate && addr + n <= PS_LIMIT
-                  ? mmap((void *)(uintptr_t)addr, n, PROT_NONE,
-                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0)
-                  : MAP_FAILED;
+    // plat_mem_reserve() runs in mem_init() before cfg_init(), so only open /dev/udmabuf and create memfd backing
+    // up front when XCX_UDMABUF=1 is already in the environment; xcx.ini opt-in upgrades empty reservations later.
+    if (watch && udmabuf_env_requested()) udmabuf_open_locked();
+    void *p = MAP_FAILED;
+    int mfd = -1;
+    if (pstate && addr + n <= PS_LIMIT) {
+        if (watch && udmabuf_fd >= 0 && n_memfd_res < MAX_MEMFD_RES) {
+            struct rlimit rl;
+            int fsize_ok = getrlimit(RLIMIT_FSIZE, &rl) != 0 || rl.rlim_cur == RLIM_INFINITY ||
+                           (uint64_t)rl.rlim_cur >= n;
+            int fd = fsize_ok ? (int)syscall(SYS_memfd_create, "xcx-guest", MFD_CLOEXEC | MFD_ALLOW_SEALING) : -1;
+            if (fd >= 0) {
+                if (!ftruncate(fd, (off_t)n) && !fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK)) {
+                    mfd = fd;
+                    p = mmap((void *)(uintptr_t)addr, n, PROT_NONE,
+                             MAP_SHARED | MAP_NORESERVE | MAP_FIXED_NOREPLACE, mfd, 0);
+                    if (p != (void *)(uintptr_t)addr) {
+                        int saved = errno;
+                        if (p != MAP_FAILED) munmap(p, n);
+                        close(mfd);
+                        mfd = -1;
+                        p = MAP_FAILED;
+                        if (saved == EEXIST) {
+                            plat_mutex_unlock(&vm_lock);
+                            return 0;
+                        }
+                    }
+                } else {
+                    close(fd);
+                }
+            }
+        }
+        if (mfd < 0) {
+            p = mmap((void *)(uintptr_t)addr, n, PROT_NONE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+        }
+    }
     int ok = p == (void *)(uintptr_t)addr;
     if (p != MAP_FAILED && !ok) munmap(p, n);   // a kernel without MAP_FIXED_NOREPLACE put it elsewhere
     if (ok) {
@@ -959,9 +1098,25 @@ int plat_mem_reserve(uint64_t addr, uint64_t n, int watch) {
         // tracked per 4 KiB page, as on Windows.
         if (watch) madvise(p, n, MADV_NOHUGEPAGE);
         struct uffdio_register reg = {.range = {addr, n}, .mode = UFFDIO_REGISTER_MODE_WP};
-        if (watch && ww_fd >= 0 && ioctl(ww_fd, UFFDIO_REGISTER, &reg))
-            fprintf(stderr, "platform: write watch over %#llx+%#llx failed (%s)\n", (unsigned long long)addr,
-                    (unsigned long long)n, strerror(errno));
+        int ww_ok = 0;
+        if (watch && ww_fd >= 0) {
+            if (ioctl(ww_fd, UFFDIO_REGISTER, &reg))
+                fprintf(stderr, "platform: write watch over %#llx+%#llx failed (%s)\n", (unsigned long long)addr,
+                        (unsigned long long)n, strerror(errno));
+            else
+                ww_ok = 1;
+        }
+        // Always record a memfd reservation even if UFFDIO_REGISTER failed so plat_mem_decommit uses punch-hole rather
+        // than MADV_DONTNEED (which does not zero MAP_SHARED pages). Export gates on ww_ok.
+        if (mfd >= 0) {
+            memfd_res[n_memfd_res].base = addr;
+            memfd_res[n_memfd_res].size = n;
+            memfd_res[n_memfd_res].fd = mfd;
+            memfd_res[n_memfd_res].ww_ok = ww_ok;
+            __atomic_store_n(&n_memfd_res, n_memfd_res + 1, __ATOMIC_RELEASE);
+        }
+    } else if (mfd >= 0) {
+        close(mfd);
     }
     plat_mutex_unlock(&vm_lock);
     return ok;
@@ -972,16 +1127,405 @@ void *plat_mem_alloc(size_t n) {
     return p == MAP_FAILED ? NULL : p;
 }
 
+static void memfd_arm_wp(uint64_t addr, uint64_t n) {
+    if (!n) return;
+    int uffd = -1, res_idx = -1;
+    plat_mutex_lock(&vm_lock);
+    if (ww_fd >= 0) {
+        for (int i = 0; i < n_memfd_res; i++) {
+            if (memfd_res[i].ww_ok && addr >= memfd_res[i].base && n <= memfd_res[i].size &&
+                addr - memfd_res[i].base <= memfd_res[i].size - n) {
+                uffd = ww_fd;
+                res_idx = i;
+                break;
+            }
+        }
+    }
+    plat_mutex_unlock(&vm_lock);
+    if (uffd < 0) return;
+    struct uffdio_writeprotect wp = {.range = {addr, n}, .mode = UFFDIO_WRITEPROTECT_MODE_WP};
+    int err = 0;
+    for (int tries = 0; tries < 16; tries++) {
+        if (!ioctl(uffd, UFFDIO_WRITEPROTECT, &wp)) return;
+        err = errno;
+        if (err != EINTR && err != EAGAIN) break;
+        sched_yield();
+    }
+    fprintf(stderr, "platform: write protect arm over %#llx+%#llx failed (%s); disabling write watch on reservation\n",
+            (unsigned long long)addr, (unsigned long long)n, strerror(err));
+    plat_mutex_lock(&vm_lock);
+    if (res_idx >= 0 && res_idx < n_memfd_res) memfd_res[res_idx].ww_ok = 0;
+    plat_mutex_unlock(&vm_lock);
+}
+
 int plat_mem_commit(uint64_t addr, size_t n) {
     if (mprotect((void *)(uintptr_t)addr, n, PROT_READ | PROT_WRITE)) return 0;
+    memfd_arm_wp(addr, n);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
     ps_set(addr, n, PS_RW);
     return 1;
 }
 
-int plat_mem_decommit(uint64_t addr, uint64_t n) {
-    if (madvise((void *)(uintptr_t)addr, n, MADV_DONTNEED) || mprotect((void *)(uintptr_t)addr, n, PROT_NONE)) return 0;
-    ps_set(addr, n, PS_RESERVED);
+static int memfd_zero_inplace(int mfd, uint64_t off, uint64_t n) {
+    static const uint8_t zeros[65536];
+    uint64_t rem = n;
+    while (rem > 0) {
+        size_t chunk = rem > sizeof zeros ? sizeof zeros : (size_t)rem;
+        ssize_t w = pwrite(mfd, zeros, chunk, (off_t)off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return 0;
+        }
+        if (w == 0) return 0;
+        off += (uint64_t)w;
+        rem -= (uint64_t)w;
+    }
     return 1;
+}
+
+static int memfd_punch_hole(int mfd, uint64_t off, uint64_t n) {
+    while (fallocate(mfd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)off, (off_t)n) < 0) {
+        if (errno == EINTR) continue;
+        return 0;
+    }
+    return 1;
+}
+
+int plat_mem_decommit(uint64_t addr, uint64_t n) {
+    int mfd = -1;
+    uint64_t off = 0;
+    plat_mutex_lock(&vm_lock);
+    for (int i = 0; i < n_memfd_res; i++) {
+        if (addr >= memfd_res[i].base && n <= memfd_res[i].size && addr - memfd_res[i].base <= memfd_res[i].size - n) {
+            mfd = memfd_res[i].fd;
+            off = addr - memfd_res[i].base;
+            break;
+        }
+    }
+    plat_mutex_unlock(&vm_lock);
+    // Mark pages reserved before hole punching clears PTE_MARKER_UFFD_WP so concurrent plat_mem_written skips them.
+    ps_set(addr, n, PS_RESERVED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    if (mfd >= 0) {
+        const PlatDecommitHooks *h = __atomic_load_n(&decommit_hooks, __ATOMIC_ACQUIRE);
+        uint64_t cur = addr, rem = n;
+        while (rem > 0) {
+            uint64_t chunk = rem;
+            int keep_folios = (h && h->begin) ? h->begin(cur, rem, &chunk) : 0;
+            if (!chunk || chunk > rem) chunk = rem;
+            if (keep_folios) {
+                if (mprotect((void *)(uintptr_t)cur, chunk, PROT_NONE) || !memfd_zero_inplace(mfd, off, chunk))
+                    return 0;
+            } else {
+                int ok = memfd_punch_hole(mfd, off, chunk) && !mprotect((void *)(uintptr_t)cur, chunk, PROT_NONE);
+                if (h && h->end) h->end(cur, chunk);
+                if (!ok) return 0;
+            }
+            cur += chunk;
+            off += chunk;
+            rem -= chunk;
+        }
+    } else {
+        if (madvise((void *)(uintptr_t)addr, n, MADV_DONTNEED) || mprotect((void *)(uintptr_t)addr, n, PROT_NONE))
+            return 0;
+    }
+    return 1;
+}
+
+uint64_t plat_mem_committed_bytes(uint64_t addr, uint64_t size) {
+    uint8_t *ps = __atomic_load_n(&pstate, __ATOMIC_ACQUIRE);
+    if (!ps || !size || addr >= PS_LIMIT) return 0;
+    uint64_t end = (addr + size < addr || addr + size > PS_LIMIT) ? PS_LIMIT : addr + size;
+    uint64_t p = addr & ~(PG - 1);
+    uint64_t count = 0;
+    while (p < end) {
+        if (__atomic_load_n(&ps[p / PG], __ATOMIC_ACQUIRE) >= PS_NONE) count++;
+        p += PG;
+    }
+    return count * PG;
+}
+
+void plat_mem_reclaim_reserved(uint64_t addr, uint64_t size) {
+    uint8_t *ps = __atomic_load_n(&pstate, __ATOMIC_ACQUIRE);
+    if (!ps || !size || addr >= PS_LIMIT) return;
+    int mfd = -1;
+    uint64_t rbase = 0;
+    plat_mutex_lock(&vm_lock);
+    for (int i = 0; i < n_memfd_res; i++) {
+        if (addr >= memfd_res[i].base && size <= memfd_res[i].size &&
+            addr - memfd_res[i].base <= memfd_res[i].size - size) {
+            mfd = memfd_res[i].fd;
+            rbase = memfd_res[i].base;
+            break;
+        }
+    }
+    plat_mutex_unlock(&vm_lock);
+    if (mfd < 0) return;
+    const PlatDecommitHooks *h = __atomic_load_n(&decommit_hooks, __ATOMIC_ACQUIRE);
+    uint64_t end = (addr + size < addr || addr + size > PS_LIMIT) ? PS_LIMIT : addr + size;
+    uint64_t p = addr & ~(PG - 1);
+    while (p < end) {
+        if (__atomic_load_n(&ps[p / PG], __ATOMIC_ACQUIRE) != PS_RESERVED) {
+            p += PG;
+            continue;
+        }
+        uint64_t q = p + PG;
+        while (q < end && __atomic_load_n(&ps[q / PG], __ATOMIC_ACQUIRE) == PS_RESERVED) q += PG;
+        uint64_t cur = p, rem = q - p;
+        while (rem > 0) {
+            uint64_t chunk = rem;
+            int keep_folios = (h && h->begin) ? h->begin(cur, rem, &chunk) : 0;
+            if (!chunk || chunk > rem) chunk = rem;
+            if (!keep_folios) {
+                if (!memfd_punch_hole(mfd, cur - rbase, chunk)) {
+                    int err = errno;
+                    static volatile int32_t reclaim_err_logged;
+                    if (__atomic_add_fetch(&reclaim_err_logged, 1, __ATOMIC_RELAXED) <= 8)
+                        fprintf(stderr, "platform: deferred hole punch over %#llx+%#llx failed (%s)\n",
+                                (unsigned long long)cur, (unsigned long long)chunk, strerror(err));
+                }
+                if (h && h->end) h->end(cur, chunk);
+            }
+            cur += chunk;
+            rem -= chunk;
+        }
+        p = q;
+    }
+}
+
+uint64_t plat_mem_udmabuf_backing_bytes(void) {
+    int fds[MAX_MEMFD_RES];
+    int n = 0;
+    plat_mutex_lock(&vm_lock);
+    for (int i = 0; i < n_memfd_res && n < MAX_MEMFD_RES; i++) fds[n++] = memfd_res[i].fd;
+    plat_mutex_unlock(&vm_lock);
+    uint64_t total = 0;
+    for (int i = 0; i < n; i++) {
+        struct stat st;
+        if (!fstat(fds[i], &st) && st.st_blocks > 0) total += (uint64_t)st.st_blocks * 512ull;
+    }
+    return total;
+}
+
+void plat_mem_enable_udmabuf(uint64_t addr, uint64_t n) {
+    if (!n || addr >= PS_LIMIT || n > PS_LIMIT - addr) return;
+    plat_mutex_lock(&vm_lock);
+    for (int i = 0; i < n_memfd_res; i++) {
+        if (memfd_res[i].base == addr && memfd_res[i].size == n) {
+            plat_mutex_unlock(&vm_lock);
+            return;
+        }
+    }
+    if (ww_fd < 0 && pm_fd < 0) ww_open();
+    udmabuf_open_locked();
+    if (udmabuf_fd < 0 || n_memfd_res >= MAX_MEMFD_RES) {
+        plat_mutex_unlock(&vm_lock);
+        return;
+    }
+    struct rlimit rl;
+    int fsize_ok = getrlimit(RLIMIT_FSIZE, &rl) != 0 || rl.rlim_cur == RLIM_INFINITY || (uint64_t)rl.rlim_cur >= n;
+    int fd = fsize_ok ? (int)syscall(SYS_memfd_create, "xcx-guest", MFD_CLOEXEC | MFD_ALLOW_SEALING) : -1;
+    if (fd < 0) {
+        plat_mutex_unlock(&vm_lock);
+        return;
+    }
+    if (ftruncate(fd, (off_t)n) || fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK)) {
+        close(fd);
+        plat_mutex_unlock(&vm_lock);
+        return;
+    }
+    void *p = mmap((void *)(uintptr_t)addr, n, PROT_NONE, MAP_SHARED | MAP_NORESERVE | MAP_FIXED, fd, 0);
+    if (p != (void *)(uintptr_t)addr) {
+        close(fd);
+        plat_mutex_unlock(&vm_lock);
+        return;
+    }
+    madvise(p, n, MADV_NOHUGEPAGE);
+    int ww_ok = 0;
+    if (ww_fd >= 0) {
+        struct uffdio_register reg = {.range = {addr, n}, .mode = UFFDIO_REGISTER_MODE_WP};
+        if (ioctl(ww_fd, UFFDIO_REGISTER, &reg))
+            fprintf(stderr, "platform: write watch over %#llx+%#llx failed (%s)\n", (unsigned long long)addr,
+                    (unsigned long long)n, strerror(errno));
+        else
+            ww_ok = 1;
+    }
+    memfd_res[n_memfd_res].base = addr;
+    memfd_res[n_memfd_res].size = n;
+    memfd_res[n_memfd_res].fd = fd;
+    memfd_res[n_memfd_res].ww_ok = ww_ok;
+    __atomic_store_n(&n_memfd_res, n_memfd_res + 1, __ATOMIC_RELEASE);
+    plat_mutex_unlock(&vm_lock);
+}
+
+void plat_mem_disable_udmabuf(void) {
+    plat_mutex_lock(&vm_lock);
+    if (n_memfd_res == 0 && udmabuf_fd < 0) {
+        plat_mutex_unlock(&vm_lock);
+        return;
+    }
+    int kept = 0;
+    for (int i = 0; i < n_memfd_res; i++) {
+        uint64_t addr = memfd_res[i].base, n = memfd_res[i].size;
+        void *p = mmap((void *)(uintptr_t)addr, n, PROT_NONE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+        if (p == (void *)(uintptr_t)addr) {
+            madvise(p, n, MADV_NOHUGEPAGE);
+            if (ww_fd >= 0) {
+                struct uffdio_register reg = {.range = {addr, n}, .mode = UFFDIO_REGISTER_MODE_WP};
+                if (ioctl(ww_fd, UFFDIO_REGISTER, &reg))
+                    fprintf(stderr, "platform: write watch over %#llx+%#llx failed (%s)\n", (unsigned long long)addr,
+                            (unsigned long long)n, strerror(errno));
+            }
+            close(memfd_res[i].fd);
+        } else {
+            fprintf(stderr, "platform: remap anonymous over %#llx+%#llx failed (%s)\n", (unsigned long long)addr,
+                    (unsigned long long)n, strerror(errno));
+            memfd_res[kept++] = memfd_res[i];
+        }
+    }
+    __atomic_store_n(&n_memfd_res, kept, __ATOMIC_RELEASE);
+    if (udmabuf_fd >= 0) {
+        close(udmabuf_fd);
+        udmabuf_fd = -1;
+    }
+    udmabuf_limit_bytes = 0;
+    udmabuf_tried = 1;
+    plat_mutex_unlock(&vm_lock);
+}
+
+void plat_mem_copy_sparse(void *dst, uint64_t addr, uint64_t n) {
+    if (!n) return;
+    uint8_t *out = dst;
+    if (__atomic_load_n(&n_memfd_res, __ATOMIC_ACQUIRE) == 0) {
+        memcpy(out, (const void *)(uintptr_t)addr, (size_t)n);
+        return;
+    }
+    int mfd = -1;
+    uint64_t rbase = 0;
+    plat_mutex_lock(&vm_lock);
+    for (int i = 0; i < n_memfd_res; i++) {
+        if (addr >= memfd_res[i].base && n <= memfd_res[i].size &&
+            addr - memfd_res[i].base <= memfd_res[i].size - n) {
+            mfd = memfd_res[i].fd;
+            rbase = memfd_res[i].base;
+            break;
+        }
+    }
+    plat_mutex_unlock(&vm_lock);
+    if (mfd < 0) {
+        memcpy(out, (const void *)(uintptr_t)addr, (size_t)n);
+        return;
+    }
+    // Separate mutex held only around the SEEK_DATA/SEEK_HOLE pair so concurrent fallbacks do not fight over
+    // the shared memfd file offset, while never blocking vm_lock or memcpy/memset.
+    static PlatMutex seek_lock = PLAT_MUTEX_INIT;
+    uint64_t base_off = addr - rbase;
+    uint64_t cur = 0;
+    while (cur < n) {
+        plat_mutex_lock(&seek_lock);
+        off_t data = lseek(mfd, (off_t)(base_off + cur), SEEK_DATA);
+        int serr = errno;
+        off_t hole = -1;
+        if (data >= 0 && (uint64_t)data < base_off + n) hole = lseek(mfd, data, SEEK_HOLE);
+        plat_mutex_unlock(&seek_lock);
+        if (data < 0) {
+            if (serr == ENXIO) {
+                memset(out + cur, 0, (size_t)(n - cur));
+            } else {
+                memcpy(out + cur, (const void *)(uintptr_t)(addr + cur), (size_t)(n - cur));
+            }
+            return;
+        }
+        uint64_t data_rel = (uint64_t)data >= base_off ? (uint64_t)data - base_off : cur;
+        if (data_rel >= n) {
+            memset(out + cur, 0, (size_t)(n - cur));
+            return;
+        }
+        if (data_rel > cur) {
+            memset(out + cur, 0, (size_t)(data_rel - cur));
+            cur = data_rel;
+        }
+        if (hole < 0) {
+            memcpy(out + cur, (const void *)(uintptr_t)(addr + cur), (size_t)(n - cur));
+            return;
+        }
+        uint64_t hole_rel = (uint64_t)hole > base_off ? (uint64_t)hole - base_off : cur;
+        uint64_t end = hole_rel < n ? hole_rel : n;
+        if (end <= cur) {
+            memcpy(out + cur, (const void *)(uintptr_t)(addr + cur), (size_t)(n - cur));
+            return;
+        }
+        memcpy(out + cur, (const void *)(uintptr_t)(addr + cur), (size_t)(end - cur));
+        cur = end;
+    }
+}
+
+int plat_mem_udmabuf_ready(void) {
+    plat_mutex_lock(&vm_lock);
+    int ok = 0;
+    if (udmabuf_fd >= 0) {
+        for (int i = 0; i < n_memfd_res; i++) {
+            if (memfd_res[i].ww_ok) {
+                ok = 1;
+                break;
+            }
+        }
+    }
+    plat_mutex_unlock(&vm_lock);
+    return ok;
+}
+
+int plat_mem_udmabuf_create(uint64_t addr, uint64_t size) {
+    if (!size || ((addr | size) & (PG - 1))) return -1;
+    int ud_fd = -1, mfd = -1;
+    uint64_t off = 0, limit = 0;
+    plat_mutex_lock(&vm_lock);
+    ud_fd = udmabuf_fd;
+    limit = udmabuf_limit_bytes;
+    if (ud_fd >= 0 && size <= limit) {
+        for (int i = 0; i < n_memfd_res; i++) {
+            if (memfd_res[i].ww_ok && addr >= memfd_res[i].base && size <= memfd_res[i].size &&
+                addr - memfd_res[i].base <= memfd_res[i].size - size) {
+                mfd = memfd_res[i].fd;
+                off = addr - memfd_res[i].base;
+                break;
+            }
+        }
+    }
+    plat_mutex_unlock(&vm_lock);
+    if (ud_fd < 0 || mfd < 0 || size > limit) return -1;
+    struct udmabuf_create c = {
+        .memfd = (uint32_t)mfd,
+        .flags = UDMABUF_FLAGS_CLOEXEC,
+        .offset = off,
+        .size = size,
+    };
+    return ioctl(ud_fd, UDMABUF_CREATE, &c);
+}
+
+uint64_t plat_mem_udmabuf_limit(void) {
+    plat_mutex_lock(&vm_lock);
+    uint64_t lim = udmabuf_fd >= 0 ? udmabuf_limit_bytes : 0;
+    plat_mutex_unlock(&vm_lock);
+    return lim;
+}
+
+int plat_mem_udmabuf_res_bounds(uint64_t addr, uint64_t size, uint64_t *res_base, uint64_t *res_size) {
+    if (!size) return 0;
+    int ok = 0;
+    plat_mutex_lock(&vm_lock);
+    for (int i = 0; i < n_memfd_res; i++) {
+        if (memfd_res[i].ww_ok && addr >= memfd_res[i].base && size <= memfd_res[i].size &&
+            addr - memfd_res[i].base <= memfd_res[i].size - size) {
+            if (res_base) *res_base = memfd_res[i].base;
+            if (res_size) *res_size = memfd_res[i].size;
+            ok = 1;
+            break;
+        }
+    }
+    plat_mutex_unlock(&vm_lock);
+    return ok;
 }
 
 int plat_mem_protect(uint64_t addr, uint64_t n, int prot) {
@@ -992,13 +1536,14 @@ int plat_mem_protect(uint64_t addr, uint64_t n, int prot) {
 }
 
 int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end) {
-    if (!pstate || addr >= PS_LIMIT) {
+    uint8_t *ps = __atomic_load_n(&pstate, __ATOMIC_ACQUIRE);
+    if (!ps || addr >= PS_LIMIT) {
         *end = limit;
         return PLAT_MEM_FREE;
     }
     uint64_t lim = limit < PS_LIMIT ? limit : PS_LIMIT, i = addr / PG;
-    uint8_t v = pstate[i];
-    while ((i + 1) * PG < lim && pstate[i + 1] == v) i++;
+    uint8_t v = __atomic_load_n(&ps[i], __ATOMIC_ACQUIRE);
+    while ((i + 1) * PG < lim && __atomic_load_n(&ps[i + 1], __ATOMIC_ACQUIRE) == v) i++;
     *end = (i + 1) * PG < lim ? (i + 1) * PG : lim;
     return v == PS_FREE ? PLAT_MEM_FREE : v == PS_RESERVED ? PLAT_MEM_RESERVED : v - PS_NONE;
 }
@@ -1006,8 +1551,79 @@ int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end) {
 uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset) {
     if (!max || !n) return 0;
     if (ww_fd < 0) return UINT64_MAX;
+    int is_memfd = 0, memfd_ww = 0, partial_memfd = 0, memfd_idx = -1;
+    if (__atomic_load_n(&n_memfd_res, __ATOMIC_ACQUIRE) > 0) {
+        int wraps = addr + n < addr;
+        uint64_t q_end = wraps ? UINT64_MAX : addr + n;
+        plat_mutex_lock(&vm_lock);
+        for (int i = 0; i < n_memfd_res; i++) {
+            uint64_t r_base = memfd_res[i].base;
+            uint64_t r_end = r_base + memfd_res[i].size;
+            if (!wraps && addr >= r_base && q_end <= r_end) {
+                is_memfd = 1;
+                memfd_ww = memfd_res[i].ww_ok;
+                memfd_idx = i;
+                break;
+            }
+            if (addr < r_end && q_end > r_base) {
+                partial_memfd = 1;
+                break;
+            }
+        }
+        plat_mutex_unlock(&vm_lock);
+        if (partial_memfd || (is_memfd && !memfd_ww)) return UINT64_MAX;
+    }
+
     struct page_region r[256];
     uint64_t got = 0;
+    uint8_t *ps = __atomic_load_n(&pstate, __ATOMIC_ACQUIRE);
+    if (is_memfd && ps) {
+        // On MAP_SHARED shmem, memory-pressure reclaim can drop a previously written page's PTE while keeping its file
+        // backing, leaving an empty PTE that lacks both PRESENT and SWAPPED. Scan only committed runs (where
+        // memfd_arm_wp installs UFFD_WP markers on untouched pages) without requiring PRESENT | SWAPPED.
+        // Bound each run walk to an exponentially growing window starting at max pages so dense dirty batches stop
+        // without walking the entire committed tail while mostly-clean ranges still scan in O(log N) ioctls.
+        uint64_t end = (addr + n < addr || addr + n > PS_LIMIT) ? PS_LIMIT : addr + n;
+        uint64_t win = max > (UINT64_MAX / PG) ? UINT64_MAX : max * PG;
+        if (win < (64ull * PG)) win = 64ull * PG;
+        for (uint64_t p = addr & ~(PG - 1); p < end && got < max;) {
+            if (__atomic_load_n(&ps[p / PG], __ATOMIC_ACQUIRE) < PS_NONE) {
+                p += PG;
+                continue;
+            }
+            uint64_t lim = (end - p > win) ? p + win : end;
+            uint64_t q = p + PG;
+            while (q < lim && __atomic_load_n(&ps[q / PG], __ATOMIC_ACQUIRE) >= PS_NONE) q += PG;
+            for (uint64_t at = p; at < q && got < max;) {
+                struct pm_scan_arg arg = {.size = sizeof arg,
+                                          .flags = reset ? PM_SCAN_WP_MATCHING | PM_SCAN_CHECK_WPASYNC : 0,
+                                          .start = at, .end = q, .vec = (uint64_t)(uintptr_t)r, .vec_len = 256,
+                                          .max_pages = max - got,
+                                          .category_inverted = PAGE_IS_PFNZERO,
+                                          .category_mask = PAGE_IS_WRITTEN | PAGE_IS_PFNZERO,
+                                          .category_anyof_mask = 0,
+                                          .return_mask = PAGE_IS_WRITTEN};
+                long k;
+                do { k = ioctl(pm_fd, PAGEMAP_SCAN, &arg); } while (k < 0 && errno == EINTR);
+                if (k < 0) {
+                    if (reset && got > 0 && memfd_idx >= 0) {
+                        plat_mutex_lock(&vm_lock);
+                        if (memfd_idx < n_memfd_res) memfd_res[memfd_idx].ww_ok = 0;
+                        plat_mutex_unlock(&vm_lock);
+                    }
+                    return UINT64_MAX;
+                }
+                for (long i = 0; i < k; i++)
+                    for (uint64_t pg = r[i].start; pg < r[i].end && got < max; pg += PG) pages[got++] = pg;
+                if (arg.walk_end <= at) break;
+                at = arg.walk_end;
+            }
+            if (got < max && q == lim && win < (end - p))
+                win = win > (UINT64_MAX >> 1) ? UINT64_MAX : win << 1;
+            p = q;
+        }
+        return got;
+    }
     for (uint64_t at = addr, end = addr + n; at < end && got < max;) {
         // Written means: write-protection cleared, on a populated page (present or swapped out) that is not the shared
         // zero page. A page never touched since its commit has no protection marker either and counts as written to
