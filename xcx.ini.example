@@ -394,9 +394,6 @@
 # gpl =
 
 # Textures and memory.
-# ASTC texture decoding: native (the GPU's own ASTC support), gpu (a compute shader), cpu, check (testing: gpu plus CPU
-# comparison on every upload), or auto (native when the GPU has it, gpu otherwise).
-# astc = auto
 # Game memory shared with the GPU: auto (picks mirror or import from heap layout/capacity; on Linux may use shadow
 # copies even with import), import (host memory imported into Vulkan), mirror (pools used as buffers get a copy in video
 # memory) or verify (mirror plus round-robin sampling of up to 4 MiB / 64 samples per submit, skipping later writebacks

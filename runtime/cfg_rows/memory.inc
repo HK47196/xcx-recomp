@@ -1,7 +1,5 @@
 // Advanced: textures and memory.
 // Rows: runtime/cfg_rows/README.md.
-CFG_ROW("ASTC", "performance", "auto", "auto|gpu|native|cpu", RESTART)
-CFG_CREDIT("ASTC", NULL, "jmars125", "TotK Recomp")
 CFG_ROW("VMA_BLOCK_MIB", "performance", "0", "0..1024", RESTART)
 CFG_CREDIT("VMA_BLOCK_MIB", NULL, "ShannoonRuaaa", "TotK Recomp")
 CFG_ROW("MEMORY", "performance", "auto", "auto|import|mirror|verify", RESTART)
@@ -10,7 +8,6 @@ CFG_ROW("TEX_VRAM_PRESSURE", "performance", "90", "0..100", RESTART)
 CFG_CREDIT("TEX_VRAM_PRESSURE", NULL, "ShannoonRuaaa", "TotK Recomp")
 CFG_ROW("TEX_ALIAS", "performance", "1", "0|1", RESTART)
 CFG_CREDIT("TEX_ALIAS", NULL, "jmars125", "TotK Recomp")
-CFG_KEY("ASTC_TIME")
 CFG_KEY("PHYS_GRACE_MS")
 CFG_KEY("RES_BUFFER")
 CFG_KEY("SHADOW")
