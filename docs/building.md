@@ -267,9 +267,6 @@ writes come back at its fence. In play that costs about 0.2 ms a frame and doubl
 1.1 GB). `XCX_SHADOW=1` turns it on under Windows too. The Steam Deck's RADV has `VK_EXT_external_memory_host` as
 well: the shadow copies are chosen for the measured cost above, not for a missing extension.
 
-The Deck's GPU (Van Gogh) has no native ASTC, so its textures go through the compute decoder (`runtime/vk_astc.c`,
-`XCX_ASTC`) as on desktop AMD GPUs without it; frame times measured there include it.
-
 ### FSR 3.1 library for Linux
 
 The Linux release already contains this library and its setup installs it; build it by hand only to change or test it.

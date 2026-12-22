@@ -212,11 +212,11 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
   format (Windows with "Use HDR" off, a compositor without colour management) the swapchain and the tonemap stay SDR.
   `XCX_SHOTS` reads the window texture, so its pictures clip highlights in HDR.
 - Occlusion queries never block the CPU; a result that is not ready counts as visible.
-- ASTC textures are uploaded as they are where the device reports `textureCompressionASTC_LDR`, and decoded by a compute shader everywhere else (`vk_astc.c`, `XCX_ASTC`). The CPU decoder (`tex_astc*.c`) is the fallback and the test oracle.
+- XCX:DE 2.0.0's scanned `LBIM` textures use BC1–BC7 and uncompressed formats only (`R8`, `RGBA8`, `RGBA16F`), so BC blocks are uploaded directly and ASTC formats (`0x79`–`0x94`) are unmapped (`runtime/vk_formats.c`, `tex_vk_format`). Guest storage layout calculations (`runtime/nvn_tex.c`, `fmt_of`) keep the ASTC block dimensions.
 - Draw state. A draw whose program, bound state and textures repeat reuses the previous draw's shaders and skips rebuilding its descriptor sets; descriptor sets are written through update templates (`vk_exec_draw.c`, `vk_pipeline.c`). Behind the previous draw's pipeline, a 1024-entry table of recent pipeline states (compared whole) catches draws that alternate between a few states. Every replay pipeline has the same dynamic state list, so with `XCX_DYN_DELTA` (on by default) a draw records only the dynamic state commands whose values changed since the last ones in the command buffer, across pipeline binds. Template writes to allocated sets go through the recorder thread's ring (`rec_update_tpl`, `vk_rec.c`) ahead of their bind, so the replay thread does not wait on the driver for them.
 - Allocation: Vulkan Memory Allocator. Debugging: Vulkan validation layers, per-pass frame dumps (`XCX_DUMP`, `vk_dump.c`) and a flight recorder (`XCX_FLIGHT`), whose `frames.tsv` has the CPU time each frame of the thread that replays the draws (`replay_cpu_ms`: the replay thread with `replay_async = 1`, else the render thread, which then also does its own work) and of the recorder thread (`rec_cpu_ms`, 0 without it), from the threads' cycle counts on Windows and their CPU clocks on Linux. On Windows the sampling profiler (`XCX_PROFILE`) takes only those threads, with call chains, when `XCX_PROFILE_REPLAY` is set; `tools/prof_report.py` reads its output. RenderDoc cannot capture, because it hides `VK_EXT_external_memory_host` from the application.
 
-Maxwell behaviour the back end has to match, and the XCX bugs other ports fixed: [maxwell.md](maxwell.md).
+Maxwell behaviour the back end has to match, and graphics issues found in other Switch ports: [maxwell.md](maxwell.md).
 
 Why Vulkan rather than D3D12 or wgpu:
 
