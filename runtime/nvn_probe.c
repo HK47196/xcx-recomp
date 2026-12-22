@@ -94,6 +94,9 @@ static void probe_device_and_pools(void) {
     CALL(nvnDeviceGetInteger, U(&dev), 0, U(&abi[0]));
     CALL(nvnDeviceGetInteger, U(&dev), 1, U(&abi[1]));
     CHECK(abi[0] == 55 && abi[1] >= 15, "device ABI %d.%d", abi[0], abi[1]);
+    int astc_ok = -1;
+    CALL(nvnDeviceGetInteger, U(&dev), NVN_DEVICE_INFO_SUPPORTS_ASTC_FORMATS, U(&astc_ok));
+    CHECK(astc_ok == 0, "SUPPORTS_ASTC_FORMATS %d", astc_ok);
 
     pmem = mem_kernel_alloc(PROBE_POOL_SIZE, 0x1000);
     gmem = mem_kernel_alloc(PROBE_GPOOL_SIZE, 0x1000);

@@ -1,5 +1,5 @@
 // xcx.exe --probe-vkmem: texture memory checks. The CPU part: block-linear copies against an
-// independent reference, ASTC void-extent blocks, and the NVN -> VkFormat table against GPU0. The GPU part:
+// independent reference, and the NVN -> VkFormat table against GPU0. The GPU part:
 // guest heap imported as a VkBuffer, write watch against CPU, GPU and ReadFile writes, the virtual-pool page table,
 // and textures uploaded from block-linear storage and read back.
 // The reference swizzler walks the GOBs in storage order and places each byte by bit operations, so it shares no
@@ -177,116 +177,54 @@ static int test_box(void) {
     return 0;
 }
 
-// ---- ASTC ----
-static void void_block(uint8_t b[16], uint16_t r, uint16_t g, uint16_t bl, uint16_t a, int hdr) {
-    uint64_t lo = 0xFFFFFFFFFFFFFDFCull;     // 0x1FC mode, LDR, reserved bits 11, extent all ones
-    if (hdr) lo |= 0x200;
-    memcpy(b, &lo, 8);
-    uint16_t c[4] = {r, g, bl, a};
-    memcpy(b + 8, c, 8);
-}
-
-static unsigned g_astc_blocks;
-
-static int test_astc(void) {
-    static const uint8_t dims[14][2] = {{4, 4}, {5, 4}, {5, 5}, {6, 5}, {6, 6}, {8, 5}, {8, 6},
-                                        {8, 8}, {10, 5}, {10, 6}, {10, 8}, {10, 10}, {12, 10}, {12, 12}};
-    for (int i = 0; i < 14; i++) {
-        unsigned bw = dims[i][0], bh = dims[i][1];
-        // a 3x2 grid of void-extent blocks cropped to a size that cuts the last column and row
-        unsigned w = bw * 3 - 1, h = bh * 2 - 1;
-        uint8_t blocks[6 * 16];
-        uint8_t want[6][4];
-        for (int k = 0; k < 6; k++) {
-            uint8_t c[4];
-            for (int j = 0; j < 4; j++) c[j] = rnd8();
-            // UNORM16 = c * 257 gives back c in the top 8 bits, plus noise in the low byte that must be dropped
-            uint16_t v[4];
-            for (int j = 0; j < 4; j++) v[j] = (uint16_t)(c[j] << 8 | rnd8());
-            void_block(blocks + 16 * k, v[0], v[1], v[2], v[3], 0);
-            memcpy(want[k], c, 4);
-        }
-        uint8_t *out = calloc(1, (size_t)w * h * 4);
-        for (int s = 0; s < 2; s++) {
-            astc_decode_ldr(blocks, w, h, bw, bh, s, out);
-            for (unsigned y = 0; y < h; y++)
-                for (unsigned x = 0; x < w; x++)
-                    if (memcmp(out + ((size_t)y * w + x) * 4, want[y / bh * 3 + x / bw], 4)) {
-                        printf("probe-vkmem: FAIL astc %ux%u void extent at (%u,%u)\n", bw, bh, x, y);
-                        return 1;
-                    }
-        }
-        free(out);
-        // HDR void extent is an error block in LDR: magenta, and astc_decode_block reports it
-        uint8_t hb[16], tmp[12 * 12 * 4];
-        void_block(hb, 0x1234, 0x5678, 0x9ABC, 0xDEF0, 1);
-        if (astc_decode_block(hb, bw, bh, false, tmp) || memcmp(tmp, "\xff\x00\xff\xff", 4)) {
-            printf("probe-vkmem: FAIL astc %ux%u HDR void extent is not an error block\n", bw, bh);
-            return 1;
-        }
-        g_astc_blocks += 7;
-    }
-    // sRGB void extent: the colour is the stored top byte as well (no transfer curve for constant blocks)
-    uint8_t b[16], px[16 * 4];
-    void_block(b, 0xFF00, 0x8000, 0x0100, 0xFFFF, 0);
-    astc_decode_block(b, 4, 4, true, px);
-    if (memcmp(px, "\xff\x80\x01\xff", 4)) { printf("probe-vkmem: FAIL astc sRGB void extent\n"); return 1; }
-    g_astc_blocks++;
-    // the worker-pool decode gives the same bytes: random blocks (every mode, error blocks included), cropped edges
-    for (int i = 0; i < 14; i++) {
-        unsigned bw = dims[i][0], bh = dims[i][1], w = 1021, h = 517, n = (w + bw - 1) / bw * ((h + bh - 1) / bh);
-        uint8_t *blk = malloc((size_t)n * 16), *a = malloc((size_t)w * h * 4), *m = malloc((size_t)w * h * 4);
-        for (size_t k = 0; k < (size_t)n * 16; k++) blk[k] = rnd8();
-        for (int s = 0; s < 2; s++) {
-            memset(a, 0x11, (size_t)w * h * 4), memset(m, 0x22, (size_t)w * h * 4);
-            astc_decode_ldr(blk, w, h, bw, bh, s, a);
-            astc_decode_ldr_mt(blk, w, h, bw, bh, s, m);
-            if (memcmp(a, m, (size_t)w * h * 4)) {
-                printf("probe-vkmem: FAIL astc %ux%u: the worker-pool decode differs from astc_decode_ldr\n", bw, bh);
-                return 1;
-            }
-        }
-        free(blk), free(a), free(m);
-        g_astc_blocks += n;
-    }
-    return 0;
-}
-
 // ---- formats ----
 static unsigned n_mapped, n_supported, n_unmapped, n_unsupported, n_fallback;
 
 static int test_formats(void) {
+    static const uint8_t astc_dims[14][2] = {
+        {4, 4}, {5, 4}, {5, 5}, {6, 5}, {6, 6}, {8, 5}, {8, 6},
+        {8, 8}, {10, 5}, {10, 6}, {10, 8}, {10, 10}, {12, 10}, {12, 12},
+    };
     if (!vk_init()) { printf("probe-vkmem: FAIL vk_init\n"); return 1; }
     printf("probe-vkmem: GPU %s\n", vk_ctx()->props.deviceName);
     for (int f = 0; f <= 0x9C; f++) {
         TexVkFormat t;
         int ok = tex_vk_format(f, &t);
+        int is_astc = f >= NVN_FORMAT_RGBA_ASTC_4x4 && f <= NVN_FORMAT_RGBA_ASTC_12x12_SRGB;
         if (!ok) {
+            if (is_astc) {
+                unsigned i = (unsigned)(f - NVN_FORMAT_RGBA_ASTC_4x4) % 14;
+                int bw, bh, bpb = nvn_fmt_bpb(f, &bw, &bh);
+                if (!t.reason || t.vk != VK_FORMAT_UNDEFINED || bpb != 16 || bw != astc_dims[i][0] ||
+                    bh != astc_dims[i][1]) {
+                    printf("probe-vkmem: FAIL ASTC format %#x: vk %d reason %s block %dx%d/%d bytes (expected %ux%u/16)\n",
+                           f, (int)t.vk, t.reason ? t.reason : "(no reason)", bw, bh, bpb,
+                           astc_dims[i][0], astc_dims[i][1]);
+                    return 1;
+                }
+            }
             n_unmapped++;
             printf("probe-vkmem: unmapped %#x: %s\n", f, t.reason ? t.reason : "(no reason)");
             if (!t.reason) return 1;
             continue;
         }
-        n_mapped++;
-        if (t.vk != t.ideal) n_fallback++;
-        int bw, bh, bpb = nvn_fmt_bpb(f, &bw, &bh);
-        if (t.astc_bw && (bpb != 16 || bw != t.astc_bw || bh != t.astc_bh)) {
-            printf("probe-vkmem: FAIL ASTC format %#x: block %dx%d/%d bytes, table says %ux%u\n", f, bw, bh, bpb, t.astc_bw, t.astc_bh);
+        if (is_astc) {
+            printf("probe-vkmem: FAIL unexpected ASTC mapping %#x\n", f);
             return 1;
         }
+        n_mapped++;
+        if (t.vk != t.ideal) n_fallback++;
         if (tex_vk_format_supported(&t)) n_supported++;
         else {
             n_unsupported++;
             printf("probe-vkmem: unsupported %#x: VkFormat %d lacks features %#x on this GPU\n", f, (int)t.vk, (unsigned)t.need);
         }
     }
-    // The GPU-side promises of the fallbacks: RGBA8 and D32S8 must be usable, otherwise the fallback is empty.
+    // The GPU-side promise of the D24S8 fallback: D32S8 must be usable, otherwise the fallback is empty.
     TexVkFormat t;
-    tex_vk_format(0x79, &t);
-    int ok_astc = tex_vk_format_supported(&t);
     tex_vk_format(0x35, &t);
     int ok_d = tex_vk_format_supported(&t) && t.vk == VK_FORMAT_D32_SFLOAT_S8_UINT;
-    if (!ok_astc || !ok_d) { printf("probe-vkmem: FAIL fallback formats (RGBA8 %d, D32S8 %d)\n", ok_astc, ok_d); return 1; }
+    if (!ok_d) { printf("probe-vkmem: FAIL fallback format D32S8\n"); return 1; }
     return 0;
 }
 
@@ -1316,10 +1254,10 @@ static int test_gpu(void) {
 }
 
 int probe_vkmem(void) {
-    if (test_deswizzle() || test_box() || test_astc() || test_formats()) return 1;
-    printf("probe-vkmem: cpu part passed (%u deswizzle cases, %u astc blocks, formats: %u mapped, %u supported by the GPU, "
+    if (test_deswizzle() || test_box() || test_formats()) return 1;
+    printf("probe-vkmem: cpu part passed (%u deswizzle cases, formats: %u mapped, %u supported by the GPU, "
            "%u unsupported by the GPU, %u unmapped, %u with a fallback)\n",
-           g_cases, g_astc_blocks, n_mapped, n_supported, n_unsupported, n_unmapped, n_fallback);
+           g_cases, n_mapped, n_supported, n_unsupported, n_unmapped, n_fallback);
     int bad = test_gpu();
     vk_mem_shutdown();
     vk_shutdown();
@@ -1328,9 +1266,9 @@ int probe_vkmem(void) {
         printf("probe-vkmem: FAILED (%s, %ld validation errors)\n", bad ? "a GPU check failed" : "GPU checks passed", errors);
         return 1;
     }
-    printf("probe-vkmem: passed (%u deswizzle cases, %u astc blocks, %u formats mapped, %u GPU checks, GPU writes seen by "
+    printf("probe-vkmem: passed (%u deswizzle cases, %u formats mapped, %u GPU checks, GPU writes seen by "
            "write watch %llu/32 pages, ReadFile seen %llu/2 buffered and %llu/2 unbuffered, 0 validation errors)\n",
-           g_cases, g_astc_blocks, n_mapped, g_gpu_checks, (unsigned long long)g_gpu_seen,
+           g_cases, n_mapped, g_gpu_checks, (unsigned long long)g_gpu_seen,
            (unsigned long long)g_rf_seen[0], (unsigned long long)g_rf_seen[1]);
     return 0;
 }
