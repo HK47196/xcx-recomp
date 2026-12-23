@@ -81,7 +81,7 @@ import regs  # noqa: E402
 import vlocals  # noqa: E402
 from check_content import GENERATED_MARKER  # noqa: E402
 from layout import layout, write as write_layout  # noqa: E402
-from lifter import hx  # noqa: E402
+from lifter import Insn, hx  # noqa: E402
 from module import Module  # noqa: E402
 
 TERMINATORS = ('b', 'br', 'ret', 'trap')
@@ -296,6 +296,7 @@ class Emitter:
         self.kept = regs.CALLEE_SAVED if callee_saved else frozenset()   # not reloaded after a call
         self.v_locals = v_locals   # recomp/vlocals.py: V registers per function in C locals (0: all in c->v)
         self.uses_patches = False
+        self.uses_patch_math = False
         self.stats = Counter()
         self.unsupported = Counter()
 
@@ -346,7 +347,9 @@ class Emitter:
         for _, words in self.patched[a]:
             lifted = []
             for w in words:
-                if isinstance(w, tuple):   # ('to', word, index)
+                if isinstance(w, tuple) and w[0] == 'call':
+                    lifted.append(Insn('op', code=patches.emit_call_c(w)))
+                elif isinstance(w, tuple):   # ('to', word, index)
                     r = self.mod.lifter.lift(w[1], a)
                     if r.kind not in ('b', 'bcond'):
                         raise patches.PatchError(f'{a:#x}: replacement word {w[1]:08x}@{w[2]} is a {r.kind}')
@@ -684,6 +687,8 @@ class Emitter:
                     text += f' {out}'
                 line += f' if (rt_patch_on[{k}]) {{ {text} }} else'
             self.uses_patches = True
+            if any(isinstance(w, tuple) and w[0] == 'call' for _, raw in self.patched[a] for w in raw):
+                self.uses_patch_math = True
             self.stats['patched_sites'] += 1
             orig = one(i, ins, a, None, out)
             if on_f and ins.kind != 'b':
@@ -804,6 +809,7 @@ def chunk_text(name, number, emitter, fns):
     """C text of one chunk. fns: [(entry, end)]."""
     body, refs = [], set()
     emitter.uses_patches = False
+    emitter.uses_patch_math = False
     for entry, end in fns:
         lines, r = emitter.function(entry, end)
         body.append('\n'.join(lines))
@@ -831,6 +837,8 @@ def chunk_text(name, number, emitter, fns):
         hook_header += '#include "avatar_beard.h"\n'
     if any('grass_empty_' in s for s in body):
         hook_header += '#include "grass_empty.h"\n'
+    if emitter.uses_patch_math:
+        hook_header += '#include "patch_math.h"\n'
     vdef = '#define RT_VLOCALS 1\n' if emitter.v_locals else ''   # runtime/simd.h: the V-locals accessors
     return (header(f'{name} chunk {number:04d}') + vdef + '#include "cpu.h"\n#include "simd.h"\n' + hook_header + '\n'
             + protos + '\n' + '\n\n'.join(body) + '\n')

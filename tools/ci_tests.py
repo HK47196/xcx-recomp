@@ -180,6 +180,8 @@ TESTS = [
     (['tests/dev_state_test.py', '-v'], BOTH, [], 'when XCX_DEV_STATE is applied to a load (needs clang)'),
     (['tests/frame_rate_timers_test.py', '-v'], BOTH, [],
      "runtime/frame_rate.c's shared host 30 Hz sim and render timers on the patch page"),
+    (['tests/patch_math_test.py', '-v'], BOTH, [],
+     "runtime/patch_math.h inline EMA helpers, @c: helper calls, V-locals, and zero-call codegen"),
 ]
 
 # (test, the OSes it is left out on, why)

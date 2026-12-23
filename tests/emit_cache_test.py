@@ -164,6 +164,30 @@ class EmitCacheTest(unittest.TestCase):
         chunk.unlink()
         self.check('one file deleted', base, 1)
 
+    def test_call_directive_cache_and_include(self):
+        """A @c: helper call re-emits only its chunk and only that chunk includes patch_math.h."""
+        base = patch_file(self.tmp / 'base.txt')
+        self.check('cold', base, FUNCS)
+        ema_p = self.tmp / 'ema.txt'
+        ema_p.write_text('\n'.join([
+            'set a XCX_TEST_A 0',
+            f'site a main {func(2) + 4:x} {ADD1:08x} @c:s2=ema_keep(s2,p+0x4c) {ADD1:08x}',
+            'set b XCX_TEST_B 0',
+            f'site b main {func(4) + 4:x} {ADD1:08x} 11000c00',
+        ]) + '\n')
+        self.check('ema added', ema_p, 1)
+        inc = [p.name for p in sorted((self.cached / 'main').glob('main_0*.c'))
+               if '#include "patch_math.h"' in p.read_text()]
+        self.assertEqual(len(inc), 1, inc)
+        txt = (self.cached / 'main' / inc[0]).read_text()
+        self.assertIn('FP_SETS(2, rt_ema_keep(VSF32(2), rt_patch_load_f32(', txt)
+        self.assertIn('const unsigned VMASK = 0x4u;', txt)   # s2 stays in V-locals
+        self.check('ema unchanged', ema_p, 0)
+        self.check('ema removed', base, 1)
+        inc_after = [p.name for p in sorted((self.cached / 'main').glob('main_0*.c'))
+                     if '#include "patch_math.h"' in p.read_text()]
+        self.assertEqual(inc_after, [])
+
 
 if __name__ == '__main__':
     unittest.main()

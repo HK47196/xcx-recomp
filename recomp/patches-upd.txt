@@ -543,23 +543,16 @@ site xcx60 main 266e34 1e270121 1e270121 1e27d005 1e2908a5 1e2878a5 1e250821
 site xcx60 main a4c218 1e2208a2 1e2208a2 @page:x8 bd404d06 1e260846 7e39e447 1e3978c6 2ee71cc2
 site xcx60 main a4c308 1e243b24 @page:x8 bd404d00 1e200880 7e39e485 1e397800 2ee51c04 1e243b24
 site xcx60 main a4c518 bd40cec3 bd40cec3 @page:x8 bd404d04 1e240864 7e39e465 1e397884 2ee51c83
-# Procedural bone-chain smoother (main+0x2447a0): computes w = 30 * dt * d and blends old * w + target * (1 - w), which
-# collapses smoothing as fps rises. At main+0x2447dc save dt (s16) and d (s17) while keeping the exact original d * dt
-# in s0; at main+0x2447f4 compute exact original w_orig = (d * dt) * 30.0f and scale = dt * 30.0f, evaluate d^scale via
-# branchless Hermite cubic exp2(scale * log2(d)) (< 0.24% max error across 60-360 fps), zero w when d <= 0 or dt <= 0
-# (preserving dt = 0 snaps from main+0x249d60 and d = 0 configs with zero leakage), clamp d >= 1.0 to 1.0 when dt > 0,
-# and select bit-exact w_orig when scale == 1.0f (30 fps and cutscenes). x8, x9, and s16-s22 are dead caller-saved
-# scratch registers before the main+0xa57f10 call at main+0x244830; NZCV is untouched.
+# Bone-chain smoothing (main+0x2447a0). Use retention d^(30 * dt) so smoothing follows elapsed time.
+# Save dt in s16 and d in s17, preserve the original rounded (d * dt) * 30 at unit scale, and snap when dt
+# or d is zero (positive subnormal d stay exact under FPCR.FZ = 1). s16 and s17 are dead before the
+# main+0xa57f10 call at main+0x244830 (the helper uses no extra scratch regs); NZCV is untouched.
 site xcx60 main 2447dc 1e200840 1e204010 1e204051 1e200840
-site xcx60 main 2447f4 1e220800 1e220800 1e220a10 1e2e1016 52a07008 1e270112 1e326a33 1e367a73 1e260268 53177d08 5101fd08 1e220112 1e260268 12005908 32091908 1e270113 1e363a73 529f58c8 72a7c4e8 1e270114 528a6508 72b7e368 1e270115 1f145674 52954768 72a7f708 1e270115 1f145674 1f144a72 1e300a52 1e2703f4 1e347a52 52b85f88 1e270114 1e346a52 1e300249 1e220134 1e343a53 53092129 529647e8 72a7b448 1e270114 529bd028 72a7cd08 1e270115 1f145674 528e4308 72a7e628 1e270115 1f145674 1f145a74 1e260288 0b090108 1e270114 1e367a94 5ea0ca32 5ea0ca13 0e331e52 0e321e94 5e36e612 2eb21c14 1e204280
-# Shared ground and Skell turn-lean / banking EMA helper (main+0x20cdd0, 16 callers in character/Skell movement,
-# including alpha = 0.5 at main+0x22c7c0): blends target * (1 - alpha) + cur * alpha each frame with no frame time.
-# Scale retention exponentially as alpha^scale (scale = page[+0x4c]) via branchless Hermite cubic
-# exp2(scale * log2(alpha)) (< 0.24% max error across 60-360 fps and convex [0, 1] on 15 fps hitches) for
-# 0 < alpha < 1 when scale != 1.0, preserve alpha verbatim at scale == 1.0 (0-ULP bit-exact at 30 fps and cutscenes)
-# and for alpha <= 0 (alpha == 0 instant snaps and < 0 extrapolation) or alpha >= 1, then compute w = 1 - alpha via
-# fsub s3, s3, s2. x9, x10, and s16-s21 are caller-saved and unused in main+0x20cdd0; NZCV is untouched.
-site xcx60 main 20cdf0 1e223863 @page:x9 bd404d30 52a07009 1e270132 1e326851 1e237a31 1e260229 53177d29 5101fd29 1e220132 1e260229 12005929 32091929 1e270131 1e233a31 529f58c9 72a7c4e9 1e270133 528a6509 72b7e369 1e270134 1f135233 52954769 72a7f709 1e270134 1f135233 1f134a32 1e300a52 1e247a52 52b85f89 1e270133 1e336a52 1e30024a 1e220153 1e333a51 5309214a 529647e9 72a7b449 1e270133 529bd029 72a7cd09 1e270134 1f135233 528e4309 72a7e629 1e270134 1f135233 1f130e33 1e260269 0b0a0129 1e270133 1e237a73 5ea0c854 7ea2e475 0e351e94 5e23e615 0e751e94 2eb41e62 1e223863
+site xcx60 main 2447f4 1e220800 1e220800 @c:s0=ema_keep_dt30(s17,s16,s0)
+# Ground and Skell banking (main+0x20cdd0, 16 callers). Replace retention alpha in s2 with alpha^(30 / fps)
+# via page[+0x4c], preserving unit scale, endpoints, and negative extrapolation (positive subnormal alpha stay
+# exact under FPCR.FZ = 1). The original fsub computes 1 - alpha in s3; uses no scratch regs; NZCV is untouched.
+site xcx60 main 20cdf0 1e223863 @c:s2=ema_keep(s2,p+0x4c) 1e223863
 # Actor ground/ledge contact classifier (main+0x246c30, shared by on-foot and Skell movement): at entry it stores the
 # actor's single-frame displacement length(cur_pos - prev_pos) at [sp, #8] (meters moved this frame, i.e. speed * dt)
 # and compares it against two fixed meter thresholds:
@@ -704,13 +697,13 @@ site xcx60 main 1946ec 1e204100 @page:x8 bd404d10 1e300908 1e204100
 # Art aim-window yaw tracking smoothers (main+0x232190 Skell, main+0x23a560 on foot): originally computed
 # 1 - 30 * dt * d (where d = RotHard, param 0x73, passed in as s0/s3 = -30 * d and s8 = dt) and multiplied that
 # turn factor by param 0x6a (the remaining angle to target, recomputed every frame at main+0x213ef4 / main+0x22146c),
-# collapsing retention toward 0 above 30 fps. Recover d = (-30 * d) / -30 and evaluate the same branchless Hermite
-# cubic d^(30 * dt) approximation as main+0x2447a0, returning turn = 1 - d^(30 * dt) when 0 < dt < 1 and 30 * dt != 1
-# (preserving instant snaps at d <= 0, 0.20 remaining after 1/30 s at d = 0.2, and 0 turn at d >= 1) while selecting the
-# original fmadd verbatim at 30 fps (0-ULP) and on dt <= 0 / dt >= 1 calls. w8, w9, and s16-s22 are caller-saved scratch
-# registers dead at both sites; s0 (0.0 at 23a760), s1 (1.0), s3, s8, and NZCV are untouched.
-site xcx60 main 23239c 1f080409 1f080409 1e27d012 1e320910 1e37d012 1e321811 1e2e1016 52a07008 1e270112 1e326a33 1e367a73 1e260268 53177d08 5101fd08 1e220112 1e260268 12005908 32091908 1e270113 1e363a73 529f58c8 72a7c4e8 1e270114 528a6508 72b7e368 1e270115 1f145674 52954768 72a7f708 1e270115 1f145674 1f144a72 1e300a52 1e2703f4 1e347a52 52b85f88 1e270114 1e346a52 1e300249 1e220134 1e343a53 53092129 529647e8 72a7b448 1e270114 529bd028 72a7cd08 1e270115 1f145674 528e4308 72a7e628 1e270115 1f145674 1f145a74 1e260288 0b090108 1e270114 1e367a94 5ea0ca32 5ea0ca13 0e331e52 0e321e94 1e343ad4 5ea0c912 7ea8e6d3 0e331e52 5e36e613 0e731e52 2eb21e89
-site xcx60 main 23a760 1f08046a 1f08046a 1e27d012 1e320910 1e37d012 1e321871 1e2e1016 52a07008 1e270112 1e326a33 1e367a73 1e260268 53177d08 5101fd08 1e220112 1e260268 12005908 32091908 1e270113 1e363a73 529f58c8 72a7c4e8 1e270114 528a6508 72b7e368 1e270115 1f145674 52954768 72a7f708 1e270115 1f145674 1f144a72 1e300a52 1e2703f4 1e347a52 52b85f88 1e270114 1e346a52 1e300249 1e220134 1e343a53 53092129 529647e8 72a7b448 1e270114 529bd028 72a7cd08 1e270115 1f145674 528e4308 72a7e628 1e270115 1f145674 1f145a74 1e260288 0b090108 1e270114 1e367a94 5ea0ca32 5ea0ca13 0e331e52 0e321e94 1e343ad4 5ea0c912 7ea8e6d3 0e331e52 5e36e613 0e731e52 2eb21e8a
+# collapsing retention toward 0 above 30 fps. When 0 < dt < 1 and 30 * dt != 1, recover d = (-30 * d) / -30 and evaluate
+# turn = 1 - ema_keep(d, 30 * dt) (with out-of-range d <= 0 / d >= 1 clamped to 1 / 0 by the game's [0, 1] clamp right
+# below) while preserving the original fmadd verbatim at 30 fps (0-ULP) and on dt <= 0 / dt >= 1 calls. s16-s17 are
+# caller-saved scratch registers dead at both sites; s0 (0.0 at 23a760), s1 (1.0), s3, and s8 are untouched, and the
+# next flag instruction at 2323a4 / 23a764 overwrites NZCV (local branches keep the alternative self-contained).
+site xcx60 main 23239c 1f080409 1f080409 1e202108 5400000d@13 1e212100 5400000a@13 1e27d010 1e300911 1e212220 54000000@13 1e214210 1e301810 @c:s16=ema_keep(s16,s17) 1e303829
+site xcx60 main 23a760 1f08046a 1f08046a 1e202108 5400000d@13 1e212100 5400000a@13 1e27d010 1e300911 1e212220 54000000@13 1e214210 1e301870 @c:s16=ema_keep(s16,s17) 1e30382a
 # Skell movement inverted-polarity smoothers (main+0x223a30, main+0x22a130, main+0x22f5f0): originally scaled the
 # retention weight linearly by 30 * dt (unclamped), collapsing smoothing at high fps. For 0 < dt < 1, 30 * dt != 1, and
 # 0 < d < 1, apply the guarded Pade (1,1) rational EMA approximation target_w = min((2 * s * w) / (2 - w + s * w), 1.0)
@@ -735,19 +728,17 @@ site xcx60 main 22f2bc 1e212901 @page:x8 bd407901 1e213901
 # Shared virtual bone/offset and high-speed flight SLERP smoother helpers (main+0x243774, main+0x24397c
 # MD_QuatHighSpeedFlight, main+0x24411c): compute w = clamp(30 * dt * d, 0, 1) and early-return when w == 1.0,
 # collapsing smoothing above 30 fps (e.g. MD_QuatHighSpeedFlight toggles [this+0x34] between 0.0 on entry for an
-# instant snap and 0.9 on exit to SLERP back to neutral). Reuse main+0x2447a0's branchless Hermite cubic
-# exp2(scale * log2(d)): save dt (s16) and d (s17 = s1) while keeping exact d * dt in s0 at 243778/2439a0/244120,
-# then evaluate d^(30 * dt) at 243780/2439a8/244128, zeroing w when d <= 0 or dt <= 0 (preserving dt = 0 snaps from
-# main+0x249d60, constructor d = 0 defaults, and MD_QuatHighSpeedFlight's d = 0 entry snap), clamping d >= 1.0 to 1.0
-# when dt > 0, and selecting bit-exact w_orig when scale == 1.0f (30 fps and 30 fps cutscenes). x8, x9, and s16-s22
-# are caller-saved scratch registers unused on both the early-return and smoothing paths (243bd0 overwrites full q16
-# before read); NZCV is untouched.
+# instant snap and 0.9 on exit to SLERP back to neutral). Save dt (s16) and d (s17 = s1) while keeping exact d * dt in
+# s0 at 243778/2439a0/244120, then evaluate ema_keep_dt30(d, dt, w_orig) at 243780/2439a8/244128 (0-ULP w_orig when
+# dt * 30 == 1.0, 0 on dt <= 0 or d <= 0, 1 on d >= 1 when dt > 0, and d^(30 * dt) on (0, 1)). s16-s17 are caller-saved
+# scratch registers unused on both the early-return and smoothing paths (243bd0 overwrites full q16 before read); NZCV
+# is untouched.
 site xcx60 main 243778 1e200820 1e204010 1e204031 1e200820
-site xcx60 main 243780 1e210800 1e210800 1e210a10 1e2e1016 52a07008 1e270112 1e326a33 1e367a73 1e260268 53177d08 5101fd08 1e220112 1e260268 12005908 32091908 1e270113 1e363a73 529f58c8 72a7c4e8 1e270114 528a6508 72b7e368 1e270115 1f145674 52954768 72a7f708 1e270115 1f145674 1f144a72 1e300a52 1e2703f4 1e347a52 52b85f88 1e270114 1e346a52 1e300249 1e220134 1e343a53 53092129 529647e8 72a7b448 1e270114 529bd028 72a7cd08 1e270115 1f145674 528e4308 72a7e628 1e270115 1f145674 1f145a74 1e260288 0b090108 1e270114 1e367a94 5ea0ca32 5ea0ca13 0e331e52 0e321e94 5e36e612 2eb21c14 1e204280
+site xcx60 main 243780 1e210800 1e210800 @c:s0=ema_keep_dt30(s17,s16,s0)
 site xcx60 main 2439a0 1e200820 1e204010 1e204031 1e200820
-site xcx60 main 2439a8 1e210800 1e210800 1e210a10 1e2e1016 52a07008 1e270112 1e326a33 1e367a73 1e260268 53177d08 5101fd08 1e220112 1e260268 12005908 32091908 1e270113 1e363a73 529f58c8 72a7c4e8 1e270114 528a6508 72b7e368 1e270115 1f145674 52954768 72a7f708 1e270115 1f145674 1f144a72 1e300a52 1e2703f4 1e347a52 52b85f88 1e270114 1e346a52 1e300249 1e220134 1e343a53 53092129 529647e8 72a7b448 1e270114 529bd028 72a7cd08 1e270115 1f145674 528e4308 72a7e628 1e270115 1f145674 1f145a74 1e260288 0b090108 1e270114 1e367a94 5ea0ca32 5ea0ca13 0e331e52 0e321e94 5e36e612 2eb21c14 1e204280
+site xcx60 main 2439a8 1e210800 1e210800 @c:s0=ema_keep_dt30(s17,s16,s0)
 site xcx60 main 244120 1e200820 1e204010 1e204031 1e200820
-site xcx60 main 244128 1e210800 1e210800 1e210a10 1e2e1016 52a07008 1e270112 1e326a33 1e367a73 1e260268 53177d08 5101fd08 1e220112 1e260268 12005908 32091908 1e270113 1e363a73 529f58c8 72a7c4e8 1e270114 528a6508 72b7e368 1e270115 1f145674 52954768 72a7f708 1e270115 1f145674 1f144a72 1e300a52 1e2703f4 1e347a52 52b85f88 1e270114 1e346a52 1e300249 1e220134 1e343a53 53092129 529647e8 72a7b448 1e270114 529bd028 72a7cd08 1e270115 1f145674 528e4308 72a7e628 1e270115 1f145674 1f145a74 1e260288 0b090108 1e270114 1e367a94 5ea0ca32 5ea0ca13 0e331e52 0e321e94 5e36e612 2eb21c14 1e204280
+site xcx60 main 244128 1e210800 1e210800 @c:s0=ema_keep_dt30(s17,s16,s0)
 # Skell Vehicle Mode yaw/roll EMAs, 0.5-centered neutral-decay banking smoother, and active banking target amplitude
 # (main+0x22bdb0): for 0 < dt < 1 and 30 * dt != 1, apply guarded Pade (1,1) target-weight scaling
 # w_s = min((s * w) / (1 + 0.5 * (s * w - w)), 1.0) on yaw 0.9/0.1 (22c084, updating w8 for 22c088's fmov s2, w8) and
@@ -762,24 +753,22 @@ site xcx60 main 22c084 1e220824 1e2e1012 1e27d013 1e280a73 5ea0c914 7ea8e655 0e3
 site xcx60 main 22c694 1e220821 1e2e1012 5ea0c914 7ea8e655 0e351e94 5e32e435 0e751e94 5ea0c855 0e351e94 7ea2e655 0e351e94 1e220836 1e223a53 0e341e73 0e341c31 1e330a35 1e333aa1 1e2c1011 1f114821 1e211aa1 1e325821 1e213a41 2ef41ec1
 site xcx60 main 22c6e8 1e270106 1e2e1012 1e27d013 1e280a73 5ea0c914 7ea8e655 0e351e94 5e32e675 0e751e94 1e270106 0e341e73 0e341cb1 1e330a35 1e313ab6 1e2c1011 1f114ad6 1e361ab5 1e325ab5 1e353a56 2eb41ec6 2eb41ea5
 site xcx60 main 22c780 1e2e080a 1e2e1012 1e27d013 1e280a73 5ea0c914 7ea8e655 0e351e94 5e32e675 0e751e94 1e2e080a 2ef41e53 1e331955 2eb41eaa
-# Skell terrain-tilt bone EMAs (main+0x224ad0): guarded Pade (1,1) target-weight scaling
-# w_s = min((s * w) / (1 + 0.5 * (s * w - w)), 1.0) using page[+0x4c] with paired (1 - w_s) retention weights. At
-# 224dd0 (caller-supplied retention args in s1) and 224ff0 (Skell param 0x100 in s8), pre-divide mask rejected inputs
-# and preserve original (r, 1 - r) verbatim via branchless bit/bif when page[+0x4c] <= 0 or == 1.0 or r <= 0 or r >= 1
-# (0-ULP at 30 fps for all values, exact 0.0 retention on hitch saturation, and preserving endpoint/out-of-range
-# weights). At the fixed 0.6/0.4 blend, scale s1 (0x3ecccccc) at 224e28 via Pade (1,1) and form 1 - s1 in scratch s16
-# at 224e2c so s0 is untouched (0-ULP at 30 fps: 1 - 0x3ecccccc == 0x3f19999a). x8, s3, and s16-s18 are dead; NZCV is
-# untouched.
-site xcx60 main 224dd0 1e2139a2 1e2139a2 @page:x8 bd404d03 5ea0c830 7ea1e5b1 0e311e10 5ea0c871 0e311e10 5e2de471 0e711e10 0e301c51 0e301c63 1e310863 1e313871 1e2c1012 1f123631 1e311863 1e2d5863 2eb01c62 1e2239a3 2ef01c23 1e204061
-site xcx60 main 224e28 1e270101 1e270101 @page:x8 bd404d03 1e210863 1e213861 1e2c1010 1f103421 1e211861 1e2d7821
+# Skell terrain-tilt bone EMAs (main+0x224ad0): scale retention weights by page[+0x4c] with paired (1 - keep) target
+# weights via runtime/patch_math.h. At 224dd0 (caller-supplied retention args in s1) and 224ff0 (Skell param 0x100 in
+# s8, leaving s8 untouched and multiplying into s4 via scratch s3), ema_pair computes (r^scale, 1 - r^scale) with
+# 0-ULP passthrough at 30 fps and outside (0, 1). At the fixed 0.6/0.4 blend, scale s1 (0x3ecccccc) at 224e28 via
+# ema_gain and form 1 - s1 in scratch s16 at 224e2c so s0 is untouched (0-ULP at 30 fps: 1 - 0x3ecccccc == 0x3f19999a).
+# s3 and s16 are dead; NZCV is untouched.
+site xcx60 main 224dd0 1e2139a2 @c:s1,s2=ema_pair(s1,p+0x4c)
+site xcx60 main 224e28 1e270101 1e270101 @c:s1=ema_gain(s1,p+0x4c)
 site xcx60 main 224e2c 1e200923 1e2e1010 1e213a10 1e300923
-site xcx60 main 224ff0 1e280824 @page:x8 bd404d03 5ea0c910 7ea8e551 0e311e10 5ea0c871 0e311e10 5e2ae471 0e711e10 0e301c51 0e301c63 1e310863 1e313871 1e2c1012 1f122a31 1e311863 1e2a5863 2eb01c62 1e223943 2ef01d03 1e230824
-# Skell 3D Flight pitch EMAs (main+0x22abb0): Pade (1,1) scaling of the 0.3f target weight by page[+0x4c]
-# (clamped <= 1.0) at 22ae8c/22af68 and paired 1.0 - w_s retention in s2 at 22ae90/22af6c (0-ULP at 30 fps:
-# 1 - 0x3e99999a == 0x3f333333; w8 untouched). x9, s3, and s16-s17 are dead; NZCV is untouched.
-site xcx60 main 22ae8c 1e220824 @page:x9 bd404d23 1e220863 1e223862 1e2c1010 1e2e1011 1f104442 1e221862 1e317842 1e220824
+site xcx60 main 224ff0 1e280824 @c:s3,s2=ema_pair(s8,p+0x4c) 1e230824
+# Skell 3D Flight pitch EMAs (main+0x22abb0): scale the 0.3f target weight in s2 by page[+0x4c] via ema_gain at
+# 22ae8c/22af68 and form the paired 1.0 - w_s retention in s2 at 22ae90/22af6c (0-ULP at 30 fps:
+# 1 - 0x3e99999a == 0x3f333333; w8 untouched). s16 is dead; NZCV is untouched.
+site xcx60 main 22ae8c 1e220824 @c:s2=ema_gain(s2,p+0x4c) 1e220824
 site xcx60 main 22ae90 1e270102 1e2e1010 1e223a02
-site xcx60 main 22af68 1e220800 @page:x9 bd404d23 1e220863 1e223862 1e2c1010 1e2e1011 1f104442 1e221862 1e317842 1e220800
+site xcx60 main 22af68 1e220800 @c:s2=ema_gain(s2,p+0x4c) 1e220800
 site xcx60 main 22af6c 1e270102 1e2e1010 1e223a02
 # On-foot movement speed EMAs (main+0x23fac0): guarded Pade (1,1) scaling of the two BDAT target weights loaded into s9
 # (23fb20) and s12 (23fb40) by 30 * dt (clamped <= 1.0) when 0 < dt < 1, 30 * dt != 1, and 0 < w < 1, pre-divide masking

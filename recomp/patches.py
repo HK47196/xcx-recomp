@@ -29,18 +29,108 @@ is self-contained: its flag-setting words and the conditions that read them use 
 function's flags (recomp/flags.py), so the flags of the code around the site stay as the original leaves them. The
 original must neither read nor write flags then, and no word of the alternative may branch out of it but the last.
 
+A replacement token may also be an allow-listed scalar float32 helper call (runtime/patch_math.h, mixed freely with
+ARM64 words; each call counts as one replacement slot for `<word>@<index>` branch indices and writes scalar
+destination(s) through FP_SETS, clearing bits 32..127 of each destination V register like an AArch64 scalar FP
+instruction):
+
+  @c:s<D>=<name>(<arg>,...)         1-output helper -> FP_SETS(D, rt_<name>(...));
+  @c:s<D0>,s<D1>=<name>(<arg>,...)  2-output helper -> { RtPairF32 _r = rt_<name>(...); ... } (D0 != D1)
+
+where each s<N> is s0..s31 and each <arg> is either s<N> or a 4-byte aligned patch-page slot `p+0x<hex>` (0..0xffc).
+Allow-listed helpers (PATCH_HELPERS):
+
+  ema_keep(d, scale)                retention d^scale (0-ULP at scale == 1.0, preserves outside (0, 1))
+  ema_gain(g, scale)                target gain 1 - (1 - g)^scale (cancellation-safe; preserves outside (0, 1))
+  ema_pair(d, scale)                retention-first pair: (keep = d^scale, gain = 1 - keep); use ema_gain for
+                                    small-gain sites that need cancellation-safe gain accuracy
+  ema_keep_dt30(d, dt, w_orig)      d^(30*dt), returning w_orig at float32 dt*30 == 1.0, 0 on dt/d <= 0, 1 on d >= 1
+
 A `spin` line names a spin wait found by tools/spin_waits.py: a loop with head <head> that only another thread can end,
 and the direct branches back to it (module offsets). Each back-edge (checked: a b, b.cond, cbz / cbnz or tbz / tbnz to
 <head>) is lifted as `rt_spin_gate(c, <head>); goto <head>`, which keeps every register and only adds time
 (runtime/kernel.c kern_spin_gate).
 """
+import re
 from pathlib import Path
 
 PAGE = 0x1000
+# Allow-listed scalar float32 patch helpers (runtime/patch_math.h): name -> (num_results, num_args).
+PATCH_HELPERS = {
+    'ema_keep': (1, 2),
+    'ema_gain': (1, 2),
+    'ema_pair': (2, 2),
+    'ema_keep_dt30': (1, 3),
+}
+_CALL_RE = re.compile(r'^@c:([^=]+)=([a-z][a-z0-9_]*)\(([^)]+)\)$')
+_SREG_RE = re.compile(r'^s(0|[1-9]|[12][0-9]|3[01])$')
+_PAGE_F32_RE = re.compile(r'^p\+0x([0-9a-fA-F]+)$')
 
 
 class PatchError(ValueError):
     pass
+
+
+def parse_call(token, where=''):
+    """Parse an allow-listed @c:dst=name(args) call into an immutable, picklable tuple, or raise PatchError."""
+    m = _CALL_RE.fullmatch(token)
+    if not m:
+        raise PatchError(f'{where}: cannot parse helper call {token!r}')
+    dst_text, name, arg_text = m.groups()
+    if name not in PATCH_HELPERS:
+        raise PatchError(f'{where}: unknown helper {name!r} in {token!r}')
+    n_out, n_in = PATCH_HELPERS[name]
+    dsts = []
+    for raw in dst_text.split(','):
+        dm = _SREG_RE.fullmatch(raw)
+        if not dm:
+            raise PatchError(f'{where}: bad destination register {raw!r} in {token!r}')
+        dsts.append(int(dm.group(1)))
+    if len(dsts) != n_out:
+        raise PatchError(f'{where}: helper {name!r} takes {n_out} destination(s), got {len(dsts)} in {token!r}')
+    if len(set(dsts)) != len(dsts):
+        raise PatchError(f'{where}: destination registers must be distinct in {token!r}')
+    args = []
+    for raw in arg_text.split(','):
+        if am := _SREG_RE.fullmatch(raw):
+            args.append(('s', int(am.group(1))))
+        elif pm := _PAGE_F32_RE.fullmatch(raw):
+            off = int(pm.group(1), 16)
+            if not (0 <= off <= 0xFFC and off % 4 == 0):
+                raise PatchError(f'{where}: patch-page offset {off:#x} out of aligned 0..0xffc range in {token!r}')
+            args.append(('page_f32', off))
+        else:
+            raise PatchError(f'{where}: bad helper argument {raw!r} in {token!r}')
+    if len(args) != n_in:
+        raise PatchError(f'{where}: helper {name!r} takes {n_in} argument(s), got {len(args)} in {token!r}')
+    return ('call', name, tuple(dsts), tuple(args))
+
+
+def resolve_call(op, page):
+    """Resolve any ('page_f32', off) arguments inside a call tuple to ('page_addr', page + off)."""
+    _, name, dsts, args = op
+    resolved = tuple(('page_addr', page + v) if k == 'page_f32' else (k, v) for k, v in args)
+    return ('call', name, dsts, resolved)
+
+
+def emit_call_c(op):
+    """Lower a resolved ('call', name, dsts, args) tuple to one C statement (zero Cpu *c, V-locals safe)."""
+    _, name, dsts, args = op
+    parts = []
+    for arg in args:
+        kind, value = arg
+        if kind == 's':
+            parts.append(f'VSF32({value})')
+        elif kind == 'page_addr':
+            parts.append(f'rt_patch_load_f32({value:#x}ull)')
+        else:
+            raise PatchError(f'unresolved helper argument {arg!r}')
+    args_c = ', '.join(parts)
+    if len(dsts) == 1:
+        return f'FP_SETS({dsts[0]}, rt_{name}({args_c}));'
+    if len(dsts) == 2:
+        return f'{{ RtPairF32 _r = rt_{name}({args_c}); FP_SETS({dsts[0]}, _r.a); FP_SETS({dsts[1]}, _r.b); }}'
+    raise PatchError(f'unsupported helper output count {len(dsts)} for {name!r}')
 
 
 def adrp(pc, target, rd):
@@ -52,8 +142,8 @@ def adrp(pc, target, rd):
 
 
 class Table:
-    """sets: [(name, env, default)]; sites: {module: {offset: [(set index, [word | ('page', reg)], original)]}} (the
-    alternatives of a site in file order); page."""
+    """sets: [(name, env, default)]; sites: {module: {offset: [(set index, [word | ('page', reg) | ('call', ...)],
+    original)]}} (the alternatives of a site in file order); page."""
 
     def __init__(self, sets=(), sites=None, page=0, spins=None):
         self.sets = list(sets)
@@ -66,13 +156,19 @@ class Table:
         return {base + b: base + h for b, h in self.spins.get(name, {}).items()}
 
     def for_module(self, name, base):
-        """{absolute address: [(set index, [words])]} with @page resolved; a word with @<index> stays ('to', word,
-        index)."""
+        """{absolute address: [(set index, [words])]} with @page and @c: page slots resolved; a word with @<index>
+        stays ('to', word, index)."""
         out = {}
         for off, alts in self.sites.get(name, {}).items():
             a = base + off
-            page = lambda w: isinstance(w, tuple) and w[0] == 'page'
-            out[a] = [(k, [adrp(a, self.page, w[1]) if page(w) else w for w in repl]) for k, repl, _ in alts]
+            def resolve(w):
+                if isinstance(w, tuple):
+                    if w[0] == 'page':
+                        return adrp(a, self.page, w[1])
+                    if w[0] == 'call':
+                        return resolve_call(w, self.page)
+                return w
+            out[a] = [(k, [resolve(w) for w in repl]) for k, repl, _ in alts]
         return out
 
 
@@ -100,6 +196,8 @@ def load(path, mods):
             for w in f[5:]:
                 if w.startswith('@page:x'):
                     repl.append(('page', int(w[7:])))
+                elif w.startswith('@c:'):
+                    repl.append(parse_call(w, where))
                 elif '@' in w:   # <branch>@<index>: a branch to word <index> of this replacement
                     word, to = w.split('@')
                     word, to = int(word, 16), int(to)
