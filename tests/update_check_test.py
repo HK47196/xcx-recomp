@@ -15,6 +15,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tests'))
+import tsan_util  # noqa: E402
 
 
 def clang():
@@ -28,16 +30,22 @@ class UpdateCheck(unittest.TestCase):
         rt = ROOT / 'runtime'
         plat = 'win32' if os.name == 'nt' else 'linux'
         libs = ['-lwinmm', '-lbcrypt'] if os.name == 'nt' else ['-lpthread', '-lm', '-ldl']
+        cc = clang()
+        tsan = tsan_util.enabled()
+        env = tsan_util.run_env(tsan=tsan, cc=cc)
         with tempfile.TemporaryDirectory() as td:
             t = Path(td)
             exe = t / ('update_check_check' + ('.exe' if os.name == 'nt' else ''))
-            subprocess.run([clang(), '-O1', '-Wall', '-Wextra', '-Werror=implicit-function-declaration', f'-I{rt}',
-                            f'-I{rt / "platform"}', str(ROOT / 'tests/update_check_check.c'),
-                            str(rt / f'platform/{plat}.c'), str(rt / 'platform/common.c'), *libs, '-o', str(exe)], check=True)
+            subprocess.run([cc, '-O1', *tsan_util.compile_flags(tsan=tsan, opt=None), '-Wall', '-Wextra',
+                            '-Werror=implicit-function-declaration', f'-I{rt}', f'-I{rt / "platform"}',
+                            str(ROOT / 'tests/update_check_check.c'), str(rt / f'platform/{plat}.c'),
+                            str(rt / 'platform/common.c'), *tsan_util.link_flags(tsan=tsan), *libs, '-o', str(exe)],
+                           check=True, env=env)
             work = t / 'work'
             work.mkdir()
             shutil.copy(ROOT / 'tests/update_check/feed.json', work / 'feed.json')
-            r = subprocess.run([str(exe), str(work), str(work)], capture_output=True, text=True, timeout=120)
+            r = subprocess.run(tsan_util.wrap_cmd([str(exe), str(work), str(work)], tsan=tsan), capture_output=True,
+                               text=True, env=env, timeout=tsan_util.scale_s(120, tsan=tsan))
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn('ok ', r.stdout)
             print(r.stdout.strip())
@@ -47,6 +55,9 @@ class UpdateCheck(unittest.TestCase):
         rt = ROOT / 'runtime'
         plat = 'win32' if os.name == 'nt' else 'linux'
         libs = ['-lwinmm', '-lbcrypt', '-lwinhttp'] if os.name == 'nt' else ['-lpthread', '-lm', '-ldl']
+        cc = clang()
+        tsan = tsan_util.enabled()
+        env = tsan_util.run_env(tsan=tsan, cc=cc)
         with tempfile.TemporaryDirectory() as td:
             t = Path(td)
             stub = []
@@ -57,10 +68,13 @@ class UpdateCheck(unittest.TestCase):
                 (sdl / 'sdl_stub.c').write_text('#include <SDL3/SDL_clipboard.h>\nbool SDL_SetClipboardText(const char *t) { (void)t; return false; }\n')
                 stub = [f'-I{sdl}', str(sdl / 'sdl_stub.c')]
             exe = t / ('mod_fetch_check' + ('.exe' if os.name == 'nt' else ''))
-            subprocess.run([clang(), '-O1', '-Wall', '-Wextra', '-Werror=implicit-function-declaration', f'-I{rt}',
-                            f'-I{rt / "platform"}', *stub, str(ROOT / 'tests/mod_fetch_check.c'),
-                            str(rt / f'platform/{plat}.c'), str(rt / 'platform/common.c'), *libs, '-o', str(exe)], check=True)
-            r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+            subprocess.run([cc, '-O1', *tsan_util.compile_flags(tsan=tsan, opt=None), '-Wall', '-Wextra',
+                            '-Werror=implicit-function-declaration', f'-I{rt}', f'-I{rt / "platform"}', *stub,
+                            str(ROOT / 'tests/mod_fetch_check.c'), str(rt / f'platform/{plat}.c'),
+                            str(rt / 'platform/common.c'), *tsan_util.link_flags(tsan=tsan), *libs, '-o', str(exe)],
+                           check=True, env=env)
+            r = subprocess.run(tsan_util.wrap_cmd([str(exe)], tsan=tsan), capture_output=True, text=True,
+                               env=env, timeout=tsan_util.scale_s(60, tsan=tsan))
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn('ok ', r.stdout)
             print(r.stdout.strip())

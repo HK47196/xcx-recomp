@@ -342,6 +342,16 @@ tag pushed to a fork, or a run started by hand, runs it without a pull request:
   fails the run. `python tools/ci_tests.py --list` shows what runs on this system and what is left out, and why. The
   long tests in its `TOGETHER` run up to four at once (`--jobs`), then every other test runs alone. The two parts
   are two jobs on each system (`--part`);
+- `tools/ci_tests.py --tsan` (Linux only, run by the `tests-tsan` job): builds and runs the multithreaded runtime
+  and Vulkan/rendering concurrency harnesses (`TSAN_TESTS`, including offscreen Mesa Lavapipe with TSan-instrumented
+  `runtime/vk_vma.cpp`) under Clang's ThreadSanitizer (`-fsanitize=thread`). Individual C/C++ tests opt into TSan when
+  `XCX_TEST_SANITIZER=tsan` is set (or via `--tsan` on `tests/mods/check.py`, `tests/providers/check.py` and
+  `tests/actions/check.py`), using `tests/tsan_util.py`. In `runtime/platform/linux.c`, `PlatMutex` carries
+  `<sanitizer/tsan_interface.h>` mutex annotations under TSan so internal futex atomics do not fabricate false
+  happens-before edges between concurrent shared readers and TSan detects lock-order inversions; `tests/plat_sync_tsan_test.py`
+  verifies both positive and negative controls. `python tools/ci_tests.py --tsan --list` shows what runs and any
+  known-failing suites kept in `TSAN_LEFT_OUT` until their race fixes land. On Linux, `tools/build_game.py --tsan`
+  also builds a runtime-only ThreadSanitizer `xcx` binary (PIE, `-lstdc++`, leaving generated C uninstrumented).
 - `tools/pr_checks.py --base origin/master`: what the change adds, against its base. A patch site one set
   patches twice, two lines of one site that expect different original words (both stop the generator, which only runs
   with the game's modules), or a committed conflict marker fails it. It warns about a site or patch-page slot another set already uses, a new setting row

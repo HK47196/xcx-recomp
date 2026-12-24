@@ -47,6 +47,12 @@ class CiTests(unittest.TestCase):
                 with self.assertRaises(OSError):
                     list(ci_tests.run_all([t for t in ci_tests.TESTS if t[0][0] in names], 2, 1))
 
+    def test_tsan_manifest_files_exist(self):
+        self.assertTrue(ci_tests.TSAN_TESTS)
+        for cmd, oses, _, _ in ci_tests.TSAN_TESTS:
+            self.assertEqual(oses, ci_tests.LINUX)
+            self.assertTrue((ROOT / cmd[0]).is_file(), f'missing TSAN test {cmd[0]}')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -17,6 +17,8 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tests'))
+import tsan_util  # noqa: E402
 
 
 def clang():
@@ -34,15 +36,18 @@ def write_zip(path, files):
 class UpdateGet(unittest.TestCase):
     def test_update_get(self):
         rt = ROOT / 'runtime'
+        cc = clang()
+        tsan = tsan_util.enabled()
         with tempfile.TemporaryDirectory() as td:
             t = Path(td)
             plat = 'win32' if os.name == 'nt' else 'linux'
             libs = ['-lwinmm', '-lbcrypt'] if os.name == 'nt' else ['-lpthread', '-lm', '-ldl']
             exe = t / ('update_get_check' + ('.exe' if os.name == 'nt' else ''))
-            subprocess.run([clang(), '-O1', '-Wall', '-Wextra', '-Werror=implicit-function-declaration', f'-I{rt}',
-                            f'-I{rt / "platform"}', str(ROOT / 'tests/update_get_check.c'), str(rt / 'mod_zip.c'),
-                            str(rt / 'sha256.c'), str(rt / f'platform/{plat}.c'), str(rt / 'platform/common.c'),
-                            *libs, '-o', str(exe)], check=True)
+            subprocess.run([cc, '-O1', *tsan_util.compile_flags(tsan=tsan, opt=None), '-Wall', '-Wextra',
+                            '-Werror=implicit-function-declaration', f'-I{rt}', f'-I{rt / "platform"}',
+                            str(ROOT / 'tests/update_get_check.c'), str(rt / 'mod_zip.c'), str(rt / 'sha256.c'),
+                            str(rt / f'platform/{plat}.c'), str(rt / 'platform/common.c'),
+                            *tsan_util.link_flags(tsan=tsan), *libs, '-o', str(exe)], check=True)
             inputs = t / 'in'
             inputs.mkdir()
             write_zip(inputs / 'good.zip', {'XCX-Setup/python/python.exe': b'MZ not really', 'XCX-Setup/VERSION': b'0.2.1\n',
@@ -52,10 +57,11 @@ class UpdateGet(unittest.TestCase):
             write_zip(inputs / 'big.zip', {'XCX-Setup/python/python.exe': os.urandom(4 << 20)})   # stored-size data
             game = t / 'game'
             game.mkdir()
-            env = dict(os.environ)
+            env = tsan_util.run_env(tsan=tsan, cc=cc)
             env.pop('RECOMPLAUNCHER', None)
             env.pop('XCX_UPDATE_TEST_SLOW_MS', None)
-            r = subprocess.run([str(exe), str(inputs), str(game)], capture_output=True, text=True, timeout=180, env=env)
+            r = subprocess.run(tsan_util.wrap_cmd([str(exe), str(inputs), str(game)], tsan=tsan), capture_output=True,
+                               text=True, timeout=tsan_util.scale_s(180, tsan=tsan), env=env)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn('ok ', r.stdout)
             print(r.stdout.strip())

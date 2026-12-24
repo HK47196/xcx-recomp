@@ -17,7 +17,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'recomp'))
+sys.path.insert(0, str(ROOT / 'tests'))
 import avatar_beard  # noqa: E402
+import tsan_util  # noqa: E402
 
 
 def clang():
@@ -46,9 +48,12 @@ class RomfsModsTest(unittest.TestCase):
             table.write_text('// main_table.c of a build lifted with --avatar-hair-hook, as gen.py writes it\n' +
                              avatar_beard.TABLE_TEXT)
             stub.append(str(table))
-        subprocess.run([clang(), '-std=gnu11', '-O1', '-Wall', f'-I{rt}', f'-I{rt / "platform"}', *stub,
-                        str(ROOT / 'tests/romfs_mods_check.c'), str(rt / f'platform/{plat}.c'),
-                        str(rt / 'platform/common.c'), *libs, '-o', str(exe)], check=True)
+        cc = clang()
+        tsan = tsan_util.enabled()
+        subprocess.run([cc, '-std=gnu11', '-O1', *tsan_util.compile_flags(tsan=tsan, opt=None), '-Wall', f'-I{rt}',
+                        f'-I{rt / "platform"}', *stub, str(ROOT / 'tests/romfs_mods_check.c'),
+                        str(rt / f'platform/{plat}.c'), str(rt / 'platform/common.c'),
+                        *tsan_util.link_flags(tsan=tsan), *libs, '-o', str(exe)], check=True)
         mods = tmp / 'mods'
         for mid in ('a', 'b'):
             (mods / mid / 'romfs' / 'bdat').mkdir(parents=True)
@@ -82,8 +87,10 @@ class RomfsModsTest(unittest.TestCase):
             (mods / mid / 'romfs' / rest).parent.mkdir(parents=True, exist_ok=True)
             (mods / mid / 'romfs' / rest).write_text(rel)
         (mods / 'romfs-enabled.txt').write_text('a\nb\n')
-        run = subprocess.run([str(exe)], env=dict(os.environ, XCX_MOD_DIR=str(mods), ROMFS_CHECK_BEARD_HOOKS=str(hooks)),
-                             capture_output=True, text=True, timeout=60)
+        env = tsan_util.run_env(dict(os.environ, XCX_MOD_DIR=str(mods), ROMFS_CHECK_BEARD_HOOKS=str(hooks)),
+                                tsan=tsan, cc=cc)
+        run = subprocess.run(tsan_util.wrap_cmd([str(exe)], tsan=tsan), env=env,
+                             capture_output=True, text=True, timeout=tsan_util.scale_s(60, tsan=tsan))
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertTrue(run.stdout.startswith('ok '), run.stdout)
 

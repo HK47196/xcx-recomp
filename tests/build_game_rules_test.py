@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -143,6 +144,70 @@ class LiftedLdScript(unittest.TestCase):
         wt, _, _ = build_game.ninja_file(self.out / 'gen', w_out, mods, 1)
         self.assertFalse((w_out / 'lifted.ld').exists())
         self.assertNotIn('lifted.ld', wt)
+
+    def test_ninja_file_tsan_flags_and_release_prefix(self):
+        linux_link = ['-fuse-ld=lld', '-no-pie', '-Wl,-z,noexecstack', '-Wl,-z,keep-text-section-prefix',
+                      "'-Wl,-rpath,$$ORIGIN'", '"-Wl,-Map=$builddir/xcx.map"']
+        linux_libs = ['-lvulkan', '-lSDL3', '-lopus', '-lvpx', '-lzstd', '-l:libstdc++.a', '-lm', '-lpthread', '-ldl']
+        win_orig = build_game.WIN
+        link_orig = build_game.LINK_FLAGS
+        libs_orig = build_game.LINK_LIBS
+        if not win_orig:
+            self.assertEqual(link_orig[:3], ['-fuse-ld=lld', '-no-pie', '-Wl,-z,noexecstack'])
+        self.addCleanup(setattr, build_game, 'WIN', win_orig)
+        self.addCleanup(setattr, build_game, 'LINK_FLAGS', link_orig)
+        self.addCleanup(setattr, build_game, 'LINK_LIBS', libs_orig)
+        build_game.WIN = False
+        build_game.LINK_FLAGS = list(linux_link)
+        build_game.LINK_LIBS = list(linux_libs)
+        mods = {'main': [self.out / 'gen' / 'main' / 'main_0000.c']}
+        out_dir = self.out / 'tsan'
+        text, _, _ = build_game.ninja_file(self.out / 'gen', out_dir, mods, 1, tsan=True)
+        lines = dict(l.split(' = ', 1) for l in text.splitlines() if ' = ' in l and not l.startswith('  '))
+        gen_toks = lines['genflags'].split()
+        rt_toks = lines['rtflags'].split()
+        ld_toks = lines['ldflags'].split()
+        lib_toks = lines['libs'].split()
+        self.assertIn('-fPIE', gen_toks)
+        self.assertNotIn('-fsanitize=thread', gen_toks)
+        self.assertIn('-fsanitize=thread', rt_toks)
+        self.assertIn('-O1', rt_toks)
+        self.assertNotIn('-O2', rt_toks)
+        self.assertIn('-fPIE', rt_toks)
+        self.assertIn('-fno-omit-frame-pointer', rt_toks)
+        self.assertIn('-DLUA_USE_POSIX', rt_toks)
+        self.assertIn('-pie', ld_toks)
+        self.assertNotIn('-no-pie', ld_toks)
+        self.assertIn('-fsanitize=thread', ld_toks)
+        self.assertIn('-lstdc++', lib_toks)
+        self.assertNotIn('-l:libstdc++.a', lib_toks)
+        self.assertTrue((out_dir / 'lifted.ld').is_file())
+        self.assertIn(f'-T {build_game.cmd_path(out_dir / "lifted.ld")}', lines['ldflags'])
+        self.assertEqual(build_game.LINK_FLAGS, linux_link)
+        self.assertEqual(build_game.LINK_LIBS, linux_libs)
+
+    def test_tsan_rejects_runtime_lib(self):
+        win_orig = build_game.WIN
+        self.addCleanup(setattr, build_game, 'WIN', win_orig)
+        build_game.WIN = False
+        rlib = self.out / build_game.LIB_NAME
+        with mock.patch.object(sys, 'argv', ['build_game.py', '--tsan', '--runtime-lib', str(rlib)]):
+            with self.assertRaises(SystemExit) as cm:
+                build_game.main()
+        self.assertIn('--runtime-lib', str(cm.exception))
+        with self.assertRaises(ValueError):
+            build_game.ninja_file(self.out / 'gen', self.out / 'tsan-lib', {}, 1, runtime_lib=rlib, tsan=True)
+
+    def test_tsan_rejects_make_runtime_lib(self):
+        win_orig = build_game.WIN
+        self.addCleanup(setattr, build_game, 'WIN', win_orig)
+        build_game.WIN = False
+        with mock.patch.object(sys, 'argv', ['build_game.py', '--tsan', '--make-runtime-lib']):
+            with self.assertRaises(SystemExit) as cm:
+                build_game.main()
+        self.assertIn('--make-runtime-lib', str(cm.exception))
+        with self.assertRaises(ValueError):
+            build_game.ninja_file(self.out / 'gen', self.out / 'tsan-make-lib', {}, 1, make_lib=True, tsan=True)
 
 
 def profile(records, version=14):

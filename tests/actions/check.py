@@ -1,11 +1,16 @@
 """Build/test service ABI 2.0, Lua dispatch and inert fixtures without a game window."""
 from pathlib import Path
 import argparse,os,subprocess,sys
-ROOT=Path(__file__).resolve().parents[2];p=argparse.ArgumentParser();p.add_argument('--sanitize',action='store_true');p.add_argument('--cc',default='clang');p.add_argument('--cxx',default='clang++');a=p.parse_args();WIN=sys.platform=='win32';EXT='.dll' if WIN else '.so';EXE='.exe' if WIN else ''
-BUILD=ROOT/'build/actions'/('sanitize' if a.sanitize else 'regular');BUILD.mkdir(parents=True,exist_ok=True)
+ROOT=Path(__file__).resolve().parents[2];sys.path.insert(0,str(ROOT/'tests'));import tsan_util
+p=argparse.ArgumentParser();p.add_argument('--sanitize',action='store_true');p.add_argument('--tsan',action='store_true');p.add_argument('--cc',default='clang');p.add_argument('--cxx',default='clang++');a=p.parse_args();WIN=sys.platform=='win32';EXT='.dll' if WIN else '.so';EXE='.exe' if WIN else ''
+if a.sanitize and a.tsan:p.error('--sanitize and --tsan are mutually exclusive')
+tsan=(a.tsan or tsan_util.enabled()) and not a.sanitize
+BUILD=ROOT/'build/actions'/('sanitize' if a.sanitize else 'tsan' if tsan else 'regular');BUILD.mkdir(parents=True,exist_ok=True)
 flags=['-O1','-g','-Wall','-Wextra','-I'+str(ROOT/'runtime')]
 if a.sanitize:flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer']
-env=os.environ.copy();env['ASAN_OPTIONS']='detect_leaks=1:halt_on_error=1';env['UBSAN_OPTIONS']='halt_on_error=1:print_stacktrace=1'
+elif tsan:flags+=tsan_util.compile_flags(tsan=True,opt=None)+['-DLUA_USE_POSIX']
+env=tsan_util.run_env(tsan=tsan,cc=a.cc)
+if a.sanitize:env['ASAN_OPTIONS']='detect_leaks=1:halt_on_error=1';env['UBSAN_OPTIONS']='halt_on_error=1:print_stacktrace=1'
 def run(cmd):subprocess.run(list(map(str,cmd)),cwd=ROOT,env=env,check=True)
 for cc,lang,std in [(a.cc,'c','c11'),(a.cxx,'c++','c++17')]:run([cc,*flags,'-x',lang,'-std='+std,'-fsyntax-only',ROOT/'tests/actions/layout.c'])
 lib=['-shared','-fvisibility=hidden']+([] if WIN else ['-fPIC'])

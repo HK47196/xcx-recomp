@@ -553,10 +553,15 @@ def lifted_ld_text(mods, out):
     ])
 
 
-def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=False, runtime_lib=None, make_lib=False):
+def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=False, runtime_lib=None, make_lib=False, tsan=False):
     """build.ninja text, and the object lists per module. With prebuilt the generated objects already exist in
     out/obj and are link inputs without a compile edge. runtime_lib: a prebuilt library replaces the runtime objects
-    except INSTALL_SIDE. make_lib: build only that library, from the runtime objects except INSTALL_SIDE."""
+    except INSTALL_SIDE. make_lib: build only that library, from the runtime objects except INSTALL_SIDE. tsan: Linux
+    runtime-only ThreadSanitizer instrumentation (generated C stays uninstrumented)."""
+    if tsan and runtime_lib:
+        raise ValueError('--tsan cannot be combined with --runtime-lib')
+    if tsan and make_lib:
+        raise ValueError('--tsan cannot be combined with --make-runtime-lib')
     lua = None
     if not runtime_lib:
         import mbedtls_units
@@ -569,8 +574,21 @@ def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=False, runtime_lib=
     if lua:
         rt_inc += f' -I {cmd_path(lua)}'
         rt_inc += ''.join(f' -I {cmd_path(d)}' for d in mbedtls_units.INCLUDES)   # runtime/coop_link.c
-    libs = [f'-L {cmd_path(DEPS / "lib")}'] + (LLVM_LINK_LIBS if WIN else LINK_LIBS) if DEPS else LINK_LIBS
+    gen_flags = list(GEN_FLAGS)
+    rt_flags = list(RT_FLAGS)
+    libs = ([f'-L {cmd_path(DEPS / "lib")}'] + list(LLVM_LINK_LIBS if WIN else LINK_LIBS)) if DEPS else list(LINK_LIBS)
     ldflags = list(LINK_FLAGS)
+    if tsan and not WIN:
+        # Generated C stays uninstrumented; Clang TSan on Linux requires PIE and dynamic libstdc++.
+        gen_flags.append('-fPIE')
+        if '-O2' in rt_flags:
+            rt_flags[rt_flags.index('-O2')] = '-O1'
+        rt_flags.extend(['-fsanitize=thread', '-fno-omit-frame-pointer', '-fPIE', '-DLUA_USE_POSIX'])
+        if '-no-pie' in ldflags:
+            ldflags[ldflags.index('-no-pie')] = '-pie'
+        ldflags.append('-fsanitize=thread')
+        if '-l:libstdc++.a' in libs:
+            libs[libs.index('-l:libstdc++.a')] = '-lstdc++'
     ld_script = None
     if not WIN and not make_lib and any(mods.values()):
         ld_script = out / 'lifted.ld'
@@ -581,8 +599,8 @@ def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=False, runtime_lib=
         'ninja_required_version = 1.10',
         f'builddir = {ninja_path(out)}',
         f'cc = {cmd_arg(CLANG.as_posix())}',
-        f'genflags = {" ".join(GEN_FLAGS)} {inc}',
-        f'rtflags = {" ".join(RT_FLAGS)} {rt_inc}',
+        f'genflags = {" ".join(gen_flags)} {inc}',
+        f'rtflags = {" ".join(rt_flags)} {rt_inc}',
         f'ldflags = {" ".join(ldflags)}',
         f'libs = {" ".join(libs)}',
         '',
@@ -1046,7 +1064,17 @@ def main():
                     help='build without the test hooks (runtime/test_hooks.h): every hook site compiled out')
     ap.add_argument('--cpu', choices=CPU_LEVELS, default=CPU_LEVELS[0],
                     help=f'x86-64 level to compile for (default {CPU_LEVELS[0]}; x86-64-v2 for CPUs without AVX2)')
+    ap.add_argument('--tsan', action='store_true',
+                    help='Linux: instrument runtime/ with ThreadSanitizer (generated C stays uninstrumented)')
     args = ap.parse_args()
+    if args.tsan and WIN:
+        sys.exit('--tsan is supported on Linux only')
+    if args.tsan and args.pgo:
+        sys.exit('--tsan cannot be combined with --pgo')
+    if args.tsan and args.runtime_lib:
+        sys.exit('--tsan cannot be combined with --runtime-lib')
+    if args.tsan and args.make_runtime_lib:
+        sys.exit('--tsan cannot be combined with --make-runtime-lib')
     for flags in (GEN_FLAGS, RT_FLAGS):
         flags[flags.index('-march=x86-64-v3')] = f'-march={args.cpu}'
     RT_FLAGS.extend(['-DXCX_NO_TEST_HOOKS'] if args.no_test_hooks else TEST_HOOK_FLAGS)
@@ -1143,6 +1171,8 @@ def main():
         why = '--full-build'
     elif args.toolchain:
         why = f'--toolchain {flag_path(args.toolchain)}'
+    elif args.tsan:
+        why = '--tsan'
     elif out == main_out:
         why = ''
     else:
@@ -1159,7 +1189,7 @@ def main():
     if runtime_lib and not runtime_lib.is_file():
         sys.exit(f'{runtime_lib} not found: build it with --make-runtime-lib')
     text, objs, exe = ninja_file(gen, out, mods, jobs, skip, pairs is not None, runtime_lib,
-                                 args.make_runtime_lib)
+                                 args.make_runtime_lib, tsan=args.tsan)
     write_if_changed(out / 'build.ninja', text)
 
     env = dict(os.environ)

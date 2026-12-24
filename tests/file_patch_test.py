@@ -231,10 +231,15 @@ class Serve(unittest.TestCase):
             plat = 'win32' if os.name == 'nt' else 'linux'
             libs = ['-lwinmm', '-lbcrypt'] if os.name == 'nt' else ['-lpthread', '-lm', '-ldl']
             rt = ROOT / 'runtime'
+            sys.path.insert(0, str(ROOT / 'tests'))
+            import tsan_util
+            cc = clang()
+            tsan = tsan_util.enabled()
             # no -Werror: the platform files' headers warn on some clang versions (as tests/romfs_mods_test.py)
-            subprocess.run([clang(), '-std=gnu11', '-O1', '-Wall', f'-I{rt}', f'-I{rt / "platform"}',
-                            str(ROOT / 'tests/file_patch_serve_check.c'), str(rt / f'platform/{plat}.c'),
-                            str(rt / 'platform/common.c'), *libs, '-o', str(exe)], check=True)
+            subprocess.run([cc, '-std=gnu11', '-O1', *tsan_util.compile_flags(tsan=tsan, opt=None), '-Wall',
+                            f'-I{rt}', f'-I{rt / "platform"}', str(ROOT / 'tests/file_patch_serve_check.c'),
+                            str(rt / f'platform/{plat}.c'), str(rt / 'platform/common.c'),
+                            *tsan_util.link_flags(tsan=tsan), *libs, '-o', str(exe)], check=True)
             patches = tmp / 'patches'
             patches.mkdir()
             for i, key in [(i, f'k{i}') for i in range(300)] + [(7, 'slow'), (7, 'slow2'), (7, 'slow3'), (0, 'd/e/k'),
@@ -259,8 +264,9 @@ class Serve(unittest.TestCase):
             (patches / 'bad.xpatch').write_bytes(b'XPAT' + bytes(40))   # made from no copy of anything
             (patches / 'blocked.xpatch').write_bytes(file_patch.make(game0, b'mod!' + game0))   # its result can't be written
             (patches / 'loose.xpatch').write_bytes(file_patch.make(game0, b'mod!' + game0))   # a file the archive lacks
-            run = subprocess.run([str(exe), str(tmp / 'profile'), str(patches)], capture_output=True, text=True,
-                                 timeout=60)
+            env = tsan_util.run_env(tsan=tsan, cc=cc)
+            run = subprocess.run(tsan_util.wrap_cmd([str(exe), str(tmp / 'profile'), str(patches)], tsan=tsan),
+                                 capture_output=True, text=True, env=env, timeout=tsan_util.scale_s(60, tsan=tsan))
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertTrue(run.stdout.startswith('ok '), run.stdout)
 

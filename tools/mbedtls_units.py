@@ -56,14 +56,15 @@ def units():
     return sorted((DEP / 'pristine' / 'library').glob('*.c'))
 
 
-def build(cc, work, env=None):
+def build(cc, work, env=None, extra_flags=()):
     """Compiles the library into `work` for a check that links runtime/coop_link.c: the objects, as strings."""
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
+    extra = list(extra_flags)
 
     def one(src):
         obj = str(work / f'mbedtls_{src.stem}.o')
-        subprocess.run([cc, '-O2', '-w', '-std=gnu11', *(f'-I{d}' for d in INCLUDES), '-c', str(src), '-o', obj],
+        subprocess.run([cc, '-O2', '-w', '-std=gnu11', *extra, *(f'-I{d}' for d in INCLUDES), '-c', str(src), '-o', obj],
                        check=True, env=env)
         return obj
 

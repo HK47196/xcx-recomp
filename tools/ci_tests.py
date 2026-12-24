@@ -192,6 +192,82 @@ TESTS = [
     (['tests/dev_state_test.py', '-v'], BOTH, [], 'when XCX_DEV_STATE is applied to a load (needs clang)'),
     (['tests/frame_rate_timers_test.py', '-v'], BOTH, [],
      "runtime/frame_rate.c's shared host 30 Hz sim and render timers on the patch page"),
+    (['tests/vk_rec_mt_test.py', '-v'], LINUX, [],
+     "runtime/vk_rec.c's SPSC command ring, wrap/padding, sleep/wake and backpressure"),
+    (['tests/vk_usnap_mt_test.py', '-v'], LINUX, [],
+     "runtime/vk_usnap.c's arena free-list locking and asynchronous completion recycling"),
+    (['tests/vk_sync_mt_test.py', '-v'], LINUX, [],
+     "runtime/vk_sync.c's timeline completion thread, ordered callbacks, timestamp pairs and shutdown/restart"),
+    (['tests/vk_texture_mt_test.py', '-v'], LINUX, [],
+     "runtime/vk_texture.c's concurrent descriptor slot registration, slot tokens and slots_gen"),
+    (['tests/vk_mem_gen_mt_test.py', '-v'], LINUX, [],
+     "runtime/vk_memory.c's shared/exclusive page-generation snapshots under gen_lock"),
+    (['tests/vk_headroom_mt_test.py', '-v'], LINUX, [],
+     "runtime/vk_headroom.c's background VRAM headroom worker and allocation callbacks"),
+    (['tests/vk_lavapipe_mt_test.py', '-v'], LINUX, [r'^Lavapipe unavailable$'],
+     'offscreen Mesa Lavapipe with real VMA allocation and timeline semaphores across threads'),
+    (['tests/nvn_cmd_mt_test.py', '-v'], LINUX, [],
+     "runtime/nvn_api_cmd.c's recording copies, deferred binds, cloning and zombie reclamation"),
+    (['tests/vk_pipeline_mt_test.py', '-v'], LINUX, [r'^Lavapipe unavailable$'],
+     "runtime/vk_pipeline.c's async pipeline workers, lock-free reads and concurrent cache save on Lavapipe"),
+    (['tests/gfx_shader_mt_test.py', '-v'], LINUX, [],
+     "runtime/gfx_shader.c's async translation queue, coalescing and failure wakeups"),
+]
+
+# Explicit Linux-only ThreadSanitizer manifest (`python tools/ci_tests.py --tsan`). Missing compilers, Vulkan headers,
+# VMA, or Lavapipe are failures here rather than skips, and every entry exercises real multi-threaded host code.
+TSAN_TESTS = [
+    (['tests/plat_sync_tsan_test.py', '-v'], LINUX, [],
+     'Linux PlatMutex TSan annotations, PlatRMutex/PlatOnce/PlatCond/PlatEvent controls and C++ TSan smoke'),
+    (['tests/vk_rec_mt_test.py', '-v'], LINUX, [],
+     "runtime/vk_rec.c's SPSC command ring, wrap/padding, sleep/wake and backpressure under TSan"),
+    (['tests/vk_usnap_mt_test.py', '-v'], LINUX, [],
+     "runtime/vk_usnap.c's arena free-list locking and asynchronous completion recycling under TSan"),
+    (['tests/vk_sync_mt_test.py', '-v'], LINUX, [],
+     "runtime/vk_sync.c's timeline completion thread, ordered callbacks, timestamp pairs and restart under TSan"),
+    (['tests/vk_texture_mt_test.py', '-v'], LINUX, [],
+     "runtime/vk_texture.c's concurrent slot registration, slot tokens and slots_gen under TSan"),
+    (['tests/vk_mem_gen_mt_test.py', '-v'], LINUX, [],
+     "runtime/vk_memory.c's shared/exclusive page-generation snapshots under TSan"),
+    (['tests/vk_lavapipe_mt_test.py', '-v'], LINUX, [],
+     'offscreen Mesa Lavapipe with TSan-instrumented runtime/vk_vma.cpp and timeline semaphores'),
+    (['tests/update_check_test.py', '-v'], LINUX, [],
+     'runtime/update_check.c background update-check workers and mod_fetch.c under TSan'),
+    (['tests/file_patch_test.py', 'Serve', '-v'], LINUX, [],
+     'runtime/file_patch.c concurrent file serving under TSan'),
+    (['tests/map_overlay_test.py', 'MapOverlayTest.test_nav_tiles_open_at_first_read', '-v'], LINUX, [],
+     'runtime/map_overlay.c concurrent nav-tile readers and background prefetch under TSan'),
+    (['tests/mods/check.py'], LINUX, [],
+     'Lua mod runtime, lifecycle and settings under TSan'),
+    (['tests/providers/check.py'], LINUX, [r'native release gate'],
+     'native C/C++ mod providers and loader lifecycle under TSan'),
+    (['tests/actions/check.py'], LINUX, [r'native release gate'],
+     'mod service ABI and threaded fixtures under TSan'),
+]
+
+TSAN_LEFT_OUT = [
+    ('tests/vk_headroom_mt_test.py', LINUX,
+     'fails under TSan on master: runtime/vk_headroom.c:45,125 read H.tid and H.other non-atomically vs atomic writes'),
+    ('tests/nvn_cmd_mt_test.py', LINUX,
+     'fails under TSan on master: runtime/nvn_api_cmd.c:350,368 read nsubmits non-atomically vs atomic increment at 1625'),
+    ('tests/vk_pipeline_mt_test.py', LINUX,
+     'fails under TSan on master: runtime/vk_pipeline.c:3075,206 read P.ready non-atomically vs plat_xchg32 at 319 '
+     '(causing gkey_fill to race on P.indep/P.dyn_*)'),
+    ('tests/gfx_shader_mt_test.py', LINUX,
+     'fails under TSan on master: runtime/sha256.c:81 lazy ni init and runtime/gfx_shader.c:1809,2101,2103 unlocked reads'),
+    ('tests/update_get_test.py', LINUX,
+     'fails under TSan on master: runtime/update_get.c:210,896 and runtime/mod_fetch.c:150,220 read volatile g_upg_stop '
+     'unlocked, plus test-fixture races in tests/update_get_check.c'),
+    ('tests/romfs_mods_test.py', LINUX,
+     'fails under TSan on master: data race between romfs_mod_file/maybe_reload and the bdat premerge thread in '
+     'runtime/romfs_mods.c'),
+    ('tests/coop_transport_test.py, coop_session_test.py, coop_addon_test.py', LINUX,
+     'loopback passes under TSan, DTLS fails on master: deps/mbedtls/pristine/library/aes.c:651 concurrent lazy AES '
+     'table init across in-process DTLS threads'),
+    ('tests/menu/load_menu_check.py', LINUX,
+     'maps fixed guest virtual addresses that collide with TSan shadow memory'),
+    ('tests/ap_stub_test.py, crash_watch_test.py, thread_stack_test.py', LINUX,
+     'custom preemption assembly and signal-unwinding checks unsuitable for TSan'),
 ]
 
 # (test, the OSes it is left out on, why)
@@ -263,8 +339,10 @@ UNSET = {
 SKIP = re.compile(r"(?:\.\.\. skipped|^skipped) '(.*)'$", re.M)
 
 
-def run(cmd, timeout):
+def run(cmd, timeout, extra_env=None):
     env = dict(os.environ, PYTHONUTF8='1', PYTHONDONTWRITEBYTECODE='1')
+    if extra_env:
+        env.update(extra_env)
     for name in UNSET.get(cmd[0], ()):
         env.pop(name, None)
     start = time.monotonic()
@@ -278,22 +356,26 @@ def run(cmd, timeout):
     return code, out, time.monotonic() - start
 
 
-def run_all(todo, jobs, timeout):
+def run_all(todo, jobs, timeout, extra_env=None, parallel=True):
     """Runs the tests, those in TOGETHER first, and yields (test, its run() result) as each ends."""
-    together = sorted((t for t in todo if t[0][0] in TOGETHER), key=lambda t: TOGETHER.index(t[0][0]))
-    with ThreadPoolExecutor(jobs) as pool:
-        running = {pool.submit(run, t[0], timeout): t for t in together}
-        for done in as_completed(running):
-            yield running[done], done.result()
+    call = (lambda cmd: run(cmd, timeout, extra_env)) if extra_env is not None else (lambda cmd: run(cmd, timeout))
+    if parallel:
+        together = sorted((t for t in todo if t[0][0] in TOGETHER), key=lambda t: TOGETHER.index(t[0][0]))
+        with ThreadPoolExecutor(jobs) as pool:
+            running = {pool.submit(call, t[0]): t for t in together}
+            for done in as_completed(running):
+                yield running[done], done.result()
     for test in todo:
-        if test[0][0] not in TOGETHER:
-            yield test, run(test[0], timeout)
+        if not parallel or test[0][0] not in TOGETHER:
+            yield test, call(test[0])
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('only', nargs='*', help='run only these tests')
     ap.add_argument('--list', action='store_true')
+    ap.add_argument('--tsan', action='store_true',
+                    help='run the Linux ThreadSanitizer concurrency suite (TSAN_TESTS)')
     ap.add_argument('--timeout', type=int, default=1200, help='seconds per test')
     ap.add_argument('--jobs', type=int, default=min(4, os.cpu_count() or 1),
                     help='tests of TOGETHER at a time (default: the processors, at most 4)')
@@ -302,21 +384,27 @@ def main():
     a = ap.parse_args()
     if a.jobs < 1:
         ap.error('--jobs must be at least 1')
+    if a.tsan and sys.platform != 'linux':
+        raise SystemExit('--tsan is supported on Linux only')
     plat = 'win32' if WIN else 'linux'
-    todo = [t for t in TESTS if plat in t[1] and (not a.only or t[0][0] in a.only or ' '.join(t[0]) in a.only)]
-    if a.part != 'all':
+    suite = TSAN_TESTS if a.tsan else TESTS
+    left_out = TSAN_LEFT_OUT if a.tsan else LEFT_OUT
+    todo = [t for t in suite if plat in t[1] and (not a.only or t[0][0] in a.only or ' '.join(t[0]) in a.only)]
+    if not a.tsan and a.part != 'all':
         todo = [t for t in todo if (t[0][0] in TOGETHER) == (a.part == 'together')]
-    if a.only and not todo:
-        raise SystemExit(f'none of {a.only} runs on {plat}' + (f' in --part {a.part}' if a.part != 'all' else ''))
+    if not todo:
+        raise SystemExit(f'no tests selected for {plat}' + (f' matching {a.only}' if a.only else ''))
     if a.list:
-        for cmd, oses, _, what in TESTS:
+        for cmd, oses, _, what in suite:
             print(f'{"run " if plat in oses else "    "} {" ".join(cmd)}: {what}' + ('' if oses == BOTH else
                                                                                   f' ({"/".join(oses)} only)'))
-        for name, oses, why in LEFT_OUT:
+        for name, oses, why in left_out:
             print(f'left out: {name}{"" if oses == BOTH else " on " + "/".join(oses)}: {why}')
         return 0
+    extra_env = {'XCX_TEST_SANITIZER': 'tsan', 'XCX_REQUIRE_CLANG': '1', 'XCX_REQUIRE_VULKAN': '1'} if a.tsan else None
     rows, failed, start = {}, 0, time.monotonic()
-    for (cmd, _, allowed, _), (code, out, secs) in run_all(todo, a.jobs, a.timeout):
+    for (cmd, _, allowed, _), (code, out, secs) in run_all(todo, a.jobs, a.timeout, extra_env=extra_env,
+                                                           parallel=not a.tsan):
         name = ' '.join(cmd)
         print(f'::group::{name}' if os.environ.get('GITHUB_ACTIONS') else f'== {name}', flush=True)
         print(out.rstrip())
@@ -352,9 +440,10 @@ def main():
     print('\n'.join(table))
     summary = os.environ.get('GITHUB_STEP_SUMMARY')
     if summary:
+        label = f'{plat}, tsan' if a.tsan else f'{plat}, {a.part}'
         with open(summary, 'a', encoding='utf-8') as f:
-            f.write(f'### Tests without game files ({plat}, {a.part})\n\n' + '\n'.join(table) + '\n\n')
-            f.write('Left out here: ' + '; '.join(f'`{n}` ({w})' for n, o, w in LEFT_OUT if plat in o) + '.\n')
+            f.write(f'### Tests without game files ({label})\n\n' + '\n'.join(table) + '\n\n')
+            f.write('Left out here: ' + '; '.join(f'`{n}` ({w})' for n, o, w in left_out if plat in o) + '.\n')
     print(f'ci_tests: {len(rows) - failed} of {len(rows)} passed in {time.monotonic() - start:.0f} s')
     return 1 if failed else 0
 

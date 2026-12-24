@@ -78,21 +78,30 @@ class LiftedLdLink(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
 
-    def compile_obj(self, src, obj):
+    def compile_obj(self, src, obj, extra_flags=('-O2',)):
         obj.parent.mkdir(parents=True, exist_ok=True)
         c_file = obj.with_suffix('.c')
         c_file.write_text(src, encoding='utf-8')
-        subprocess.run([self.cc, '-O2', '-c', str(c_file), '-o', str(obj)], check=True)
+        subprocess.run([self.cc, *extra_flags, '-c', str(c_file), '-o', str(obj)], check=True)
 
-    def link_and_check(self, out_dir, lifted_src=LIFTED_SRC, runtime_src=RUNTIME_SRC, archive_rt=False, pgo_sections=True):
+    def link_and_check(self, out_dir, lifted_src=LIFTED_SRC, runtime_src=RUNTIME_SRC, archive_rt=False,
+                       pgo_sections=True, tsan_pie=False):
         m_obj = out_dir / 'obj' / 'main' / 'm0.o'
         r_obj = out_dir / 'obj' / 'runtime' / 'rt.o'
-        self.compile_obj(lifted_src, m_obj)
-        self.compile_obj(runtime_src, r_obj)
+        if tsan_pie:
+            self.compile_obj(lifted_src, m_obj, ('-O1', '-fPIE'))
+            self.compile_obj(runtime_src, r_obj, ('-O1', '-fPIE', '-fsanitize=thread'))
+        else:
+            self.compile_obj(lifted_src, m_obj)
+            self.compile_obj(runtime_src, r_obj)
         ld_file = out_dir / 'lifted.ld'
         ld_file.write_text(build_game.lifted_ld_text({'main': [m_obj]}, out_dir), encoding='utf-8')
         exe = out_dir / 'test_exe'
-        flags = [f for f in build_game.LINK_FLAGS[:4]] + ['-T', str(ld_file)]
+        if tsan_pie:
+            flags = ['-fuse-ld=lld', '-pie', '-Wl,-z,noexecstack', '-Wl,-z,keep-text-section-prefix',
+                     '-fsanitize=thread', '-T', str(ld_file)]
+        else:
+            flags = [f for f in build_game.LINK_FLAGS[:4]] + ['-T', str(ld_file)]
         if archive_rt:
             lib = out_dir / 'libxcxrt.a'
             subprocess.run([self.ar, 'rcs', str(lib), str(r_obj)], check=True)
@@ -137,6 +146,9 @@ class LiftedLdLink(unittest.TestCase):
         # Omit '%' from the -o directory name because ld.lld treats '%' in TempFile::create patterns specially.
         path = self.tmp / 'SD, 1TB #1' / 'café|日本語' / '[a]&b@c<d>`e'
         self.link_and_check(path)
+
+    def test_tsan_pie_link(self):
+        self.link_and_check(self.tmp / 'tsan_pie', tsan_pie=True)
 
     def test_linux_link_flags_preserve_release_prefix(self):
         # tools/make_release_linux.py slices LINK_FLAGS[:3].

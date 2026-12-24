@@ -417,8 +417,13 @@ class MapOverlayTest(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp())
         cls.exe = None
+        cls.tsan = False
         if not clang():
             return
+        sys.path.insert(0, str(ROOT / 'tests'))
+        import tsan_util
+        cls.cc = clang()
+        cls.tsan = tsan_util.enabled()
         exe = cls.tmp / 'map_overlay_check.exe'
         plat = 'win32' if os.name == 'nt' else 'linux'
         libs = ['-lwinmm', '-lbcrypt'] if os.name == 'nt' else ['-lpthread', '-lm', '-ldl']
@@ -427,12 +432,13 @@ class MapOverlayTest(unittest.TestCase):
         stub.mkdir(parents=True)
         (stub / 'zstd.h').write_text('#include <stddef.h>\nsize_t ZSTD_decompress(void *dst, size_t cap, const void '
                                      '*src, size_t n);\nunsigned ZSTD_isError(size_t code);\n')
-        subprocess.run([clang(), '-std=gnu11', '-O1', '-Wall',
+        subprocess.run([cls.cc, '-std=gnu11', '-O1', *tsan_util.compile_flags(tsan=cls.tsan, opt=None), '-Wall',
                         f'-I{stub}', f'-I{rt}', f'-I{rt / "platform"}', str(ROOT / 'tests/map_overlay_check.c'),
                         str(rt / 'map_place.c'), str(rt / 'map_place_coli.c'), str(rt / 'map_ground.c'),
                         str(rt / 'map_sea.c'),
                         str(rt / 'mod_zip.c'),
-                        str(rt / f'platform/{plat}.c'), str(rt / 'platform/common.c'), *libs,
+                        str(rt / f'platform/{plat}.c'), str(rt / 'platform/common.c'),
+                        *tsan_util.link_flags(tsan=cls.tsan), *libs,
                         '-o', str(exe)], check=True)
         cls.exe = exe
         cls.game = Game(cls.tmp / 'game')
@@ -443,12 +449,16 @@ class MapOverlayTest(unittest.TestCase):
 
     def run_check(self, mods, out, touch=None, put=None, extra=None, log=False, game=None):
         out.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ, GAME=str((game or self.game).dir), MODS=str(mods), **(extra or {}))
+        sys.path.insert(0, str(ROOT / 'tests'))
+        import tsan_util
+        env = tsan_util.run_env(dict(os.environ, GAME=str((game or self.game).dir), MODS=str(mods), **(extra or {})),
+                                tsan=self.tsan, cc=self.cc)
         if touch:
             env['TOUCH'] = str(touch)
         if put:
             env['PUT'] = str(put)
-        r = subprocess.run([str(self.exe), str(out)], env=env, capture_output=True, text=True, timeout=60)
+        r = subprocess.run(tsan_util.wrap_cmd([str(self.exe), str(out)], tsan=self.tsan), env=env,
+                           capture_output=True, text=True, timeout=tsan_util.scale_s(60, tsan=self.tsan))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn('FAIL', r.stdout, r.stdout + r.stderr)
         return r.stdout + r.stderr if log else r.stdout

@@ -2,12 +2,17 @@
 from pathlib import Path
 import argparse,os,subprocess,sys
 ROOT=Path(__file__).resolve().parents[2]
-p=argparse.ArgumentParser(description=__doc__);p.add_argument('--sanitize',action='store_true');p.add_argument('--cc',default='clang');p.add_argument('--cxx',default='clang++');a=p.parse_args()
-BUILD=ROOT/'build/provider'/('sanitize' if a.sanitize else 'regular');BUILD.mkdir(parents=True,exist_ok=True)
+sys.path.insert(0,str(ROOT/'tests'));import tsan_util
+p=argparse.ArgumentParser(description=__doc__);p.add_argument('--sanitize',action='store_true');p.add_argument('--tsan',action='store_true');p.add_argument('--cc',default='clang');p.add_argument('--cxx',default='clang++');a=p.parse_args()
+if a.sanitize and a.tsan:p.error('--sanitize and --tsan are mutually exclusive')
+tsan=(a.tsan or tsan_util.enabled()) and not a.sanitize
+BUILD=ROOT/'build/provider'/('sanitize' if a.sanitize else 'tsan' if tsan else 'regular');BUILD.mkdir(parents=True,exist_ok=True)
 windows=sys.platform=='win32';ext='.exe' if windows else '';libext='.dll' if windows else '.so'
 flags=['-O1','-g','-Wall','-Wextra','-I'+str(ROOT/'runtime')]
 if a.sanitize:flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer']
-env=os.environ.copy();env['ASAN_OPTIONS']='detect_leaks=1:halt_on_error=1';env['UBSAN_OPTIONS']='halt_on_error=1:print_stacktrace=1'
+elif tsan:flags+=tsan_util.compile_flags(tsan=True,opt=None)+['-DLUA_USE_POSIX']
+env=tsan_util.run_env(tsan=tsan,cc=a.cc)
+if a.sanitize:env['ASAN_OPTIONS']='detect_leaks=1:halt_on_error=1';env['UBSAN_OPTIONS']='halt_on_error=1:print_stacktrace=1'
 def run(cmd):subprocess.run(list(map(str,cmd)),check=True,cwd=ROOT,env=env)
 for compiler,lang,std in [(a.cc,'c','c11'),(a.cxx,'c++','c++17')]:run([compiler,*flags,'-x',lang,'-std='+std,'-fsyntax-only',ROOT/'tests/providers/layout.c'])
 libflags=['-shared','-fvisibility=hidden']+([] if windows else ['-fPIC'])

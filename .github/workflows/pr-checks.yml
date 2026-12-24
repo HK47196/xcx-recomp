@@ -116,6 +116,24 @@ jobs:
         with:
           path: toolchain/release-work/llvm-tests
           key: llvm-tests-${{ runner.os }}-${{ steps.keys.outputs.llvm-tests }}
+      # Pinned Vulkan headers and VMA header for the Vulkan/rendering and offscreen Lavapipe tests.
+      - name: Pinned Vulkan and VMA headers
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, shutil, sys
+          sys.path.insert(0, 'tools')
+          import make_release as mr
+          import make_release_linux as m
+          vk = m.vulkan_headers() / 'include'
+          vma_dir = m.WORK / 'vma'
+          vma_dir.mkdir(parents=True, exist_ok=True)
+          shutil.copy2(mr.fetch('vma-header'), vma_dir / 'vk_mem_alloc.h')
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
+              f.write(f'XCX_VULKAN_INCLUDE={vk}\n')
+              f.write(f'XCX_VMA_DIR={vma_dir}\n')
+          PY
       - name: Tests without game files
         shell: bash
         run: |
@@ -133,6 +151,57 @@ jobs:
           else
             xvfb-run -a python tools/ci_tests.py --part ${{ matrix.part }}
           fi
+
+  tests-tsan:
+    if: github.event_name != 'push' || github.ref != 'refs/heads/master' || github.repository == 'jmars125/xcx-recomp'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14.9"
+      - id: keys
+        run: python tools/ci_cache_keys.py
+      - id: llvm-tests
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: toolchain/release-work/llvm-tests
+          key: llvm-tests-${{ runner.os }}-${{ steps.keys.outputs.llvm-tests }}
+      - uses: ./.github/actions/software-vulkan
+      - shell: bash
+        run: |
+          python -c "import sys; sys.path.insert(0, 'tools'); import make_release_linux as m; print(m.tar_extract('llvm-linux', m.WORK / 'llvm-tests', m.LLVM_TEST_MEMBERS, strip=1) / 'bin')" | tail -1 >> "$GITHUB_PATH"
+      - if: steps.llvm-tests.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: toolchain/release-work/llvm-tests
+          key: llvm-tests-${{ runner.os }}-${{ steps.keys.outputs.llvm-tests }}
+      # Pinned Vulkan headers and VMA header for the Vulkan/rendering and offscreen Lavapipe TSan harnesses.
+      - name: Pinned Vulkan and VMA headers
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, shutil, sys
+          sys.path.insert(0, 'tools')
+          import make_release as mr
+          import make_release_linux as m
+          vk = m.vulkan_headers() / 'include'
+          vma_dir = m.WORK / 'vma'
+          vma_dir.mkdir(parents=True, exist_ok=True)
+          shutil.copy2(mr.fetch('vma-header'), vma_dir / 'vk_mem_alloc.h')
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
+              f.write(f'XCX_VULKAN_INCLUDE={vk}\n')
+              f.write(f'XCX_VMA_DIR={vma_dir}\n')
+          PY
+      - name: ThreadSanitizer concurrency tests
+        shell: bash
+        run: |
+          export CC=clang CXX=clang++
+          python --version
+          "$CC" --version
+          "$CXX" --version
+          python tools/ci_tests.py --tsan
 
   # The steps of release.yml's windows and linux jobs; keep them in step with it. Unlike a release, these restore the
   # unpacked Linux toolchain and the built hactool, xcx_xlate and Tcl/Tk from caches (keys: tools/ci_cache_keys.py).

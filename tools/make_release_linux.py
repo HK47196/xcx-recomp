@@ -119,9 +119,13 @@ LLVM_MEMBERS = [f'bin/clang-{LLVM_MAJOR}', 'bin/clang', 'bin/clang++', 'bin/lld'
                 'bin/llvm-ranlib', 'bin/llvm-objcopy', 'bin/llvm-strip', f'lib/clang/{LLVM_MAJOR}/include']
 LLVM_TOP = f'LLVM-{LLVM_VERSION}-Linux-X64'   # the archive's one top folder
 LLVM_RELEASE_MEMBERS = [f'{LLVM_TOP}/{m}' for m in LLVM_MEMBERS]
-# The PR checks' Linux tests (.github/workflows/pr-checks.yml): the release's members and the sanitizer runtimes the Load
-# menu test links, unpacked into toolchain/release-work/llvm-tests.
-LLVM_TEST_MEMBERS = LLVM_RELEASE_MEMBERS + [f'{LLVM_TOP}/lib/clang/{LLVM_MAJOR}/lib/x86_64-unknown-linux-gnu']
+# The PR checks' Linux tests (.github/workflows/pr-checks.yml): the release's members, llvm-symbolizer for symbolized
+# sanitizer reports, and the sanitizer runtimes the Load menu and TSan tests link, unpacked into
+# toolchain/release-work/llvm-tests.
+LLVM_TEST_MEMBERS = LLVM_RELEASE_MEMBERS + [
+    f'{LLVM_TOP}/bin/llvm-symbolizer',
+    f'{LLVM_TOP}/lib/clang/{LLVM_MAJOR}/lib/x86_64-unknown-linux-gnu',
+]
 # The parts of the sniper SDK a C/C++ compile and link for x86_64 can read.
 SNIPER_MEMBERS = ['usr/include', 'usr/share/pkgconfig', 'usr/lib/x86_64-linux-gnu', 'usr/lib/gcc/x86_64-linux-gnu',
                   'lib/x86_64-linux-gnu', 'lib64', 'usr/share/doc/libsdl3-0', 'usr/share/doc/libopus0',

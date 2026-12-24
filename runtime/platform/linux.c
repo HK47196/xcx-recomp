@@ -42,6 +42,36 @@
 
 #include "platform.h"
 
+#if defined(__SANITIZE_THREAD__)
+#define XCX_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define XCX_TSAN 1
+#endif
+#endif
+
+#ifdef XCX_TSAN
+#include <sanitizer/tsan_interface.h>
+// Annotate the custom futex reader-writer lock so TSan ignores internal atomic RMWs (which otherwise create false
+// happens-before edges between concurrent shared readers) and tracks lock-order inversions across PlatMutex.
+#define TSAN_MUTEX_CREATE(m) __tsan_mutex_create((m), 0)
+#define TSAN_MUTEX_PRE_LOCK(m, f) __tsan_mutex_pre_lock((m), (f))
+#define TSAN_MUTEX_POST_LOCK(m, f) __tsan_mutex_post_lock((m), (f), 0)
+#define TSAN_MUTEX_PRE_UNLOCK(m, f) __tsan_mutex_pre_unlock((m), (f))
+#define TSAN_MUTEX_POST_UNLOCK(m, f) __tsan_mutex_post_unlock((m), (f))
+#else
+#define TSAN_MUTEX_CREATE(m) ((void)(m))
+#define TSAN_MUTEX_PRE_LOCK(m, f) ((void)(m), (void)(f))
+#define TSAN_MUTEX_POST_LOCK(m, f) ((void)(m), (void)(f))
+#define TSAN_MUTEX_PRE_UNLOCK(m, f) ((void)(m), (void)(f))
+#define TSAN_MUTEX_POST_UNLOCK(m, f) ((void)(m), (void)(f))
+#define __tsan_mutex_read_lock 0u
+#define __tsan_mutex_try_lock 0u
+#define __tsan_mutex_try_lock_failed 0u
+#define __tsan_mutex_try_read_lock 0u
+#define __tsan_mutex_try_read_lock_failed 0u
+#endif
+
 // The write-watch ABI of Linux 6.7 (uapi linux/fs.h and linux/userfaultfd.h), for headers older than it: the release
 // builds against the Steam Runtime's 5.10 headers and runs on newer kernels. The kernel refuses what it lacks at run time.
 #ifndef PAGEMAP_SCAN
@@ -332,6 +362,9 @@ struct PlatFiber {
     void *sp;
     void *stack;   // mapped stack (NULL for a thread's own context)
     size_t size;
+#ifdef XCX_TSAN
+    void *tsan_fiber;
+#endif
 };
 
 void plat_fiber_swap(void **save, void *load);
@@ -379,6 +412,9 @@ static __thread PlatFiber fiber_own;
 
 PlatFiber *plat_fiber_self(void) {
     fiber_own = (PlatFiber){0};
+#ifdef XCX_TSAN
+    fiber_own.tsan_fiber = __tsan_get_current_fiber();
+#endif
     fiber_cur = &fiber_own;
     return &fiber_own;
 }
@@ -409,17 +445,26 @@ PlatFiber *plat_fiber_new(size_t stack, void (*fn)(void *arg), void *arg) {
     sp[8] = (uint64_t)(uintptr_t)plat_fiber_entry;
     sp[9] = sp[10] = 0;
     f->sp = sp;
+#ifdef XCX_TSAN
+    f->tsan_fiber = __tsan_create_fiber(0);
+#endif
     return f;
 }
 
 void plat_fiber_switch(PlatFiber *to) {
     PlatFiber *from = fiber_cur;
     fiber_cur = to;   // on this thread; the switch back into from sets it on whichever thread that is
+#ifdef XCX_TSAN
+    __tsan_switch_to_fiber(to->tsan_fiber, 0);
+#endif
     plat_fiber_swap(&from->sp, to->sp);
 }
 
 void plat_fiber_free(PlatFiber *f) {
     if (!f) return;
+#ifdef XCX_TSAN
+    if (f->stack && f->tsan_fiber) __tsan_destroy_fiber(f->tsan_fiber);
+#endif
     if (f->stack) munmap(f->stack, f->size);
     free(f);
 }
@@ -584,22 +629,34 @@ static void lk_wake(volatile uint32_t *w) {
     futex(w, FUTEX_WAKE, INT_MAX, NULL);
 }
 
-void plat_mutex_init(PlatMutex *m) { m->p = 0; }
+void plat_mutex_init(PlatMutex *m) {
+    m->p = 0;
+    TSAN_MUTEX_CREATE(m);
+}
 
 int plat_mutex_trylock(PlatMutex *m) {
+    TSAN_MUTEX_PRE_LOCK(m, __tsan_mutex_try_lock);
     volatile uint32_t *w = lk(m);
     uint32_t s = __atomic_load_n(w, __ATOMIC_RELAXED);
     while (!(s & (LK_W | LK_R)))
-        if (__atomic_compare_exchange_n(w, &s, s | LK_W, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 1;
+        if (__atomic_compare_exchange_n(w, &s, s | LK_W, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            TSAN_MUTEX_POST_LOCK(m, __tsan_mutex_try_lock);
+            return 1;
+        }
+    TSAN_MUTEX_POST_LOCK(m, __tsan_mutex_try_lock | __tsan_mutex_try_lock_failed);
     return 0;
 }
 
 void plat_mutex_lock(PlatMutex *m) {
+    TSAN_MUTEX_PRE_LOCK(m, 0);
     volatile uint32_t *w = lk(m);
     for (int spin = 0;; spin++) {
         uint32_t s = __atomic_load_n(w, __ATOMIC_RELAXED);
         if (!(s & (LK_W | LK_R))) {
-            if (__atomic_compare_exchange_n(w, &s, s | LK_W, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
+            if (__atomic_compare_exchange_n(w, &s, s | LK_W, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+                TSAN_MUTEX_POST_LOCK(m, 0);
+                return;
+            }
             continue;
         }
         if (spin < LK_SPINS) plat_pause();
@@ -608,25 +665,36 @@ void plat_mutex_lock(PlatMutex *m) {
 }
 
 void plat_mutex_unlock(PlatMutex *m) {
+    TSAN_MUTEX_PRE_UNLOCK(m, 0);
     volatile uint32_t *w = lk(m);
     uint32_t s = __atomic_fetch_and(w, ~LK_W, __ATOMIC_RELEASE);
     if (s & LK_S) lk_wake(w);
+    TSAN_MUTEX_POST_UNLOCK(m, 0);
 }
 
 int plat_mutex_trylock_shared(PlatMutex *m) {
+    TSAN_MUTEX_PRE_LOCK(m, __tsan_mutex_try_read_lock);
     volatile uint32_t *w = lk(m);
     uint32_t s = __atomic_load_n(w, __ATOMIC_RELAXED);
     while (!(s & (LK_W | LK_S)))
-        if (__atomic_compare_exchange_n(w, &s, s + 1, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 1;
+        if (__atomic_compare_exchange_n(w, &s, s + 1, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            TSAN_MUTEX_POST_LOCK(m, __tsan_mutex_try_read_lock);
+            return 1;
+        }
+    TSAN_MUTEX_POST_LOCK(m, __tsan_mutex_try_read_lock_failed);
     return 0;
 }
 
 void plat_mutex_lock_shared(PlatMutex *m) {
+    TSAN_MUTEX_PRE_LOCK(m, __tsan_mutex_read_lock);
     volatile uint32_t *w = lk(m);
     for (int spin = 0;; spin++) {
         uint32_t s = __atomic_load_n(w, __ATOMIC_RELAXED);
         if (!(s & (LK_W | LK_S))) {
-            if (__atomic_compare_exchange_n(w, &s, s + 1, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
+            if (__atomic_compare_exchange_n(w, &s, s + 1, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+                TSAN_MUTEX_POST_LOCK(m, __tsan_mutex_read_lock);
+                return;
+            }
             continue;
         }
         if (spin < LK_SPINS) plat_pause();
@@ -635,9 +703,11 @@ void plat_mutex_lock_shared(PlatMutex *m) {
 }
 
 void plat_mutex_unlock_shared(PlatMutex *m) {
+    TSAN_MUTEX_PRE_UNLOCK(m, __tsan_mutex_read_lock);
     volatile uint32_t *w = lk(m);
     uint32_t s = __atomic_sub_fetch(w, 1, __ATOMIC_RELEASE);
     if (!(s & LK_R) && (s & LK_S)) lk_wake(w);
+    TSAN_MUTEX_POST_UNLOCK(m, __tsan_mutex_read_lock);
 }
 
 // ---- condition variables: a sequence number in the first 32 bits. A waiter reads it before releasing the lock and

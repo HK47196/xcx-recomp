@@ -17,7 +17,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'tools'))
+sys.path.insert(0, str(ROOT / 'tests'))
 import mbedtls_units  # noqa: E402
+import tsan_util  # noqa: E402
 
 
 def clang():
@@ -33,10 +35,10 @@ class CoopSession(unittest.TestCase):
             if os.environ.get('XCX_REQUIRE_CLANG'):
                 self.fail('no clang (XCX_CLANG)')
             self.skipTest('no clang')
-        work = ROOT / 'build' / 'test' / 'coop_session'
-        work.mkdir(parents=True, exist_ok=True)
+        tsan = tsan_util.enabled()
+        work = tsan_util.build_dir(ROOT / 'build' / 'test' / 'coop_session', tsan=tsan)
         exe = work / ('coop_session_check.exe' if os.name == 'nt' else 'coop_session_check')
-        env = dict(os.environ)
+        env = tsan_util.run_env(tsan=tsan, cc=cc)
         if os.name == 'nt':
             env['PATH'] = str(Path(cc).parent) + os.pathsep + env.get('PATH', '')
             plat = 'win32.c'
@@ -50,13 +52,16 @@ class CoopSession(unittest.TestCase):
         sources = [ROOT / 'tests' / 'coop_session_check.c', rt / 'coop_transport.c', rt / 'coop_hub.c',
                    rt / 'coop_wire.c', rt / 'platform' / 'udp.c', rt / 'platform' / plat, rt / 'platform' / 'common.c']
         sources.append(rt / 'coop_link.c')
-        library = mbedtls_units.build(cc, work, env)
+        library = mbedtls_units.build(cc, work, env, extra_flags=tsan_util.compile_flags(tsan=tsan, opt=None))
         include = [f'-I{d}' for d in mbedtls_units.INCLUDES]
-        for opt in ('-O0', '-O2'):
-            subprocess.run([cc, opt, '-std=gnu11', '-Wall', '-Wno-unused-function', '-I', str(rt),
-                            *include, *map(str, sources), *library, '-o', str(exe), *libs],
+        opts = ('-O1',) if tsan else ('-O0', '-O2')
+        for opt in opts:
+            subprocess.run([cc, opt, *tsan_util.compile_flags(tsan=tsan, opt=None), '-std=gnu11', '-Wall',
+                            '-Wno-unused-function', '-I', str(rt), *include, *map(str, sources), *library,
+                            *tsan_util.link_flags(tsan=tsan), '-o', str(exe), *libs],
                            check=True, env=env, cwd=ROOT)
-            r = subprocess.run([str(exe)], capture_output=True, text=True, env=env, timeout=600)
+            r = subprocess.run(tsan_util.wrap_cmd([str(exe)], tsan=tsan), capture_output=True, text=True,
+                               env=env, timeout=600)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             print(opt, r.stdout.splitlines()[-1])
 

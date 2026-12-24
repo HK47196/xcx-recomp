@@ -6,19 +6,27 @@ import subprocess
 import sys
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
+sys.path.insert(0,str(ROOT/'tests'))
 from prepare_lua import prepare
+import tsan_util
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cc',default='clang')
     parser.add_argument('--sanitize',action='store_true')
+    parser.add_argument('--tsan',action='store_true')
     args=parser.parse_args()
-    lua=prepare(); build=ROOT/'build'; build.mkdir(exist_ok=True)
+    tsan=(args.tsan or tsan_util.enabled()) and not args.sanitize
+    if args.sanitize and args.tsan: parser.error('--sanitize and --tsan are mutually exclusive')
+    lua=prepare(); build=tsan_util.build_dir(ROOT/'build',tsan=tsan) if tsan else (ROOT/'build')
+    build.mkdir(parents=True,exist_ok=True)
     flags=['-O1','-g','-std=gnu11','-Wall','-Wextra']
     if args.sanitize: flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer']
+    elif tsan: flags+=tsan_util.compile_flags(tsan=True,opt=None)+['-DLUA_USE_POSIX']
     core=[p for p in sorted(lua.glob('*.c')) if p.name not in ('lua.c','luac.c','linit.c') and (not p.name.endswith('lib.c') or p.name in ('lauxlib.c','lbaselib.c','lstrlib.c','ltablib.c','lmathlib.c'))]
     extension='.exe' if sys.platform=='win32' else ''
-    env=os.environ.copy(); env['ASAN_OPTIONS']='detect_leaks=1:halt_on_error=1'; env['UBSAN_OPTIONS']='halt_on_error=1:print_stacktrace=1'
+    env=tsan_util.run_env(tsan=tsan,cc=args.cc)
+    if args.sanitize: env['ASAN_OPTIONS']='detect_leaks=1:halt_on_error=1'; env['UBSAN_OPTIONS']='halt_on_error=1:print_stacktrace=1'
     def run(cmd): subprocess.run(list(map(str,cmd)),cwd=ROOT,env=env,check=True)
     common=[args.cc,*flags,'-I'+str(lua),'-I'+str(ROOT/'runtime')]
     provider=[ROOT/'runtime/mod_page.c',ROOT/'runtime/mod_menu.c',ROOT/'runtime/mod_native_ui.c',ROOT/'tests/online_addon_stub.c',ROOT/'runtime/mod_provider.c',ROOT/'runtime/mod_provider_platform.c',ROOT/'runtime/sha256.c']
@@ -30,6 +38,7 @@ def main():
         run([*common,'-DXCX_MOD_TESTING',ROOT/'tests/mods/lifecycle_driver.c',ROOT/'tests/mods/platform_stub.c',ROOT/'runtime/mods.c',ROOT/'runtime/mod_package.c',ROOT/'tests/mods/game_stub.c',ROOT/'tests/mods/runtime_test.c',ROOT/'tests/mods/settings_test.c',ROOT/'tests/mods/settings_io.c',*provider,*core,'-lm','-pthread','-o',build/'mod-lifecycle-test'])
         env['MOD_LIFECYCLE_EXE']=str(build/'mod-lifecycle-test')
         run([*common,'-DXCX_MOD_TESTING',ROOT/'tests/mods/startup_driver.c',ROOT/'tests/mods/platform_stub.c',ROOT/'runtime/mods.c',ROOT/'runtime/mod_package.c',ROOT/'tests/mods/game_stub.c',ROOT/'tests/mods/runtime_test.c',ROOT/'tests/mods/settings_test.c',ROOT/'tests/mods/settings_io.c',*provider,*core,'-lm','-pthread','-o',build/'mod-startup-test'])
+        env['MOD_STARTUP_EXE']=str(build/'mod-startup-test')
     run([sys.executable,'-B','-m','unittest','discover','-s','tests/mods','-p','test_*.py','-v'])
     all_lua=[p for p in sorted(lua.glob('*.c')) if p.name!='luac.c']
     run([*common,*all_lua,'-lm','-o',build/('lua-regressions'+extension)])
