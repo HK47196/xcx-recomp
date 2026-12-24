@@ -186,6 +186,7 @@ void mod_capability_set(const char *name, int on);
 // The capabilities of the build itself (row-keys), registered at boot (runtime/boot.c) and by xcx.exe --check-mods.
 void mod_capabilities_builtin(void);
 int mod_capability_on(const char *name);
+int mod_capabilities_ready(void);   // 1 once the boot has registered its own (mod_capabilities_publish)
 // Writes mods/capabilities.txt (each name registered, "on" or "off", a line each) for XCX Setup's Mods window, and
 // again at each later registration or switch. Called once at boot, after the boot's own mod_capability_set calls
 // (runtime/boot.c); nothing is written before it. Every build with it writes the file at each start, with no

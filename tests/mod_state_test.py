@@ -777,6 +777,10 @@ class ModState(unittest.TestCase):
 
     # ---- what XCX Setup's Mods tab reads (installer/mods.py)
 
+    def test_ready_once_published(self):
+        out = self.run_script('ready', 'cap wasm-mods 1', 'ready', 'publish', 'ready')
+        self.assertEqual(self.answers(out, 'ready'), [['0'], ['0'], ['1']])
+
     def test_the_capabilities_are_written_for_setup_once_published(self):
         caps = self.mods / 'capabilities.txt'
         self.run_script('cap globe 1', 'cap tides 0')

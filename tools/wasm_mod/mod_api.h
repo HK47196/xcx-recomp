@@ -28,16 +28,16 @@ MOD_IMPORT(limit) uint32_t limit_n(const char *name, uint32_t len);
 static inline uint32_t limit(const char *name) { return limit_n(name, mod_length(name)); }
 // a field of the event being handled; 0 when it has no such one
 MOD_IMPORT(event_get) uint32_t event_get(uint32_t field);
-// one of the mod's flags ("flags" in mod.json); 0 for a name that is not there
+// one of the mod's flags ("flags" in mod.json); 0 for a name that is not there, and in init and on_started
 MOD_IMPORT(flag) uint32_t flag_n(const char *name, uint32_t len);
 static inline uint32_t flag(const char *name) { return flag_n(name, mod_length(name)); }
-// a value of the mod's rules ("logic", "values" in mod.json); 0 for a name that is not there
+// a value of the mod's rules ("logic", "values" in mod.json); 0 for a name that is not there, and in init and on_started
 MOD_IMPORT(value) uint32_t value_n(const char *name, uint32_t len);
 static inline uint32_t value(const char *name) { return value_n(name, mod_length(name)); }
 // a setting of the mod's page: 1 or 0 for on or off, a choice's place in its list from 0, a number as it is
 MOD_IMPORT(setting) uint32_t setting_n(const char *name, uint32_t len);
 static inline uint32_t setting(const char *name) { return setting_n(name, mod_length(name)); }
-// sets one of the mod's flags. As every action: 1 taken, 0 refused (the log says why)
+// sets one of the mod's flags. As every action: 1 taken, 0 refused (the log says why), as all are in init and on_started
 MOD_IMPORT(action_flag) uint32_t action_flag_n(const char *name, uint32_t len, uint32_t value);
 static inline uint32_t action_flag(const char *name, uint32_t value) { return action_flag_n(name, mod_length(name), value); }
 // gives the player an item: type 1 to 63 but not 27, id 1 to 8191, count 1 to 99

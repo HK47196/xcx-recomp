@@ -1,0 +1,249 @@
+"""Mods whose script is WebAssembly beside Lua ones, in the real mod runtime on made-up events (tests/mod_wasm/check.c): the same mod in C
+and in Lua does the same, a broken one is stopped alone and comes back at the next save load, author mode, and what is refused. No game files.
+
+    python tests/mod_wasm_test.py    (needs clang with lld, or XCX_CLANG=<path>, and a clang for wasm32: the same one, or XCX_WASM_CC=<clang or
+                                      zig>; it skips without clang, unless XCX_REQUIRE_CLANG=1. Builds wasm2c first, or takes XCX_WASM2C)
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+HERE = ROOT / 'tests' / 'mod_wasm'
+sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'tools' / 'wasm_mod')]
+import build_mod   # noqa: E402
+import build_wasm2c   # noqa: E402
+from prepare_lua import prepare   # noqa: E402
+
+
+def clang():
+    found = shutil.which(os.environ.get('XCX_CLANG', '')) or os.environ.get('XCX_CLANG') or shutil.which('clang') or \
+        ('C:/msys64/ucrt64/bin/clang.exe' if os.name == 'nt' else None)
+    return found if found and Path(found).is_file() else None
+
+
+CC = clang()
+WASM_CC = os.environ.get('XCX_WASM_CC') or CC
+EVENTS = 100000
+WIN = os.name == 'nt'
+
+
+def to_wasm(source, out, env, *defines):
+    flags = ['-O2', '-Wall', '-Wno-infinite-recursion', '-nostdlib', *defines, '-I', ROOT / 'tools' / 'wasm_mod']
+    link = ['--no-entry', '-z', 'stack-size=16384', '--initial-memory=65536', '--max-memory=131072', '--strip-all']
+    if Path(WASM_CC).stem == 'zig':
+        subprocess.run([WASM_CC, 'cc', '-target', 'wasm32-freestanding', '-fno-sanitize=all', *flags, *('-Wl,' + x for x in ('--no-entry', '-z,stack-size=16384', *link[3:])),
+                        source, '-o', out], check=True)
+        return
+    # the linker by itself: some LLVM packages have lld without its name for wasm
+    lld = shutil.which('wasm-ld', path=env['PATH'])
+    subprocess.run([WASM_CC, '--target=wasm32', '-ffreestanding', *flags, '-c', source, '-o', f'{out}.o'], check=True, env=env)
+    subprocess.run([*([lld] if lld else [shutil.which('lld', path=env['PATH']), '-flavor', 'wasm']), *link, f'{out}.o', '-o', out], check=True, env=env)
+
+
+@unittest.skipUnless(CC or os.environ.get('XCX_REQUIRE_CLANG'), 'no clang')
+class ModWasm(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        cls.addClassCleanup(cls.temp.cleanup)
+        cls.root = Path(cls.temp.name)
+        lua = prepare()
+        libs = {f'l{x}.c' for x in ('auxlib', 'baselib', 'strlib', 'tablib', 'mathlib')}
+        core = [p for p in lua.glob('*.c') if p.name not in ('lua.c', 'luac.c', 'linit.c') and (not p.name.endswith('lib.c') or p.name in libs)]
+        R = ROOT / 'runtime'
+        cls.exe = cls.root / 'check.exe'
+        names = ('mod_package', 'mod_wasm', 'wasm_lib', 'wasm_kit', 'mod_page', 'mod_menu', 'mod_native_ui', 'mod_provider', 'mod_provider_platform', 'sha256',
+                 'mod_settings', 'platform/common', 'platform/win32' if WIN else 'platform/linux')
+        env = dict(os.environ, PATH=str(Path(CC).parent) + os.pathsep + os.environ['PATH'])
+        wasm2c = os.environ.get('XCX_WASM2C') or build_wasm2c.build(Path(CC).with_name('clang++' + build_wasm2c.EXE), cls.root / ('wasm2c' + build_wasm2c.EXE))
+
+        def built(name, defines=(), source=None):
+            wasm = cls.root / f'{name}.wasm'
+            to_wasm(source or HERE / 'bad.c', wasm, env, *defines)
+            build_mod.build(wasm, cls.root / 'mods-built', CC, wasm2c, os.environ.get('XCX_SYSROOT'))
+            return wasm
+        with ThreadPoolExecutor(4) as pool:
+            host = pool.submit(subprocess.run, [CC, '-O2', '-std=gnu11', '-Wall', '-Wextra', '-Wno-sign-compare', '-Wno-missing-field-initializers', '-I', R, '-I', lua,
+                                                HERE / 'check.c', *(R / f'{n}.c' for n in names), *core, ROOT / 'tests' / 'online_addon_stub.c', '-o', cls.exe,
+                                                *(['-static', '-lbcrypt', '-lwinmm'] if WIN else ['-lm', '-lpthread', '-ldl'])], check=True, env=env)
+            made = {'calls': pool.submit(built, 'calls', (), HERE / 'calls.c'),
+                    'early': pool.submit(built, 'early', (), HERE / 'early.c'),
+                    'tally': pool.submit(built, 'tally', (), ROOT / 'examples' / 'mods' / 'tally-c' / 'main.c')}
+            made |= {f'bad{k}': pool.submit(built, f'bad{k}', (f'-DBAD={k}',)) for k in range(7)}
+            host.result()
+            cls.wasm = {k: v.result() for k, v in made.items()}
+
+    def setUp(self):
+        self.mods = Path(tempfile.mkdtemp(dir=self.root))
+
+    def add(self, folder, wasm=None, lua=None, **more):
+        d = self.mods / folder
+        d.mkdir()
+        if wasm:
+            shutil.copy(self.wasm.get(wasm, wasm), d / 'main.wasm')
+        else:
+            shutil.copy(lua, d / 'main.lua')
+        what = {'id': folder, 'script': 'main.wasm' if wasm else 'main.lua', 'requires': ['wasm-mods'] if wasm else [], **more}
+        (d / 'mod.json').write_text(json.dumps(what))
+
+    def run_mods(self, events, seed=1, author=None, **env):
+        (self.mods / 'enabled.txt').write_text('\n'.join(sorted(p.name for p in self.mods.iterdir() if p.is_dir())) + '\n')
+        r = subprocess.run([self.exe, self.mods, str(events), str(seed), *([str(author)] if author else [])], capture_output=True, text=True, timeout=120,
+                           env=dict(os.environ, **env))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn('accounting', r.stdout)
+        self.did = {m[1]: m[2] for m in re.finditer(r'^did: (\S+) (.*)$', r.stdout, re.M)}
+        return r.stdout
+
+    def three(self):
+        """The mod with every call in C and in Lua, and the example."""
+        self.add('calls-c', 'calls')
+        self.add('calls-l', lua=HERE / 'calls.lua')
+        self.add('tally-c', 'tally')
+
+    def same(self, out):
+        self.assertNotIn(' error ', out)
+        self.assertEqual(self.did['calls-c'], self.did['calls-l'])
+        self.assertIn('tally-c', self.did)
+
+    def test_the_same_as_lua(self):
+        self.three()
+        for seed in range(1, 4):
+            out = self.run_mods(EVENTS, seed)
+            self.same(out)
+        print('\n' + '\n'.join(x for x in out.splitlines() if x.startswith(('did', 'time'))))
+        self.assertEqual(re.findall('calls-c log settings: (.*)', out), ['power is 2'])   # once, when the page's value changed
+
+    def test_the_list_of_calls(self):
+        listed = json.loads((ROOT / 'tools' / 'data' / 'mod_calls.json').read_text(encoding='utf-8'))
+        events = set(re.findall(r'^\s*\[MOD_EV_\w+\] = "([\w.]+)"', (ROOT / 'runtime' / 'mod_events.c').read_text(encoding='utf-8'), re.M))
+        self.assertEqual({'on_' + e.replace('.', '_') for e in events} | {'init', 'on_started', 'on_settings_changed'}, set(listed['handlers']))
+        fields = {k.lower(): v for k, v in listed['constants'][0][1].items()}
+        enum = re.search(r'enum \{ (WASM_FIELD_SEQ.*?), WASM_FIELDS \}', (ROOT / 'runtime' / 'wasm_mod.h').read_text(encoding='utf-8'))[1]
+        self.assertEqual({n.strip().lower().replace('wasm_field_', 'event_'): i for i, n in enumerate(enum.split(','))}, fields)
+        # every call of Lua's api=2 host is there for WebAssembly too, but for these
+        lua = set(re.findall(r'"host\.([\w.]+)"', (ROOT / 'runtime' / 'mod_runtime.c').read_text(encoding='utf-8')))
+        alone = {'started', 'api', 'id', 'limits', 'settings.register', 'settings.get', 'provider.status', 'provider.submit', 'ui.status', 'ui.enable', 'menu.register',
+                 'native_ui.report', 'native_ui.details_status', 'native_ui.toast', 'online.register_addon'}
+        self.assertEqual({x.replace('.', '_') for x in lua - alone}, {c['name'] for c in listed['calls']} - {'limit', 'setting', 'event_get'})
+
+    def test_author_mode(self):
+        self.three()
+        for author in (1, 77):
+            out = self.run_mods(EVENTS // 5, 2, author)
+            self.same(out)
+            self.assertIn('mods: calls-c started again at the save load (author mode)', out)
+
+    def test_author_mode_starts_a_stopped_mod_once(self):
+        self.add('bad1', 'bad1')
+        out = self.run_mods(600, 5, 1)
+        again = out.count('bad1 started again at the save load')
+        self.assertGreater(out.count('bad1 back after a save load'), 2)
+        self.assertEqual(out.count('bad1 log init: begins'), 1 + again)
+
+    def test_a_mod_that_fails_at_its_start(self):
+        """It is off, its library is let go (a second mod with the same file fails by itself), and no event reaches it."""
+        self.three()
+        self.add('init-a', 'bad6')
+        self.add('init-b', 'bad6')
+        out = self.run_mods(2000)
+        for name in ('init-a', 'init-b'):
+            self.assertEqual(re.findall(f'mods: {name} error (.*)', out), ['init: divided by zero'])
+            self.assertNotIn(f'{name} back after', out)
+            self.assertNotIn(name, self.did)
+        self.assertEqual(self.did['calls-c'], self.did['calls-l'])
+
+    def test_asking_before_the_game_has_started(self):
+        for early in ('', '1'):
+            with self.subTest(early=early):
+                self.setUp()
+                self.add('early', 'early')
+                out = self.run_mods(50, XCX_CHECK_EARLY=early) if early else self.run_mods(50)
+                self.assertEqual(out.count('before the game has started'), 1 if early else 0)
+                self.assertEqual(out.count('asks for "no such", which its mod.json does not have'), 1)
+                self.assertNotIn('nor this', out)   # said once a mod
+                self.assertTrue(self.did['early'].startswith('1 calls' if early else '8 calls'), self.did)
+
+    def test_lua_mods_share_among_themselves(self):
+        """What two Lua mods that ask for too much get is the same with WebAssembly mods beside them."""
+        for name in ('heavy-a', 'heavy-b'):
+            self.add(name, lua=HERE / 'heavy.lua')
+        out = self.run_mods(200)
+        alone = self.did
+        self.assertNotIn(' error ', out)
+        self.assertEqual(set(alone), {'heavy-a'}, out)
+        for name in ('calls', 'tally', 'bad0', 'early'):
+            self.add(f'{name}-w', name)
+        out = self.run_mods(200)
+        self.assertNotIn(' error ', out)
+        self.assertEqual({k: v for k, v in self.did.items() if k.startswith('heavy')}, alone)
+
+    def test_a_broken_mod_is_stopped_alone(self):
+        self.three()
+        self.run_mods(5000, 3)
+        alone = self.did
+        for k in range(6):
+            self.add(f'bad{k}', f'bad{k}')
+        out = self.run_mods(5000, 3)
+        for k, why in enumerate(('step limit exceeded: 200000 an event', 'outside its memory', 'called itself too deep', 'divided by zero', 'log exceeds 256 bytes'), 1):
+            with self.subTest(why=why):
+                self.assertRegex(out, rf'mods: bad{k} error game: .*{why}')
+                self.assertGreater(len(re.findall(rf'mods: bad{k} back after a save load', out)), 10)
+        self.assertNotIn('bad0 error', out)
+        for name, did in alone.items():   # the others heard every event and did what they did without the broken ones
+            self.assertEqual(self.did[name], did, name)
+        print('\n' + re.search('^time.*', out, re.M)[0])
+
+    def test_memory_is_given_back(self):
+        self.add('calls-c', 'calls')
+        self.add('tally-c', 'tally')
+        out = self.run_mods('again', 200)
+        started, left = map(int, re.search(r'again: (\d+) started, (-?\d+) KB left', out).groups())
+        self.assertEqual(started, 400)
+        self.assertLess(left, 500)   # each has 64 KB, and a start that kept it would leave 25 MB
+
+    def test_refused(self):
+        self.three()
+        self.add('no-requires', 'bad0', requires=[])
+        self.add('old-api', 'bad0', api=1)
+        self.add('twin-a', 'bad0')
+        self.add('twin-b', 'bad0')
+        unbuilt = self.root / 'unbuilt.wasm'
+        unbuilt.write_bytes(self.wasm['bad0'].read_bytes() + b'\0\1\0')   # an empty custom part: another file, never built
+        self.add('unbuilt', unbuilt)
+        self.add('word-only', 'bad0', requires=[], name='wasm-mods', needs=['wasm-mods'])
+        self.add('refused', 'bad4')   # left out as a data mod: hears nothing
+        out = self.run_mods(2000)
+        for text in ('no-requires: a .wasm script needs "requires"', 'word-only: a .wasm script needs "requires"', 'old-api: a .wasm script is api 2', "twin-b error load: its script is the same file as twin-a's",
+                     'unbuilt error load: it is not made ready for this PC', 'calls-c ready'):
+            self.assertIn(text, out)
+        self.assertNotIn('refused', self.did)
+        self.assertNotIn('refused error', out)   # it would divide by zero at the fifth
+        self.assertNotIn('twin-b', self.did)
+        self.assertEqual(self.did['calls-c'], self.did['calls-l'])
+
+    def test_a_library_that_is_not_the_one_built(self):
+        """Neither a changed library nor one another builder made is loaded."""
+        built = self.root / 'mods-built'
+        note = next(p for p in built.glob('*.json') if json.loads(p.read_text())['library'] and p.name.startswith(build_mod.hashlib.sha256(self.wasm['bad0'].read_bytes()).hexdigest()))
+        was = note.read_text()
+        self.addCleanup(note.write_text, was)
+        self.add('bad0', 'bad0')
+        for change, why in (({'sha256': '0' * 64}, 'not the one that was built'), ({'builder': '0' * 64}, 'another version of the game'),
+                            ({'library': '../' + 'a' * 61 + note.name[64:-5]}, 'note of its build is damaged')):
+            with self.subTest(change=change):
+                note.write_text(json.dumps({**json.loads(was), **change}))
+                self.assertRegex(self.run_mods(100), f'bad0 error load: .*{why}')
+                self.assertNotIn('bad0', self.did)
+
+
+if __name__ == '__main__':
+    unittest.main()
