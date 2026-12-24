@@ -54,7 +54,7 @@ refused. On Linux the compiler needs `lld` beside it.
 3. **The library.** Clang compiles that C with `tools/wasm_mod/shim.c`, which answers the module's calls through one table
    (`runtime/wasm_mod.h`). The library exports one function, which gives that table.
 
-Both programs run in a folder that is removed afterwards, with 30 seconds and 2 GB each, low priority, no window and nothing of the game's
+Both programs run in a folder that is removed afterwards, with two minutes and 2 GB each, low priority, no window and nothing of the game's
 environment or open files (`runtime/platform/tool_run.c`). The result is the library and a note named after the SHA-256 of the `.wasm`, with the
 library's own hash and what made it.
 

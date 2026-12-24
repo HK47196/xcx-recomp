@@ -11,7 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { TOOL_MS = 30000, C_MAX = 64 << 20, LIB_MAX = 16 << 20 };
+enum { TOOL_MS = 120000, C_MAX = 64 << 20, LIB_MAX = 16 << 20 };   // by the clock, at low priority: a busy PC must not refuse a good mod
 #define TOOL_MEMORY (2ull << 30)
 #define FRAME "-Wframe-larger-than=4096"             // bytes of stack one function may take: shim.c checks where a frame starts, not where it ends
 #define ROOM_NEEDED (64ll << 20)                     // of the disk, for a build
