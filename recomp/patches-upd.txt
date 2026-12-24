@@ -978,6 +978,18 @@ site xcx60 main 9f1590 11000529 @page:x11 b940ad6b 2a4b056b 1200016b 0b0b0129
 site xcx60 main 9f15d0 11000509 @page:x10 b940ad4a 1200150b 0b0a0169
 site xcx60 main 9f15ec 6b0a011f 5101012c 5100fd6b 0a2c016b 2a8b7d4a 1200154a 6b0a011f
 site xcx60 main 9f1c44 11000508 @page:x10 b940ad4a 2a4a054a 1200014a 0b0a0108
+# Battle QTE wait countdown (main+0x61860, called from main+0x6366c <- BattleManager::Update main+0x676a4 on the main
+# simulation thread): decrements [x0, #0x1c] by 1 per rendered frame instead of once per 30 Hz tick, speeding up Type 3
+# Normal Bind QTE inter-prompt and AI drop-roll wait countdowns (60/50/40/30 frames in BTL_BtnChallengeRestive), Type 1
+# pre-prompt delays (10 frames), and Type 4 Help QTE delays (BTL_BtnChallengeHelp.waitFrame = 30 frames and hardcoded
+# 10-frame state-4 delay at main+0x62578) above 30 fps. Subtract whole 30 Hz simulation ticks from page[+0x90]
+# (frame_rate.c frame_step_game_tick, which caps inc <= 30 so t <= 31, within the 1 <= t <= 0x80000000 (-t) ASR 31 mask
+# and saturating-sub domain), clamping positive underflow to 0 on slow frames (t >= 2) while skipping the store on
+# non-tick frames (t == 0) and when w8 <= 0. Leaves [x0, #0x20], x0, and s0 (used by Type 2 Special/Boss Bind QTE)
+# untouched, and keeps virtual dispatch active once [x0, #0x1c] <= 0 so continuous-dt/polling QTEs still update (leaving
+# Type 3 AI's 1-frame state 1->2 handoff at rendered-frame latency, ~1.6%-3.2% shorter on 60-30 frame cycles). x9 is
+# overwritten by the original instruction; x10 is caller-saved scratch unread across main+0x61864..0x618a4 and tail call.
+site xcx60 main 61864 71000509 @page:x9 b940912a 4b0a0109 0aa97d29 4b0a03ea 0a8a7d0a 7100055f
 
 # Grass distance (runtime/grass.c, XCX_GRASS_DISTANCE). runtime/grass.c writes three floats to the patch page: +0x100
 # the scale, +0x104 the fine window (30 m x scale; 30 m with Far grass Lighter) and +0x108 the minimum range (30 m x
