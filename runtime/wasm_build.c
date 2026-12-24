@@ -126,6 +126,7 @@ static int compile(const Bench *b, const WasmChecked *m, char *why, size_t cap) 
     if (m->imports) args[n++] = "-DMOD_IMPORTS";
 #ifdef _WIN32
     args[n++] = "-Wl,--no-insert-timestamp";   // the same bytes each time
+    args[n++] = "-static";   // some compilers would have it need a DLL of theirs, which is not beside the game
 #else
     char sysroot[1320];
     static const char *const more[] = {"--target=x86_64-linux-gnu", "-fuse-ld=lld", "-fPIC", "-fstack-clash-protection", "-fvisibility=hidden", "-Wl,-z,now", "-Wl,-z,defs", "-lpthread", "-lm"};

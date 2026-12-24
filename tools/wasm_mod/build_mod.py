@@ -54,7 +54,7 @@ def builder(clang):
             made = Path(t) / out.name
             env = dict(os.environ, PATH=str(Path(clang).parent) + os.pathsep + os.environ.get('PATH', ''))
             subprocess.run([clang, '-O2', '-std=gnu17', '-w', '-shared', '-DXCX_NO_TEST_HOOKS', '-I', R, *SOURCES, '-o', made,
-                            *(['-Wl,--export-all-symbols', '-lbcrypt', '-lwinmm'] if WIN else ['-fPIC', '-lm', '-lpthread', '-ldl'])], check=True, env=env)
+                            *(['-static', '-Wl,--export-all-symbols', '-lbcrypt', '-lwinmm'] if WIN else ['-fPIC', '-lm', '-lpthread', '-ldl'])], check=True, env=env)
             try:
                 os.replace(made, out)
             except PermissionError:   # Windows: another run made it first and has it loaded

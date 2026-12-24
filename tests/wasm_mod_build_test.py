@@ -8,6 +8,7 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -364,6 +365,16 @@ class Build(unittest.TestCase):
         f = self.dir / 'm.wasm'
         f.write_bytes(data)
         return B.build(f, self.dir / 'out', CC, self.wasm2c, os.environ.get('XCX_SYSROOT'))
+
+    def test_it_needs_windows_alone(self):
+        """Not a DLL that is only in the compiler's folder. Loading it from here would not always tell."""
+        if os.name != 'nt':
+            return
+        objdump = shutil.which('llvm-objdump', path=Path(CC).parent) or shutil.which('objdump', path=Path(CC).parent)
+        dump = subprocess.run([objdump, '-p', self.build(module())], capture_output=True, text=True, check=True).stdout
+        needs = [n.lower() for n in re.findall(r'DLL Name: (\S+)', dump)]
+        self.assertIn('kernel32.dll', needs)
+        self.assertEqual([n for n in needs if not n.startswith(('api-ms-win-crt-', 'kernel32.'))], [])
 
     def load(self, data, says=1, answer=0):
         """The library's api. What the mod asks for lands in self.asked and is answered with answer; says 0: refused."""
