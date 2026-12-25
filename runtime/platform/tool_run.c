@@ -19,6 +19,9 @@ static void keep(Out *o, const char *s, size_t n) {
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <wchar.h>
+#ifndef PROC_THREAD_ATTRIBUTE_JOB_LIST   // the headers have it for a _WIN32_WINNT of Windows 10 and later only
+#define PROC_THREAD_ATTRIBUTE_JOB_LIST 0x2000D
+#endif
 enum { PATHS = 2048, LINE = 32768 };
 
 static int widen(const char *s, wchar_t *w, int cap) { return MultiByteToWideChar(CP_UTF8, 0, s, -1, w, cap); }
@@ -76,18 +79,18 @@ int tool_run(const ToolRun *t, char *out, size_t cap) {
                                                 .ProcessMemoryLimit = (SIZE_T)t->memory};
     ok = ok && nul != INVALID_HANDLE_VALUE && job && SetInformationJobObject(job, JobObjectExtendedLimitInformation, &lim, sizeof lim);
     if (ok) {
-        // it gets these two handles and no other the game has open for inheriting at this moment
+        // It gets these two handles and no other the game has open for inheriting at this moment. Windows makes it in the job: put
+        // there afterwards, it would stay for good, should the game end in between.
         _Alignas(16) char room[128];
         HANDLE given[2] = {wr, nul};
         SIZE_T size = sizeof room;
         STARTUPINFOEXW si = {.StartupInfo = {.cb = sizeof si, .dwFlags = STARTF_USESTDHANDLES, .hStdInput = nul, .hStdOutput = wr, .hStdError = wr},
                              .lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)room};
-        ok = InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &size) &&
+        ok = InitializeProcThreadAttributeList(si.lpAttributeList, 2, 0, &size) &&
              UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, given, sizeof given, NULL, NULL) &&
-             CreateProcessW(w->exe, w->line, NULL, NULL, TRUE, CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT |
+             UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job, sizeof job, NULL, NULL) &&
+             CreateProcessW(w->exe, w->line, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT |
                             EXTENDED_STARTUPINFO_PRESENT | BELOW_NORMAL_PRIORITY_CLASS, w->env, w->dir, &si.StartupInfo, &p);
-        if (ok && !AssignProcessToJobObject(job, p.hProcess)) TerminateProcess(p.hProcess, 1), ok = 0;   // never without limits
-        if (ok) ResumeThread(p.hThread);
     }
     if (wr) CloseHandle(wr);
     int code = TOOL_NOT_STARTED;
