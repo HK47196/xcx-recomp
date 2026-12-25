@@ -116,8 +116,13 @@ static void check_layout(int layout) {
     const unsigned slot = 825 + layout; import_slot = slot;
     const char *stage = g_stage;
     tex_t atlas = {.d = {.target = NVN_TEXTURE_TARGET_2D, .format = INLINE_NVN_FORMAT, .flags = NVN_TEXTURE_FLAGS_LINEAR,
-                         .width = AW, .height = AH, .depth = 1, .levels = 1, .stride = BW * 16}, .pool = g_pool, .serial = 31};
+                         .width = AW, .height = AH, .depth = 1, .levels = 1, .stride = BW * 16},
+                   .in_pool = 1, .pool_flags = NVN_MEMORY_POOL_FLAGS_CPU_CACHED, .pool = g_pool, .serial = 31};
     nvn_tex_layout(&atlas.d, &atlas.L); atlas.mem = calloc(1, atlas.L.size); assert(atlas.mem);
+    static pool_t atlas_pools[INLINE_LAYOUTS];
+    atlas_pools[layout] = (pool_t){.magic = NVN_POOL_MAGIC, .flags = NVN_MEMORY_POOL_FLAGS_CPU_CACHED,
+                                   .mem = atlas.mem, .size = atlas.L.size};
+    atlas.pool = &atlas_pools[layout];
     uint8_t *blocks = malloc((size_t)BW * BH * 16); assert(blocks);
     for (unsigned by = 0; by < BH; by++) for (unsigned bx = 0; bx < BW; bx++) {
         uint32_t col = block_rgba((int)bx, (int)by);
@@ -236,13 +241,21 @@ static void check_hint(void) {
     const char *stage = g_stage;
     const int expected_base = strcmp(stage, "pixels") && strcmp(stage, "image") && strcmp(stage, "upload") && strcmp(stage, "blit") && strcmp(stage, "source");
     tex_t hint = {.d = {.target = NVN_TEXTURE_TARGET_2D, .format = HINT_NVN_FORMAT, .flags = NVN_TEXTURE_FLAGS_LINEAR,
-                        .width = W, .height = H, .depth = 1, .levels = 1, .stride = W * 4}, .pool = g_pool, .serial = 51};
+                        .width = W, .height = H, .depth = 1, .levels = 1, .stride = W * 4},
+                  .in_pool = 1, .pool_flags = NVN_MEMORY_POOL_FLAGS_CPU_CACHED, .pool = g_pool, .serial = 51};
     nvn_tex_layout(&hint.d, &hint.L);
     uint32_t *mem = calloc(1, HINT_BYTES); assert(mem && hint.L.size <= HINT_BYTES);
     for (unsigned y = 0; y < H; y++) for (unsigned x = 0; x < W; x++) mem[y * W + x] = block_rgba((int)x / 4, (int)y / 4);
+    static pool_t hint_pool, twin_pool;
+    hint_pool = (pool_t){.magic = NVN_POOL_MAGIC, .flags = NVN_MEMORY_POOL_FLAGS_CPU_CACHED,
+                         .mem = (uint8_t *)mem, .size = HINT_BYTES};
+    hint.pool = &hint_pool;
     hint.mem = (uint8_t *)mem; fixture_hint = mem;
     vk_texture_register(slot, &hint, NULL);
     tex_t twin = hint; twin.serial = 52; twin.mem = calloc(1, HINT_BYTES); assert(twin.mem);   // same shape, other content: its hash is the real one
+    twin_pool = (pool_t){.magic = NVN_POOL_MAGIC, .flags = NVN_MEMORY_POOL_FLAGS_CPU_CACHED,
+                         .mem = twin.mem, .size = HINT_BYTES};
+    twin.pool = &twin_pool;
     memcpy(twin.mem, mem, (size_t)W * H * 4);
     vk_texture_register(other, &twin, NULL);
     g_pad_snapshot = 0;
@@ -310,10 +323,15 @@ static void check_soul(void) {
     const unsigned slot = 842, W = SOUL_W, H = SOUL_H;
     const int expected_base = strcmp(g_stage, "pixels") && strcmp(g_stage, "image") && strcmp(g_stage, "upload") && strcmp(g_stage, "blit") && strcmp(g_stage, "source");
     tex_t soul = {.d = {.target = NVN_TEXTURE_TARGET_2D, .format = HINT_NVN_FORMAT, .flags = NVN_TEXTURE_FLAGS_LINEAR,
-                        .width = W, .height = H, .depth = 1, .levels = 1, .stride = W * 4}, .pool = g_pool, .serial = 61};
+                        .width = W, .height = H, .depth = 1, .levels = 1, .stride = W * 4},
+                  .in_pool = 1, .pool_flags = NVN_MEMORY_POOL_FLAGS_CPU_CACHED, .pool = g_pool, .serial = 61};
     nvn_tex_layout(&soul.d, &soul.L);
     uint32_t *mem = calloc(1, SOUL_BYTES); assert(mem && soul.L.size <= SOUL_BYTES);
     for (unsigned y = 0; y < H; y++) for (unsigned x = 0; x < W; x++) mem[y * W + x] = block_rgba((int)x / 4, (int)y / 4);
+    static pool_t soul_pool;
+    soul_pool = (pool_t){.magic = NVN_POOL_MAGIC, .flags = NVN_MEMORY_POOL_FLAGS_CPU_CACHED,
+                         .mem = (uint8_t *)mem, .size = SOUL_BYTES};
+    soul.pool = &soul_pool;
     soul.mem = (uint8_t *)mem; fixture_soul = mem;
     vk_texture_register(slot, &soul, NULL);
     g_pad_snapshot = 0;
@@ -350,9 +368,15 @@ static void check_hold(void) {
     const unsigned slot = 843, W = HOLD_W, H = HOLD_H;
     const int expected_base = strcmp(g_stage, "pixels") && strcmp(g_stage, "image") && strcmp(g_stage, "upload") && strcmp(g_stage, "blit") && strcmp(g_stage, "source");
     tex_t hold = {.d = {.target = NVN_TEXTURE_TARGET_2D, .format = INLINE_NVN_FORMAT, .flags = NVN_TEXTURE_FLAGS_LINEAR,
-                        .width = W, .height = H, .depth = 1, .levels = 1, .stride = (W / 4) * 16}, .pool = g_pool, .serial = 71};
+                        .width = W, .height = H, .depth = 1, .levels = 1, .stride = (W / 4) * 16},
+                  .in_pool = 1, .pool_flags = NVN_MEMORY_POOL_FLAGS_CPU_CACHED, .pool = g_pool, .serial = 71};
     nvn_tex_layout(&hold.d, &hold.L);
-    uint8_t *mem = calloc(1, HOLD_BYTES > hold.L.size ? HOLD_BYTES : hold.L.size); assert(mem);
+    size_t hold_sz = HOLD_BYTES > hold.L.size ? HOLD_BYTES : hold.L.size;
+    uint8_t *mem = calloc(1, hold_sz); assert(mem);
+    static pool_t hold_pool;
+    hold_pool = (pool_t){.magic = NVN_POOL_MAGIC, .flags = NVN_MEMORY_POOL_FLAGS_CPU_CACHED,
+                         .mem = mem, .size = hold_sz};
+    hold.pool = &hold_pool;
     for (unsigned by = 0; by < H / 4; by++) for (unsigned bx = 0; bx < W / 4; bx++) {
         uint32_t col = block_rgba((int)bx, (int)by);
         bc7_solid(mem + ((size_t)by * (W / 4) + bx) * 16, (col & 255) / 2, (col >> 8 & 255) / 2, (col >> 16 & 255) / 2, 127);
@@ -409,10 +433,11 @@ int __wrap_main(int argc, char **argv) {
     write16(rect+0x34c,14); write16(rect+0x34e,24); write64(wrapper+0x38,(uintptr_t)rect);
     Cpu cpu={0}; cpu.x[0]=(uintptr_t)wrapper; cpu.x[1]=14; cpu.x[30]=MOD_MAIN_BASE+0x60f690;
     appendage_glyph_attach(&cpu);
-    pool_t pool={.flags=NVN_MEMORY_POOL_FLAGS_CPU_CACHED};
+    pool_t pool={.magic=NVN_POOL_MAGIC,.flags=NVN_MEMORY_POOL_FLAGS_CPU_CACHED};
     tex_t source={.d={.target=NVN_TEXTURE_TARGET_2D,.format=77,.flags=NVN_TEXTURE_FLAGS_LINEAR,
-      .width=512,.height=192,.depth=1,.levels=1},.pool=&pool,.serial=9};
+      .width=512,.height=192,.depth=1,.levels=1},.in_pool=1,.pool_flags=NVN_MEMORY_POOL_FLAGS_CPU_CACHED,.pool=&pool,.serial=9};
     nvn_tex_layout(&source.d,&source.L); source.mem=calloc(1,source.L.size); assert(source.mem);
+    pool.mem=source.mem; pool.size=source.L.size;
     vk_texture_register(824,&source,NULL);
     uint64_t handle=APPENDAGE_GLYPH_TAG|(1ull<<44)|0x10400338;
     assert(vk_appendage_capture_source(handle));

@@ -31,7 +31,7 @@ The game keeps asking for `gamedata01` to `gamedata03` and their `.tmb` thumbnai
 
 Loading, saving and creating a slot all go through that function, so the game needs no knowledge of pages. Page 1 uses the game's own file names. Existing saves keep working, and a build without the hooks reads the same files.
 
-The screen reads its rows when it opens. On a page change the screen's loading state is started again (`save_pages_reload`). The rows are marked requested and the loading flag is set. The screen's own code then reloads them from the files of the new page and redraws.
+The screen reads its rows when it opens. On a page change the screen's loading state is started again (`save_pages_reload`). The rows are marked requested, and the loading flag and the row loader's batch bit are set. The screen's own code then reloads them from the files of the new page and redraws. A row counts as loaded before its thumbnail is read, so the batch bit is what makes the screen wait for the last thumbnail.
 
 The generator emits the hooks for the 2.0.0 `main` only. It checks the build ID, the hash and the instruction words at every site (`recomp/save_pages.py`). Another `main` is lifted without them.
 
@@ -63,7 +63,7 @@ The pane has the layout's smaller sub-title style, so `title_label` gives it the
 
 ## Checks
 
-- `tests/save_pages_check.py` runs the page range, the name mapping, the label, the page names (cleaning, limit, file format), the last page, the newest save's page, the pad hook's results and the reading of `save-pages.txt`. `tests/save_pages_hook_test.py` checks the C that `recomp/save_pages.py` emits at the pad site. Neither needs game files, and CI runs both.
+- `tests/save_pages_check.py` runs the page range, the name mapping, the label, the page names (cleaning, limit, file format), the last page, the newest save's page, the pad hook's results, what a page change resets on the screen and the reading of `save-pages.txt`. `tests/save_pages_hook_test.py` checks the C that `recomp/save_pages.py` emits at the pad site. Neither needs game files, and CI runs both.
 - `python3 recomp/gen.py` stops with a message when an instruction word at a site differs.
 - By hand, with a profile that has saves:
   1. Open Load Game on the title screen.

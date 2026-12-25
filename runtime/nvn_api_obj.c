@@ -191,7 +191,7 @@ int nvn_tex_live_at(const void *mem, tex_t *out) {
 
 // Releases the back end's texture and the live entry of an initialized texture object.
 static void tex_release(tex_t *o) {
-    live_del(o);
+    if (o->in_pool) live_del(o);
     gfx_backend()->texture_release(o);
 }
 
@@ -212,15 +212,51 @@ NVN_API(nvnTextureInitialize) {
     o->has_layout = s->has_layout;
     memcpy(o->layout, s->layout, 8);
     nvn_tex_layout(&o->d, &o->L);
-    o->mem = s->pool && s->pool->mem ? s->pool->mem + s->off : NULL;
+    const pool_t *p = s->pool;
+    int pool_ok = p && p->magic == NVN_POOL_MAGIC && p->mem;
+    int in_pool = pool_ok && s->off >= 0 && (uint64_t)s->off <= p->size && o->L.size <= p->size - (uint64_t)s->off;
+    o->in_pool = (uint8_t)in_pool;
+    o->pool_flags = pool_ok ? (uint16_t)p->flags : 0;
+    o->mem = pool_ok ? (uint8_t *)((uintptr_t)p->mem + (uint64_t)s->off) : NULL;
+    if (!o->in_pool) {
+        static const char *const reasons[6] = {
+            "null pool",
+            "uninitialized pool",
+            "pool without storage",
+            "negative offset",
+            "offset past pool end",
+            "storage exceeds pool",
+        };
+        static volatile int32_t n_oob[6];
+        int why_i = !p ? 0
+                  : p->magic != NVN_POOL_MAGIC ? 1
+                  : !p->mem ? 2
+                  : s->off < 0 ? 3
+                  : (uint64_t)s->off > p->size ? 4
+                  : 5;
+        if (plat_inc32(&n_oob[why_i]) <= 16) {
+            char at[160];
+            uint64_t lr = c->x[30];
+            ldr_describe(lr >= 4 ? lr - 4 : lr, at, (int)sizeof at);
+            rt_log("nvn: texture %p (%ux%u fmt=%#x flags=%#x size=%#llx%s) quarantined (%s) at %s: "
+                   "pool %p (mem=%p size=%#llx flags=%#x) + off=%#llx -> mem=%p; "
+                   "treating as GPU-only without host storage access",
+                   (void *)o, o->d.width, o->d.height, o->d.format, o->d.flags, (unsigned long long)o->L.size,
+                   s->pkg_data ? " pkg_data skipped" : "", reasons[why_i], at, (void *)p,
+                   pool_ok ? (void *)p->mem : NULL, pool_ok ? (unsigned long long)p->size : 0ull,
+                   (unsigned)o->pool_flags, (unsigned long long)s->off, (void *)o->mem);
+        }
+    }
     if (s->pkg_data) {
-        if (!o->mem || nvn_gpu_only((uintptr_t)o->mem))
-            rt_fatal("nvn: packaged texture data without CPU-visible storage");
-        memcpy(o->mem, s->pkg_data, (size_t)o->L.size);
-        nvn_guest_written((uintptr_t)o->mem, o->L.size);
+        if (o->in_pool) {
+            if (!o->mem || nvn_gpu_only((uintptr_t)o->mem))
+                rt_fatal("nvn: packaged texture data without CPU-visible storage");
+            memcpy(o->mem, s->pkg_data, (size_t)o->L.size);
+            nvn_guest_written((uintptr_t)o->mem, o->L.size);
+        }
     }
     o->serial = nvn_new_serial();
-    live_put(o);
+    if (o->in_pool) live_put(o);
     NVN_LOG("Texture %p %ux%ux%u lv%u fmt=%#x tgt=%d flags=%#x size=%#llx", (void *)o, o->d.width, o->d.height,
             o->d.depth, o->d.levels, o->d.format, o->d.target, o->d.flags, (unsigned long long)o->L.size);
     ret_x(c, 1);
@@ -241,7 +277,8 @@ NVN_API(nvnTextureGetStorageSize) { ret_x(c, (uint32_t)(int)CTX(c)->L.size); }
 // NVNboolean nvnTextureCompare(const NVNtexture *a, const NVNtexture *b)
 NVN_API(nvnTextureCompare) {
     const tex_t *x = arg_p(c, 0), *y = arg_p(c, 1);
-    ret_x(c, !memcmp(&x->d, &y->d, sizeof x->d) && x->mem == y->mem);
+    ret_x(c, !memcmp(&x->d, &y->d, sizeof x->d) && x->mem == y->mem &&
+                 x->in_pool == y->in_pool && (x->in_pool || x->pool == y->pool));
 }
 // int nvnTextureGetRawStorageClass(const NVNtexture *t): no prototype in nvn.h. Call sites compare the result with 1
 // and set a status bit when it differs; the meaning is unverified, so 1.

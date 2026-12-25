@@ -289,10 +289,9 @@ class PlanTest(unittest.TestCase):
                                     'isle/romfs/zone/zone0001/old/x.json', 'isle/romfs/zone/zone0001/notes.txt'), g)
         self.assertEqual(p.paint_files, ['Zone/ZONE0001/Reef.JSON', 'zone/zone0001/isle.json'])
         self.assertEqual(p.new_files, ['zone/zone0001/notes.txt', 'zone/zone0001/old/x.json'])
-        for lang, text in (('en', '2 of these are region paint files'), ('ru', '2 из них')):
-            cat = json.loads((ROOT / 'installer' / 'text' / (lang + '.json')).read_text(encoding='utf-8'))
-            lines = mod_layout.describe(p, lambda i, **k: cat[i].format(**k))
-            self.assertTrue(any(text in line and 'zone/zone0001/' in line for line in lines), lines)
+        en = json.loads((ROOT / 'installer' / 'text' / 'en.json').read_text(encoding='utf-8'))
+        lines = mod_layout.describe(p, lambda i, **k: en[i].format(**k))
+        self.assertTrue(any('2 of these are region paint files' in line and 'zone/zone0001/' in line for line in lines), lines)
         self.assertTrue(mod_layout.needs_confirm(p))
         # without a romfs folder the paint files alone place the mod
         p = mod_layout.plan(members('isle/zone/zone0001/isle.json'), g)
@@ -306,10 +305,9 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(p.chart_files, ['Zone/Chart/Ice.JSON', 'zone/chart.json'])
         self.assertEqual(p.paint_files, [])
         self.assertEqual(p.new_files, ['zone/chart/notes.txt', 'zone/chart/old/x.json'])
-        for lang, text in (('en', '2 of these are a region chart'), ('ru', '2 из них')):
-            cat = json.loads((ROOT / 'installer' / 'text' / (lang + '.json')).read_text(encoding='utf-8'))
-            lines = mod_layout.describe(p, lambda i, **k: cat[i].format(**k))
-            self.assertTrue(any(text in line and 'zone/chart/' in line for line in lines), lines)
+        en = json.loads((ROOT / 'installer' / 'text' / 'en.json').read_text(encoding='utf-8'))
+        lines = mod_layout.describe(p, lambda i, **k: en[i].format(**k))
+        self.assertTrue(any('2 of these are a region chart' in line and 'zone/chart/' in line for line in lines), lines)
         self.assertTrue(mod_layout.needs_confirm(p))
         # without a romfs folder the chart alone places the mod
         p = mod_layout.plan(members('ice/zone/chart.json', 'ice/zone/chart/a.json'), g)
@@ -351,16 +349,13 @@ class PlanTest(unittest.TestCase):
 
     def test_describe_uses_every_line_the_catalog_has(self):
         en = json.loads((ROOT / 'installer' / 'text' / 'en.json').read_text(encoding='utf-8'))
-        ru = json.loads((ROOT / 'installer' / 'text' / 'ru.json').read_text(encoding='utf-8'))
         used = []
         cat = lambda i, **k: used.append(i) or en[i].format(**k)
         for m, g in ((members('m/chr/np/a.wimdo', 'm/chr/np/b', 'exefs/x', 'r.txt', 'other/y'), self.G),
                      (members(*(f'romfs/f{i}' for i in range(20))), None),
                      (members('romfs/mod/a'), None), (members('m/bdat/a'), None)):
             mod_layout.describe(mod_layout.plan(m, g), cat)
-        self.assertTrue(set(used) <= set(en) and set(used) <= set(ru))
-        ids = {i for i in en if i.startswith(('layout.', 'archive.'))} | {i for i in en if i.startswith('mods.')}
-        self.assertEqual(sorted(ids - set(ru)), [])
+        self.assertTrue(set(used) <= set(en))
 
 
 class ManualTest(unittest.TestCase):

@@ -38,3 +38,7 @@ void avatar_beard_loaded(uint64_t ui, uint64_t rec);
 void avatar_beard_present(void);
 // The game exits: the picks file is written if it changed.
 void avatar_beard_flush(void);
+// Test hooks, the plan line "facialhair" (runtime/test_avatar.c): from now on the player's model in the field wears
+// Mustache and Beard style mustache and beard (0 none) instead of its line of the picks file, and each of the player's
+// models seen so far draws them again (*redrawn: how many). 0 when the head mod is not installed or has fewer styles.
+int avatar_beard_test_styles(unsigned mustache, unsigned beard, int *redrawn);

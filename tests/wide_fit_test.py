@@ -30,7 +30,7 @@ class WideFit(unittest.TestCase):
             env['PATH'] = str(Path(cc).parent) + os.pathsep + env.get('PATH', '')
         for opt in ('-O0', '-O2'):
             subprocess.run([cc, opt, '-std=gnu11', '-Wall', '-Wno-unused-parameter', '-I', str(ROOT / 'tools/runtime-layout'), '-Werror', '-I', str(ROOT / 'runtime'),
-                            str(ROOT / 'tests' / 'wide_fit_check.c'), '-o', str(exe)], check=True, env=env)
+                            str(ROOT / 'tests' / 'wide_fit_check.c'), str(ROOT / 'runtime' / 'nvn_tex.c'), '-o', str(exe)], check=True, env=env)
             r = subprocess.run([str(exe)], capture_output=True, text=True, env=env)
             print(opt, r.stdout.strip().splitlines()[-1] if r.stdout.strip() else '')
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

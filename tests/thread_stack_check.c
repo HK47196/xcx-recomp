@@ -20,9 +20,6 @@
 #include <windows.h>
 #else
 #include <pthread.h>
-#include <stdbool.h>
-// the one SDL call linux.c makes
-bool SDL_SetClipboardText(const char *text) { (void)text; return true; }
 #endif
 
 // the rest of the game's one call into the platform file's exit path

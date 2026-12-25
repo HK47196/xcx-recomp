@@ -15,7 +15,7 @@ static void dump(void) {
         if(m->page_version==2){   // a version 2 page (runtime/mod_page.h): its sections and the fields' v2 parts
             printf("page %s %d sections %d\n",m->id,m->page_version,m->section_count);
             for(int j=0;j<m->field_count;++j){const ModField *f=&m->fields[j];printf("v2 %s %s section %d next %d start %d shown %d %d\n",m->id,f->id,f->section,f->next_start,f->start_value,f->shown_field,f->shown_value);}
-            char text[256];if(mod_ui_text(m->id,"ru",m->field_count?m->fields[0].id:"title",text,sizeof text))printf("text %s ru %s\n",m->id,text);
+            char text[256];if(mod_ui_text(m->id,"fr",m->field_count?m->fields[0].id:"title",text,sizeof text))printf("text %s fr %s\n",m->id,text);
         }
     }free(s);
 }

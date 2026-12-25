@@ -34,15 +34,6 @@ class CheatsState(unittest.TestCase):
         plat = 'win32' if os.name == 'nt' else 'linux'
         libs = ['-lwinmm', '-lbcrypt'] if os.name == 'nt' else ['-lpthread', '-lm', '-ldl']
         cls.exe = Path(cls.build.name) / ('cheats_state_check' + ('.exe' if os.name == 'nt' else ''))
-        stub = []
-        if os.name != 'nt':
-            sdl = Path(cls.build.name) / 'sdl'
-            (sdl / 'SDL3').mkdir(parents=True)
-            (sdl / 'SDL3' / 'SDL_clipboard.h').write_text(
-                '#include <stdbool.h>\nbool SDL_SetClipboardText(const char *t);\n')
-            (sdl / 'sdl_stub.c').write_text(
-                '#include <SDL3/SDL_clipboard.h>\nbool SDL_SetClipboardText(const char *t) { (void)t; return false; }\n')
-            stub = [f'-I{sdl}', str(sdl / 'sdl_stub.c')]
         # cheats.c embeds the built-in cheat list with #embed, which clang 18 (the Ubuntu runner's) does not have and
         # which these tests do not read: the check includes a copy with that one line turned into a single zero byte.
         text = (rt / 'cheats.c').read_text(encoding='utf-8')
@@ -51,7 +42,7 @@ class CheatsState(unittest.TestCase):
         copy = Path(cls.build.name) / 'cheats_no_embed.c'
         copy.write_text(text[:embed.start()] + '0' + text[embed.end():], encoding='utf-8', newline='\n')
         subprocess.run([clang(), '-O1', '-Wall', '-Wextra', '-Werror=implicit-function-declaration', f'-I{rt}',
-                        f'-I{rt / "platform"}', f'-DCHEATS_SOURCE="{copy.as_posix()}"', *stub,
+                        f'-I{rt / "platform"}', f'-DCHEATS_SOURCE="{copy.as_posix()}"',
                         str(ROOT / 'tests/cheats_state_check.c'),
                         str(rt / 'cheat_vm.c'), str(rt / f'platform/{plat}.c'), str(rt / 'platform/common.c'), *libs, '-o', str(cls.exe)],
                        check=True)

@@ -1,7 +1,14 @@
 // Copied host descriptions only. No Lua/engine/ImGui objects cross this interface.
 #pragma once
 #include <stdint.h>
-#define MOD_UI_MAX 16
+// The Lua mods that run at once (docs/lua-mods.md). Every array sized by it is allocated once at start; the
+// measurements behind 64 are in docs/mod-logic.md, "How many Lua mods". A test build may set a lower one; a higher one
+// also needs installer/mods.py's LUA_ON_MAX, UI_MODS_STATE_LUA_LIMIT's text (runtime/ui_text.c) and MOD_GAME_OWNERS
+// (runtime/mod_game.h).
+#ifndef MOD_LIMIT
+#define MOD_LIMIT 64
+#endif
+#define MOD_UI_MAX MOD_LIMIT   // a view per package in the plan (runtime/mod_package.c)
 #define MOD_FIELD_MAX 8
 #define MOD_SECTION_MAX 4
 #define MOD_ENUM_MAX 8
@@ -32,6 +39,7 @@ typedef struct {
 } ModView;
 typedef struct {
     uint64_t generation,session;
+    uint64_t changes;   // counts the views' publishes: mod_ui_snapshot copies the views again only when it moved
     int count,pending,intent_pending;
     char notice[129];
     ModView mods[MOD_UI_MAX];
@@ -40,6 +48,12 @@ typedef struct ModAction { uint64_t generation,session; char mod[65],field[65]; 
 void mod_ui_reset(const char *settings_root);
 void mod_ui_publish(const ModView *view);
 void mod_ui_snapshot(ModSnapshot *out);
+// The same for a caller that takes one every frame into a snapshot of its own (static, zeroed at first, only read):
+// the views are copied again only when one was published since its last call (changes).
+void mod_ui_snapshot_since(ModSnapshot *out);
+// One view's state without a snapshot (one is too big for a stack): 1 when mod id is loaded and, page given, its page
+// is that one.
+int mod_ui_loaded(const char *id,const char *page);
 void mod_ui_interaction(int active);
 int mod_ui_submit(const ModAction *action);
 int mod_ui_action_current(const ModAction *action);

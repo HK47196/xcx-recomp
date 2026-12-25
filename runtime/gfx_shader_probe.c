@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "gfx.h"
+#include "host.h"
 #include "platform/platform.h"
 
 int gfx_shader_raw_request(const char *line, char *reply, size_t reply_size);
@@ -174,6 +175,8 @@ int probe_shader(void) {
     const GfxShader *second[WANT];
     for (int i = 0; i < count; i++) {
         int err = 0;
+        // Exercise both the serial cache reader and the paired Windows reads used during replay.
+        if (i == count / 2) perf_replay_thread();
         second[i] = translate(&entries[i], &err);
         FAIL_IF(!second[i], "shader %s missing from the disk cache", entries[i].key);
         uint64_t words;

@@ -28,7 +28,7 @@ This repository is public. Game data lives outside it and every derived file sta
 - Two Python environments: `.venv` (3.12) for the lifter and the build, `.venv-py314` for the extraction and shader scripts, which need `compression.zstd`.
 - Generated C is never edited by hand: change the generator (`recomp/`).
 - Rebuild with `tools/dev_build.py`: lift and compile in one command, only what changed; `--game` and `--install` for a game folder the installer made ([docs/building.md](docs/building.md), "Dev builds in one command").
-- Every lifter change passes the differential tests against Unicorn ([docs/building.md](docs/building.md), "Checks"). After changing `recomp/jumptables.py`, `tests\jumptables_check.py` reports 0 disagreements on 1.2.1 and 1.4.3.
+- Every lifter change passes the differential tests against Unicorn ([docs/building.md](docs/building.md), "Checks"). After changing `recomp/jumptables.py`, `tests\jumptables_check.py` reports 0 disagreements on 2.0.0.
 - `recomp/layout.py` alone decides module bases.
 - Graphics bugs: [docs/maxwell.md](docs/maxwell.md) lists the Maxwell behaviour the Vulkan path must match and the XCX bugs other ports fixed.
 - Hot paths (each draw, image or texture the game submits, pipeline and shader lookups, the per-frame update, input polling) run hundreds of times a frame: keep the work per call small and constant, return first when the feature is off, and cache anything costly per resource. An overlay finds its target once and redraws only when it changes (#136: checking every image cost a third of the frame rate in 0.1.18). Measure the frame rate in the same scene before and after, with the frame limit off, and give both numbers.

@@ -12,6 +12,7 @@
 extern "C" {
 #include "deck_keys.h"
 #include "input.h"
+#include "input_map.h"
 #include "input_sdl.h"
 #include "ui/menu.h"
 }
@@ -74,9 +75,20 @@ extern "C" void menu_sdl_event(const SDL_Event *e) {
             return;
         }
         if (!menu_keys_off() &&
-            (e->key.scancode == SDL_SCANCODE_F10 || (e->key.scancode == SDL_SCANCODE_F2 && input_overlay_f2()))) {
+            (e->key.scancode == SDL_SCANCODE_F10 || (e->key.scancode == SDL_SCANCODE_F2 && input_key_free(KEY_F2)))) {
             if (!e->key.repeat) menu_perf_cycle();
             return;
+        }
+        // F3, F5, F6 while no button is bound to them; not with Alt
+        if (!menu_keys_off() && !(e->key.mod & SDL_KMOD_ALT)) {
+            const SDL_Scancode k = e->key.scancode;
+            int hot = k == SDL_SCANCODE_F3 && input_key_free(KEY_F3) ? MENU_KEY_CHEATS
+                    : k == SDL_SCANCODE_F5 && input_key_free(KEY_F5) ? MENU_KEY_WINDOW
+                    : k == SDL_SCANCODE_F6 && input_key_free(KEY_F6) ? MENU_KEY_PRESENT : 0;
+            if (hot) {
+                if (!e->key.repeat) menu_hotkey(hot);
+                return;
+            }
         }
         [[fallthrough]];
     case SDL_EVENT_KEY_UP:

@@ -3,7 +3,8 @@
 Every event has "type" and "t" (seconds since the start). Types:
 
     start     release, mode (install, resume, update), dest, log, steps (the step ids in order)
-    step      step, state: started | done (seconds) | skipped (reason: current, not_needed)
+    step      step, state: started | done (seconds) | skipped (reason: current, not_needed, off,
+              failed, no_rtx, no_amd, not_windows); a step that ran and found nothing to do is started, then skipped
     progress  step, phase, and done/total/unit (bytes, chunks, objects, shaders) when the amount is known
     space     dest, need, free (bytes on the install disk; with the temp folder on the same disk need includes it),
               temp, temp_need, temp_free, same_disk
@@ -14,6 +15,7 @@ Every event has "type" and "t" (seconds since the start). Types:
 Text is never the payload: ids name a step ("step.<id>"), a phase ("phase.<step>.<phase>") or a message ("<id>"),
 and installer/text/en.json holds their English text with {param} placeholders. The log renders events with it.
 """
+import contextlib
 import json
 import os
 import sys
@@ -21,12 +23,19 @@ import threading
 import time
 from pathlib import Path
 
+from .layout import ffx_windows
+
 CATALOG = Path(__file__).resolve().parent / 'text' / 'en.json'
 PROGRESS_EVERY = 0.5   # seconds between two progress events of one phase
 
 
 def load_catalog(path=CATALOG):
-    return json.loads(path.read_text(encoding='utf-8'))
+    """The texts of a catalog file. Where an install gets the Linux FidelityFX libraries, a text whose id ends in
+    '.linux' stands in for the id without it: the step that gets FSR 4 and FSR 3 on Windows gets FSR 4 alone there."""
+    texts = json.loads(path.read_text(encoding='utf-8'))
+    if not ffx_windows():
+        texts.update({k.removesuffix('.linux'): v for k, v in texts.items() if k.endswith('.linux')})
+    return texts
 
 
 GAME_EXE = 'xcx.exe' if os.name == 'nt' else 'xcx'   # {game_exe} in the catalogs
@@ -42,10 +51,14 @@ def render(catalog, id, params=None):
 
 
 class Reporter:
-    def __init__(self, out=None, log_path=None, lines=False):
+    def __init__(self, out=None, log_path=None, lines=False, also=None):
         self.out = out or sys.stdout
         # lines: print "progress <0 to 1> <text>" lines for a launcher instead of JSON events (--progress-lines)
         self.lines = lines
+        # also: a second stream that gets the launcher's lines whatever out gets (the updater's progress file,
+        # installer/update.py)
+        self.also = also
+        self.errors = []   # the error events so far, in order: (id, params)
         self.step_ids = []
         self.step_share = {}
         self.t0 = time.monotonic()
@@ -63,17 +76,26 @@ class Reporter:
 
     def log(self, text):
         """A line for the log file only."""
-        if self.log_file:
-            with self.lock:
-                self.log_file.write(f'[{self.elapsed():8.1f}] {text}\n')
+        with self.lock:
+            if self.log_file:
+                try:
+                    self.log_file.write(f'[{self.elapsed():8.1f}] {text}\n')
+                except OSError:   # a full disk: the events go on without the log
+                    with contextlib.suppress(OSError):
+                        self.log_file.close()
+                    self.log_file = None
 
     def emit(self, type, **fields):
         event = {'type': type, 't': round(self.elapsed(), 2), **fields}
         text = self.launcher_line(event) if self.lines else json.dumps(event, ensure_ascii=False)
-        if text:
-            with self.lock:
+        line = (text if self.lines else self.launcher_line(event)) if self.also else None
+        with self.lock:   # one hold for both streams, so they get the lines in the same order
+            if text:
                 self.out.write(text + '\n')
                 self.out.flush()
+            if line:
+                self.also.write(line + '\n')
+                self.also.flush()
         self.log(self.describe(event))
         return event
 
@@ -142,7 +164,12 @@ class Reporter:
     def warning(self, id, **params):
         return self.emit('warning', id=id, params=params)
 
+    @property
+    def error_ids(self):
+        return [id for id, _ in self.errors]
+
     def error(self, id, params, step=None):
+        self.errors.append((id, params))
         fields = {'id': id, 'params': params}
         if step:
             fields['step'] = step

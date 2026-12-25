@@ -252,6 +252,16 @@ struct NotesMd::Impl {
     std::vector<Item> items;
 };
 
+void notes_md_plain(const char *line, char *out, size_t cap) {
+    if (!cap) return;
+    std::string s;
+    for (const Run &r : parse_inline(line ? line : "", false)) s += r.text;
+    size_t n = s.size() < cap ? s.size() : cap - 1;
+    while (n < s.size() && n && ((unsigned char)s[n] & 0xC0) == 0x80) n--;   // never half a character
+    memcpy(out, s.data(), n);
+    out[n] = 0;
+}
+
 NotesMd::NotesMd() : impl(new Impl{nullptr, 1, {}}), height(0) {}
 NotesMd::~NotesMd() { delete impl; }
 

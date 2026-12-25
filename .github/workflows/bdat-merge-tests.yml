@@ -29,6 +29,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the run of its previous one. A run on master is never canceled: the next one
+# waits, and of several quick merges only the newest is kept waiting (as in pr-checks.yml).
+concurrency:
+  group: bdat-merge-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     strategy:
@@ -40,6 +46,7 @@ jobs:
           - runner: windows-2025
             clang: C:\msys64\ucrt64\bin\clang.exe
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -88,19 +95,15 @@ jobs:
       # the library's lists in mod_library.c; Restart in main.c) and the platform file it needs file times, file
       # identities and the restart's process start from are built only with the whole game, which these runners don't
       # build; compile them here so a mistake on either system shows.
-      # linux.c's one SDL call gets a declaration of its own, since the runner has no SDL3 package.
       - name: Compile the merge's game side
         shell: bash
         env:
           CLANG: ${{ matrix.clang }}
         run: |
           export PATH="/c/msys64/ucrt64/bin:$PATH"
-          stub="$RUNNER_TEMP/sdl"
-          mkdir -p "$stub/SDL3"
-          printf '#include <stdbool.h>\nbool SDL_SetClipboardText(const char *text);\n' > "$stub/SDL3/SDL_clipboard.h"
           plat=runtime/platform/linux.c
           if [ "$RUNNER_OS" = Windows ]; then plat=runtime/platform/win32.c; fi
           for f in runtime/bdat_merge_serve.c runtime/gimk_merge.c runtime/mod_ids.c runtime/mod_strict.c runtime/mod_whole.c runtime/romfs_mods.c runtime/creator_layout.c runtime/mod_library.c runtime/main.c \
                    runtime/fs_host.c "$plat"; do
-            "$CLANG" -std=gnu11 -fsyntax-only -Wall -Werror=implicit-function-declaration -Iruntime -I"$stub" "$f"
+            "$CLANG" -std=gnu11 -fsyntax-only -Wall -Werror=implicit-function-declaration -Iruntime "$f"
           done

@@ -19,7 +19,9 @@
 // <id>; remove <id>; ...": steps the library thread runs, in order, once the index was first read (the Mods tab starts
 // that), each logged with its outcome; for tests that cannot click.
 #include "mod_library.h"
+#include "mod_internal.h"
 #include <ctype.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -334,11 +336,12 @@ static int write_list(const char *file, const char *id, int on) {
     char path[4200];
     join(path, sizeof path, root(), file);
     // The most its reader takes: romfs_mods.c's maybe_reload reads LIST_CAP (4096) bytes of romfs-enabled.txt, and
-    // mod_package.c refuses an enabled.txt or catalog.txt over 2048. A mod turned on that would make the list longer
-    // is refused and the list left as it is; taking one out only shortens it, so that is refused only when the list
-    // doesn't fit here at all.
-    char text[4096];
-    size_t cap = !on ? sizeof text : !strcmp(file, "romfs-enabled.txt") ? 4096 : 2048;
+    // mod_package.c refuses an enabled.txt or catalog.txt over MOD_LIST_BYTES. A mod turned on that would make the list
+    // longer is refused and the list left as it is; taking one out only shortens it, so that is refused only when the
+    // list doesn't fit here at all.
+    char *text = (char *)malloc(MOD_LIST_BYTES);   // heap: the Lua lists are longer than a stack should hold
+    if (!text) return 0;
+    size_t cap = !on ? MOD_LIST_BYTES : !strcmp(file, "romfs-enabled.txt") ? 4096 : MOD_LIST_BYTES;
     uint64_t size = 0;
     char *old = (char *)plat_file_read(path, &size);
     size_t len = 0;
@@ -367,19 +370,78 @@ static int write_list(const char *file, const char *id, int on) {
         }
     }
     if (!fits) {   // the whole list or nothing, as romfs_mods.c's write_lines
+        free(text);
         rt_log("mod library: %s would be longer than its reader takes (%zu bytes); left as it is", file, cap);
         return 0;
     }
     plat_file_mkdir_p(root());
-    return plat_file_write_atomic(path, text, len);
+    const int ok = plat_file_write_atomic(path, text, len);
+    free(text);
+    return ok;
+}
+
+// The Lua mods the game runs at once (mod_internal.h, MOD_LIMIT): mod_package.c's mod_packages_read runs the first
+// LUA_ON_MAX in enabled.txt and leaves the rest off. Turning on one more is refused here (set_enabled_now) as in XCX
+// Setup (installer/mods.py, set_enabled); a list edited by hand past it gets a note naming the ones left off.
+#define LUA_ON_MAX MOD_LIMIT
+#define LUA_ON_TEXT_(n) #n
+#define LUA_ON_TEXT_OF(n) LUA_ON_TEXT_(n)
+#define LUA_ON_TEXT LUA_ON_TEXT_OF(MOD_LIMIT)   // "64", for the messages
+#define LIST_IDS (MOD_LIST_BYTES / 66 + 1)   // the most ids a Lua list file holds (each a line of at most 65 bytes)
+typedef char ListIds[LIST_IDS][65];
+// The ids of a list file in a buffer of its own (heap: LIST_IDS ids are too many for a thread's stack); NULL: no memory.
+static ListIds *list_ids(const char *file, int *n) {
+    ListIds *ids = (ListIds *)malloc(sizeof *ids);
+    *n = ids ? read_list(file, *ids, LIST_IDS) : 0;
+    return ids;
+}
+// The note on the Lua mods past LUA_ON_MAX. It sits with the folder notes in view.notes and is rebuilt whenever the
+// rows' marks are (mark_over_limit_locked), so it never names a mod turned off since. A list too long for the note
+// ends in "and N more".
+#define OVER_NOTE "Only " LUA_ON_TEXT " Lua mods run at once"
+static void over_note_locked(const ListIds *ids, int n) {
+    int k = 0;
+    for (int i = 0; i < view.nnotes; i++)
+        if (strncmp(view.notes[i].text, OVER_NOTE, sizeof OVER_NOTE - 1)) view.notes[k++] = view.notes[i];
+    view.nnotes = k;
+    const int over = n > LUA_ON_MAX ? n - LUA_ON_MAX : 0;
+    if (!over || k == MODLIB_NOTES) return;
+    char names[200] = "", more[32] = "";
+    int named = 0;
+    for (int i = LUA_ON_MAX; i < n; i++) {
+        const size_t l = strlen(names);
+        if (l + strlen((*ids)[i]) + 2 >= sizeof names) break;
+        snprintf(names + l, sizeof names - l, "%s%s", l ? ", " : "", (*ids)[i]);
+        named++;
+    }
+    if (named < over) snprintf(more, sizeof more, " and %d more", over - named);
+    ModLibNote *e = &view.notes[view.nnotes++];
+    e->error = 1;
+    snprintf(e->text, sizeof e->text, OVER_NOTE ", and more are turned on: %s%s stay%s off until others are turned off.",
+             names, more, over == 1 ? "s" : "");
+}
+
+// Marks the Lua rows that are on but past the LUA_ON_MAX the game runs (over_limit), for the Mods tab to say so
+// instead of "On", and rebuilds the note naming them. Called with the lock held, after the rows' on states change.
+static void mark_over_limit_locked(void) {
+    int n;
+    ListIds *ids = list_ids("enabled.txt", &n);
+    for (int i = 0; i < view.count; i++) {
+        ModLibRow *r = &view.rows[i];
+        r->over_limit = 0;
+        if (strcmp(r->kind, "lua") || !r->installed || !r->enabled) continue;
+        for (int k = LUA_ON_MAX; k < n; k++) r->over_limit |= !strcmp((*ids)[k], r->id);
+    }
+    over_note_locked(ids, n);
+    free(ids);
 }
 
 static int in_list(const char *file, const char *id) {
-    char ids[64][65];
-    int n = read_list(file, ids, 64);
-    for (int i = 0; i < n; i++)
-        if (!strcmp(ids[i], id)) return 1;
-    return 0;
+    int n, found = 0;
+    ListIds *ids = list_ids(file, &n);
+    for (int i = 0; i < n && !found; i++) found = !strcmp((*ids)[i], id);
+    free(ids);
+    return found;
 }
 
 static void ini_value(const char *text, const char *key, char *out, size_t cap) {
@@ -727,6 +789,9 @@ static void normalise(void) {
     plat_mutex_lock(&lock);
     memcpy(view.notes, notes, sizeof notes);
     view.nnotes = nnotes;
+    mark_over_limit_locked();   // and the note on Lua mods past the limit
+    for (int i = 0; i < view.nnotes; i++)
+        if (!strncmp(view.notes[i].text, OVER_NOTE, sizeof OVER_NOTE - 1)) rt_log("mod library: %s", view.notes[i].text);
     publish_locked();
     plat_mutex_unlock(&lock);
 }
@@ -764,7 +829,6 @@ static int scan_entry(const char *name, int kind, uint64_t size, void *ctx) {
         if (!valid_id(r.group)) r.group[0] = 0;
         // A mod's own description (a built-in's, or one installed by hand), for when the library has none.
         ini_value(ini, "description", r.description, sizeof r.description);
-        ini_value(ini, "description.ru", r.description_ru, sizeof r.description_ru);
         ini_value(ini, "description.zh-Hans", r.description_zh_hans, sizeof r.description_zh_hans);
         free(ini);
     }
@@ -801,7 +865,6 @@ static void rescan(void) {
                 r.update = strcmp(have[k].version, r.version) != 0;
                 r.builtin = have[k].builtin;
                 if (!r.description[0]) memcpy(r.description, have[k].description, sizeof r.description);
-                memcpy(r.description_ru, have[k].description_ru, sizeof r.description_ru);
                 memcpy(r.description_zh_hans, have[k].description_zh_hans, sizeof r.description_zh_hans);
                 have[k].id[0] = 0;   // joined
             }
@@ -817,6 +880,7 @@ static void rescan(void) {
     view.count = n;
     if (hidden && hidden != view.hidden) rt_log("mod library: %d mods not listed (the list holds %d)", hidden, MODLIB_ROWS);
     view.hidden = hidden;
+    mark_over_limit_locked();
     publish_locked();
     plat_mutex_unlock(&lock);
 }
@@ -1249,8 +1313,12 @@ static void start(int type, const char *id) {
 
 void modlib_snapshot(ModLibView *v) {
     if (!__atomic_load_n(&started, __ATOMIC_RELAXED)) start(JOB_INDEX, NULL);
+    // the rows in use only: at MODLIB_ROWS the whole view is 430 KB, and the Mods tab takes it every frame
+    const size_t at = offsetof(ModLibView, rows), past = at + sizeof view.rows;
     plat_mutex_lock(&lock);
-    *v = view;
+    memcpy(v, &view, at);
+    memcpy(v->rows, view.rows, (size_t)view.count * sizeof *view.rows);
+    memcpy((char *)v + past, (const char *)&view + past, sizeof view - past);
     plat_mutex_unlock(&lock);
 }
 
@@ -1297,6 +1365,7 @@ void modlib_reread_enabled(void) {
         if (view.rows[i].installed)
             view.rows[i].enabled = in_list(!strcmp(view.rows[i].kind, "romfs") ? "romfs-enabled.txt" : "enabled.txt",
                                            view.rows[i].id);
+    mark_over_limit_locked();
     publish_locked();
     plat_mutex_unlock(&lock);
 }
@@ -1312,10 +1381,19 @@ static void set_enabled_now(const char *id, int on) {
         if (!strcmp(view.rows[i].id, id) && view.rows[i].installed) memcpy(kind, view.rows[i].kind, sizeof kind);
     plat_mutex_unlock(&lock);
     if (!kind[0]) return;
+    char dir[4200];
+    join(dir, sizeof dir, root(), id);
+    if (on && (!strcmp(kind, "lua") || script_mod(dir)) && !in_list("enabled.txt", id)) {
+        int n;
+        ListIds *ids = list_ids("enabled.txt", &n);
+        free(ids);
+        if (!ids || n >= LUA_ON_MAX) {   // no memory to count them: refused too, never let past the limit
+            set_message(1, "%s stays off: only " LUA_ON_TEXT " Lua mods can be on at once. Turn one off first.%s", id, NULL);
+            return;
+        }
+    }
     int ok = !strcmp(kind, "romfs") ? romfs_mods_set(id, on) : write_list("enabled.txt", id, on);
     if (ok) {   // a mod.json that names a script: the script (enabled.txt) and the data and rules (romfs) switch together
-        char dir[4200];
-        join(dir, sizeof dir, root(), id);
         if (script_mod(dir)) ok = !strcmp(kind, "romfs") ? write_list("enabled.txt", id, on) : romfs_mods_set(id, on);
     }
     if (!ok)
@@ -1324,6 +1402,7 @@ static void set_enabled_now(const char *id, int on) {
     plat_mutex_lock(&lock);
     for (int i = 0; i < view.count; i++)
         if (!strcmp(view.rows[i].id, id) && ok) view.rows[i].enabled = on;
+    mark_over_limit_locked();
     publish_locked();
     plat_mutex_unlock(&lock);
 }

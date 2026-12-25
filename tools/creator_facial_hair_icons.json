@@ -1,0 +1,53 @@
+{
+  "about": "Read by creator_facial_hair_icons.py. home: where the pictures are taken (NLA, facing 310 so the sun lights the face evenly); away: a place in another zone for the map jump that rebuilds the head. state: XCX_DEV_STATE lines for no party, no weapons, face 3, a short hairstyle and the near black blue hair colour of the creator's male preset. env: the game's settings for the pictures; XCX_DRAW_HIDE hides the character's own shadow draws (they stripe the face). faces.<0-6>: right-stick pushes of each camera pose (the picture is taken at the last), the crop [s, tx, ty] with cell = s * shot + (tx, ty) of a 3840x2160 shot, and the face's right outline in a few shot rows as [row, x], which says the head is where the crop expects it.",
+  "home": "-4542.14,-13.58,6899.32 @310",
+  "away": "1101:-1985.4,-70.0,7195.5 @93.5",
+  "state_face": 3,
+  "state": ["data:zero:1b5e4:18", "data:zero:178:68", "data:13c:u16=61", "data:13e:u16=132", "data:15a:u16=413", "data:15c:u16=845"],
+  "env": {
+    "XCX_WINDOW_SIZE": "3840x2160",
+    "XCX_OUTPUT_RES": "3840x2160",
+    "XCX_RENDER_SCALE": "100",
+    "XCX_FPS_LIMIT": "60",
+    "XCX_HDR": "0",
+    "XCX_BRIGHTNESS": "85",
+    "XCX_WEATHER": "clear",
+    "XCX_PERF_OVERLAY": "off",
+    "XCX_AUDIO": "none",
+    "XCX_DRAW_HIDE": "6041e8e964978c0b,55355cf63e1bdecd,c5b2e969cd269a12",
+    "XCX_DUMP_HOTKEY": "1",
+    "XCX_DUMP_ONLY": "3840x2160",
+    "XCX_DUMP_SKIP_RUNS": "1",
+    "SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS": "1"
+  },
+  "faces": {
+    "0": {
+      "mustache": {"poses": [[4, 6]], "crop": [0.87193, -962.23, -582.14], "outline": [[672, 1225], [677, 1224], [681, 1222], [686, 1221]]},
+      "beard": {"poses": [[5, 5], [6, 3]], "crop": [0.79105, -865.58, -533.73], "outline": [[675, 1245], [682, 1243], [690, 1241], [697, 1239]]}
+    },
+    "1": {
+      "mustache": {"poses": [[6, 5]], "crop": [0.95692, -1058.22, -637.55], "outline": [[670, 1217], [675, 1216], [679, 1215], [683, 1214]]},
+      "beard": {"poses": [[5, 5], [7, 3]], "crop": [0.7509, -825.7, -496.81], "outline": [[662, 1253], [670, 1251], [678, 1250], [686, 1247]]}
+    },
+    "2": {
+      "mustache": {"poses": [[5, 4]], "crop": [0.88223, -998.29, -573.79], "outline": [[655, 1247], [659, 1246], [664, 1245], [669, 1243]]},
+      "beard": {"poses": [[5, 4], [5, 1]], "crop": [0.66806, -717.4, -435.93], "outline": [[653, 1246], [662, 1245], [670, 1243], [679, 1239]]}
+    },
+    "3": {
+      "mustache": {"poses": [[4, 3]], "crop": [0.81973, -942.41, -526.45], "outline": [[647, 1269], [652, 1268], [657, 1267], [662, 1266]]},
+      "beard": {"poses": [[4, 3], [5, 3]], "crop": [0.65331, -696.44, -425.22], "outline": [[651, 1242], [660, 1240], [669, 1238], [678, 1235]]}
+    },
+    "4": {
+      "mustache": {"poses": [[4, 4]], "crop": [0.80572, -915.9, -522.57], "outline": [[654, 1257], [659, 1256], [663, 1255], [668, 1254]]},
+      "beard": {"poses": [[4, 4], [7, 3]], "crop": [0.69622, -749.82, -455.35], "outline": [[654, 1238], [663, 1237], [671, 1235], [680, 1233]]}
+    },
+    "5": {
+      "mustache": {"poses": [[5, 4]], "crop": [0.83611, -938.5, -550.65], "outline": [[663, 1245], [668, 1243], [673, 1241], [678, 1238]]},
+      "beard": {"poses": [[5, 4], [7, 2]], "crop": [0.69423, -758.11, -455.0], "outline": [[655, 1257], [664, 1253], [673, 1249], [681, 1245]]}
+    },
+    "6": {
+      "mustache": {"poses": [[5, 1]], "crop": [0.79841, -913.85, -530.68], "outline": [[670, 1272], [675, 1272], [680, 1272], [685, 1271]]},
+      "beard": {"poses": [[5, 2], [4, 2]], "crop": [0.69504, -743.93, -474.79], "outline": [[683, 1244], [692, 1240], [700, 1237], [709, 1234]]}
+    }
+  }
+}

@@ -65,6 +65,11 @@ class ShippedToolsTest(unittest.TestCase):
         self.assertIn('cfg_rows.py', mr.TOOLS_FILES)
         self.assertIn('.inc', mr.RUNTIME_SUFFIXES)   # runtime/cfg_rows/*.inc ship with the runtime headers
 
+    def test_the_font_ships_with_its_license(self):
+        self.assertTrue((ROOT / 'runtime' / mr.FONT_LICENSE).is_file())
+        for tool in ('make_release.py', 'make_release_linux.py'):
+            self.assertRegex((ROOT / 'tools' / tool).read_text(encoding='utf-8'), r'copy2\(.*FONT_LICENSE, rt /')
+
     def test_row_list_without_row_files(self):
         # An install compiles only the install-side files, never cfg.c, so a runtime/ without cfg_rows/ must still get
         # a list (one with no includes) rather than an error.

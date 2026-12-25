@@ -1,8 +1,12 @@
-# xcx.ini: settings for xcx.exe. Copy this file to xcx.ini next to xcx.exe and remove the '#' of a line to change it.
-# Each line shows the default; on a Steam Deck the device profile ([display]) changes a few of them. A XCX_*
-# environment variable of the same name (XCX_FPS_LIMIT for fps_limit) overrides the file, and so does
-# xcx.exe --set fps_limit=40 (docs/command-line.md). Keys are case-insensitive;
-# '#' and ';' start a comment; [sections] only group lines.
+# xcx.ini: settings for xcx.exe (XCX Definitive Edition 2.0.0). Copy this file to xcx.ini next to xcx.exe and remove
+# the '#' of a line to change it. Fixed defaults are shown on their line; settings whose default is automatic or
+# unset leave the value blank (examples appear in their comments, except the four bind_* remapping examples). On a Steam
+# Deck the device profile ([display]) changes a few defaults. An XCX_* environment variable of the same name
+# (XCX_FPS_LIMIT for fps_limit) overrides the file, and so does xcx.exe --set fps_limit=40 (docs/command-line.md).
+# Keys are case-insensitive; '#' or ';' starts a comment only at the start of a line (inline '#' or ';' stays part of
+# the value). Empty values count as unset; if a key appears more than once, the last non-empty value wins. [sections]
+# only group lines. "Live" / "at once" means runtime changes (F1 menu or cfg_set); editing xcx.ini on disk is read at
+# the next start.
 
 [display]
 # Device profile: auto (the Steam Deck when this is one), desktop or deck. On a Steam Deck the keys this file does not
@@ -17,27 +21,33 @@
 # Changes while the game runs take effect at once.
 # window_size = 1920x1080
 # fullscreen = 0
-# Game resolution (640x360 to 7680x4320). Wide sizes such as 3440x1440 and 5120x1440 widen the 3D view.
+# Game resolution (640x360 up to sizes that fit the 2 GiB render-target heap, e.g. 5120x2880; larger sizes fall back
+# to the largest fitting size of the same shape). Wide sizes such as 3440x1440 and 5120x1440 widen the 3D view.
 # The game resolution and interface fit take effect after restarting.
 # output_res = 1920x1080
 # Keep the interface in proportion above 16:9. Set to 0 for a stretched interface. This does not change
 # the field of view. Use picture_fit = keep to preserve the frame when the window has a different shape.
 # ui_fit = 1
-# Frame rate limit: 30, 40, 45, 60, 90, 120, 144, any whole rate from 30 to 360, or display (the refresh rate of the
-# window's monitor). Above 60 is experimental and needs realtime = 1. Changes while the game runs take effect at once.
+# Frame rate limit: 30, 40, 45, 60, 72, 80, 90, 120, 144, any whole rate from 30 to 360, or display (the refresh rate
+# of the window's monitor; 60 when unknown or below 30, capped at 360). Changes while the game runs take effect at once.
 # fps_limit = 60
 # Start the next frame earlier at the cap. Can add a frame of input lag. Live.
 # frame_queue = 0
-# Older key, read only while fps_limit is unset: fps60 = 0 means a limit of 30.
-# fps60 = 1
+# Frame rate unlock patches (xcx60). Read at start on 2.0.0: 0 runs unpatched shipping 30 fps game code and caps
+# the frame rate at 30 fps, ignoring fps_limit (including the Steam Deck's default 40). To play at 30 fps with live
+# F1 switching, leave fps_unlock = 1 and set fps_limit = 30. The older fps60 key still works as a fallback alias
+# while fps_unlock is unset.
+# fps_unlock = 1
 # Cutscene frame rate: 1 (every cutscene and video at 30 fps, as on the console), mixed (most in-game cutscenes at
-# the frame rate limit, the rest and videos at 30) or 0 (every cutscene at the limit; experimental). Read at start.
+# the frame rate limit, event state 4 and videos at 30) or 0 (every cutscene at the limit; experimental). Read at start.
 # cutscene_30 = 1
-# Which GPU to use: its index in the log, or part of its name. Default: the first discrete GPU with Vulkan 1.3.
-# gpu_index = 0
-# gpu_name = NVIDIA
-# Picture brightness in percent, from 40 to 120: the gain of the game's final tonemap. Lower it if daylight, water or
-# white armour burn out. Changes take effect at once.
+# Which GPU to use: its Vulkan enumeration index (e.g. 0), or part of its name (e.g. NVIDIA). Default: the first
+# usable discrete GPU with Vulkan 1.3 (required extensions and graphics/compute/present queue; integrated and other GPUs
+# remain fallbacks). Both keys apply together if set, so a mismatch leaves no usable GPU. Read at start.
+# gpu_index =
+# gpu_name =
+# Picture brightness in percent (menu range 40 to 120): the gain of the game's final tonemap. Lower it if daylight,
+# water or white armour burn out. Changes take effect at once.
 # brightness = 100
 # Picture shape when the window's differs from the game resolution's (a 16:9 game on a 16:10 screen): keep (its
 # proportions, with black bars) or stretch (over the whole window). Changes take effect at once.
@@ -45,11 +55,11 @@
 
 # HDR output: hdr = 1 sends the picture as HDR10 (needs HDR on in Windows, "Use HDR", or a Wayland compositor with
 # colour management; without it the picture stays SDR). The game's tonemap keeps highlights up to hdr_peak_nits (your
-# display's peak); hdr_game_nits is the picture's white (paper white, 203 is the HDR reference) and hdr_ui_nits the
-# HUD's and the menu's. hdr_hue (0 to 100) is how far bright colours turn towards white as they do in SDR. hdr is read
-# at start, the others at once. brightness above still sets the game's exposure in HDR. hdr_gamma is the curve that
-# turns the game's SDR colours into light: 2.2 (a 2.2 power, as SDR monitors show them) or srgb (the piecewise sRGB
-# curve, which lifts dark tones).
+# display's peak; F1 slider 400 to 10000); hdr_game_nits is the picture's white (paper white, 203 is the HDR reference;
+# F1 slider 80 to 500) and hdr_ui_nits the HUD's and the menu's (F1 slider 80 to 500). hdr_hue (0 to 100) is how far
+# bright colours turn towards white as they do in SDR. hdr is read at start, the others at once. brightness above still
+# sets the game's exposure in HDR. hdr_gamma is the curve that turns the game's SDR colours into light: 2.2 (a 2.2
+# power, as SDR monitors show them) or srgb (the piecewise sRGB curve, which lifts dark tones).
 # hdr = 0
 # hdr_peak_nits = 1000
 # hdr_game_nits = 203
@@ -74,19 +84,24 @@
 # render_scale = game
 # Scaling to the window when it is larger than the game resolution: fsr (AMD FSR 1), bilinear, or rcas (bilinear
 # followed by FSR's sharpening, cheaper than FSR; it also sharpens at the game resolution), and that sharpening
-# from 0 (off) to 100. Changes while the game runs take effect at once. dlss (NVIDIA RTX cards, nvngx_dlss.dll next to
-# xcx.exe) also runs DLSS on the 3D scene in place of the game's FXAA: DLAA at render_scale game or 100, DLSS upscaling
-# below; the window scaling stays FSR 1. fsr4 does the same with AMD FSR 4 (Radeon RX 9000, 7000 and 6000 cards;
-# amd_fidelityfx_loader_vk.dll and amd_fidelityfx_upscaler_vk.dll next to xcx.exe, amd_fidelityfx_upscaler_vk.so next
-# to xcx on Linux): Native AA at render_scale game or 100, FSR 4 upscaling below; elsewhere the game keeps its FXAA.
-# Switching to or from dlss or fsr4 takes effect after a restart.
+# from 0 (off) to 100. Changes while the game runs take effect at once. dlss (NVIDIA RTX cards; nvngx_dlss.dll next to
+# xcx.exe on Windows, libnvidia-ngx.so.1 on the library path and libnvidia-ngx-dlss.so.<version> next to xcx on Linux)
+# also runs DLSS on the 3D scene in place of the game's FXAA: DLAA when rendered at full resolution (dynamic
+# render_scale may drop below it), DLSS upscaling below; the window scaling stays FSR 1. fsr4 does the same with
+# AMD FSR 4 (Radeon RX 9000, 7000 and 6000 cards; amd_fidelityfx_loader_vk.dll and amd_fidelityfx_upscaler_vk.dll next
+# to xcx.exe, amd_fidelityfx_upscaler_vk.so next to xcx on Linux): Native AA at full resolution, FSR 4 upscaling below.
+# fsr3 runs AMD FSR 3.1 instead, on most graphics cards and lighter than FSR 4 (the same DLLs on Windows,
+# libffx_fsr3_vk.so next to xcx on Linux). Where the one chosen cannot run the game keeps its FXAA. Switching away from
+# (or back to) the backend started with works live; switching to an uninitialized dlss, fsr4 or fsr3 backend takes
+# effect after a restart.
 # upscaler = fsr
 # sharpness = 80
-# Anisotropic filtering: 0 keeps the game's own level; 2, 4, 8 or 16 force it on mipmapped textures with linear
-# minification. Comparison and min/max reduction samplers keep the game's own values. Menu changes apply immediately.
+# Anisotropic filtering: 0 keeps the game's own level; 2, 4, 8 or 16 (menu steps) force it on mipmapped textures with
+# linear minification, subject to device limits. Comparison and min/max reduction samplers keep the game's own values.
+# Menu changes apply immediately.
 # aniso = 0
-# How far from the camera grass loads and is drawn: 1 (the game's ranges, 10 to 90 m per grass layer), 1.5, 2 or 3.
-# Changes take effect at once.
+# How far from the camera grass loads and is drawn: 1 (the game's ranges, 10 to 90 m per grass layer), 1.5, 2 or 3
+# (menu steps; intermediate values in 1..3 also work). Changes take effect at once.
 # grass_distance = 1
 # Far grass above Grass distance 1: full (grass at full density out to 30 m times grass_distance) or lighter (full
 # density only within the game's own 30 m, thinner further out, as the game does at 1; at 3 about 40% less grass
@@ -101,13 +116,14 @@
 # 500, 750 or 1000. Those are the menu's steps; here any value from 0 to 1000 works, and the menu then shows it in
 # its place between the two steps around it. Higher values cost some CPU time per frame. Changes take effect at once.
 # object_lod_range = 0
-# With object_lod_range above 0: auto (the default) treats it as the most to use and lowers the range whenever frames
-# take longer than the frame limit allows (the display's refresh rate without a limit), raising it again when there is
-# time to spare; fixed always uses object_lod_range as set. Changes take effect at once.
+# With object_lod_range above 0: auto (the default) treats it as the most to use and lowers the range when median busy
+# time exceeds the frame-rate budget (skipped without a usable budget), raising it again when there is headroom; fixed
+# always uses object_lod_range as set. Changes take effect at once.
 # object_lod_mode = auto
 # How far from you the crowd people (the walkers in NLA) appear and fade out: 1 (the game's distances, about 25 m),
-# 1.5, 2, 3 or 4. Turn on replay_async = 1 before raising it: without it the extra people slow busy places a lot (in
-# the Commercial District at 4x, about 66 instead of 90 fps). Changes take effect at once.
+# 1.5, 2, 3 or 4 (menu steps; intermediate values in 1..4 also work). Turn on replay_async = 1 before raising it:
+# without it the extra people slow busy places a lot (in the Commercial District at 4x, about 66 instead of 90 fps).
+# Changes take effect at once.
 # crowd_distance = 1
 # Ambient occlusion, the soft shading where surfaces meet: original (the game's, with soft halos), light (sharper, in
 # creases only), medium (broad shade under foliage), strong (deeper, at full size) or ray (sharp contact shade,
@@ -125,24 +141,32 @@
 # With bokeh on: bokeh_sky = 1 blurs the sky too, and bokeh_clouds = 1 the clouds; 0 (default) keeps each sharp.
 # bokeh_sky = 0
 # bokeh_clouds = 0
+# Water reflections: 1 lets lakes and rivers mirror what is on screen (sky, clouds, waterfalls, shores), 2 the sea too,
+# 0 (default) is the game's look. Changes take effect at once.
+# water_reflections = 0
 
 [game]
 # The look of the F1 menu: game (default; the shapes and colors of the game's own menus) or classic (the menu's earlier
 # look, with rounded corners). Takes effect at once.
 # menu_style = game
-# 1 turns cheats on: the F1 menu gets its Cheats tab, and the cheats switched on there run. 0 (default) keeps every
-# cheat off and hides the tab; the cheats chosen in it are kept for the next time. Takes effect at once.
+# 1 turns cheats on: the F1 menu gets its Cheats tab, the cheat interpreter runs, and ordinary cheats switch on.
+# 0 (default) hides the tab, stops the interpreter, and turns off ordinary cheats; compiled {Name} master instruction
+# patches (not restore-only blocks) stay active. Regular selections are kept for next time; "until restart" (session)
+# cheats are dropped at startup. Takes effect at once.
 # cheats = 0
-# Language: a Windows locale such as de-DE, or a Switch code (en-US, ja, zh-Hant, ...). Default: the Windows locale.
-# The game cannot start in Russian: ru, from either key or the Windows locale, plays in English (en-US).
-# Chinese is zh-Hans or zh-Hant; the older zh-CN and zh-TW, in which the game cannot start either, play as those.
-# locale = en-US
-# lang = en-US
-# Settings and overlay language (live). Leave unset to follow the system UI language.
-# en, ru, zh-Hans, zh-Hant, ja, ko, fr, it, es, de, nl, pt. Regional variants use the same menu text.
+# Language: locale takes a BCP 47 tag such as de-DE; lang takes an exact Switch language code (en-US, ja, zh-Hant, ...)
+# and overrides locale (putting a regional tag such as de-DE in lang aborts startup). Unset follows the system locale
+# (Windows or Linux). The game cannot start in Russian: ru, from either key or the system locale, plays in English
+# (en-US). Chinese is zh-Hans or zh-Hant; the older zh-CN and zh-TW, in which the game cannot start either, play as
+# those. Read at start.
+# locale =
+# lang =
+# Settings and overlay language (live). Leave unset to follow the system UI language (some overlays, such as the update
+# card, follow the game language instead).
+# Values: en, zh-Hans, zh-Hant, ja, ko, fr, it, es, de, nl, pt. Regional variants use the same menu text.
 # Chinese, Japanese and Korean require a matching system font. Without one the menu uses English.
 # This setting does not change the game's text or voices.
-# menu_lang = en
+# menu_lang =
 # Real minutes a game day lasts on the in-game clock (the F1 menu's Game tab, Day length). 24 (default) is the game's
 # own, a game minute each second; 12 runs the clock twice as fast, 48 half as fast, 0 stops it (a time change in the
 # game's own menu still moves it). 1 to 1440 (shorter counts as 1), or 0; a value between the menu's steps works too and shows in the
@@ -159,12 +183,12 @@
 # dark_nights = original
 # What a fight's end shows, and when (the Game tab's Battle results). original (default) is the game's own: the Battle
 # Spoils window opens over the EXP gained, or waits until the last Rank Up, Art or Skill notice is gone. streamlined
-# shows the EXP for a second, then the window, then the notices once it is closed. Takes effect at once. Game version
-# 2.0.0 only.
+# shows the EXP for a second (when loot dropped and battle_spoils is original), then the window, then the notices once
+# it is closed. Takes effect at once. Game version 2.0.0 only.
 # battle_results = original
 # The Battle Spoils window (the Game tab's Battle spoils). original (default): as in the game. streamlined takes
-# everything without showing the window and lists what was taken in a short panel; copies over 99 are sold, as in the
-# game. Takes effect at once. Game version 2.0.0 only.
+# everything without showing the window and lists what was taken in a short panel; stackable items over 99 are sold,
+# excluding precious item types 29 and 30, as in the game. Takes effect at once. Game version 2.0.0 only.
 # battle_spoils = original
 # Target lines (the Game tab's Target lines): off (default), on_you, enemies or all. In a fight, an arc from each
 # fighter to the one it is attacking, colored by side: all shows the party's and the enemies', enemies only the
@@ -172,27 +196,36 @@
 # cutscenes. Takes effect at once. Game version 2.0.0 only.
 # target_lines = off
 
+# 1 pauses the game and its sound while the window is in the background, as a console does under its HOME menu.
+# 0 (default) keeps the game running in the background, so cutscenes and their sound always stay together; pause with
+# the game's own menu (+ / Start). Read at start; overridden in either direction by XCX_ASSUME_FOCUS.
+# pause_in_background = 0
+
 # Online mode (the Game tab, group Online): off (default) leaves online play as the game has it. simulated lets
-# Connect to Server join a squad that lives on this computer, with no server; nothing connects to the internet. coop and
-# hybrid hand all or part of online play to a co-op add-on (docs/sim-online/coop.md); without one they run as
-# simulated. Takes effect when the game next starts. Game version 2.0.0 only.
+# Connect to Server join a squad that lives on this computer, with no server; online play itself does not connect to
+# the internet (the separate update_check setting below still checks GitHub unless off). coop and hybrid hand all or
+# part of online play to a co-op add-on (docs/sim-online/coop.md); without one they run as simulated. Takes effect when
+# the game next starts. Game version 2.0.0 only.
 # online_mode = off
+# Co-op players (the Game tab, under Online mode, with the built-in co-op add-on on): how many players a room you
+# create takes, you included: 2 (default), 3 or 4. A room keeps the number until it ends.
+# coop_players = 2
 # Squad activity (the Game tab, under Online mode): how many squad mates are online, following this computer's
 # clock (quietest overnight, busiest in the evening and at weekends). quiet: a few at night, up to about 14 on weekend
 # evenings; steady (default): about 7 to 24; lively: about 12 at night and often the full 32 in the evening. Busier
 # squads finish squad tasks faster. Takes effect within a few seconds.
 # sim_activity = steady
 
-# Check for updates (the Game tab, group Updates): daily (default) asks GitHub once a day, at the title screen, whether
-# a newer release is out; a card on the title screen and the version at the top right of the F1 menu then say so.
-# Nothing is sent but the request. off: no check. Never under RecompLauncher, which keeps the game up to date itself.
+# Check for updates (the Game tab, group Updates): daily (default) asks GitHub once a day, at the title screen (retrying
+# after an hour on failure), whether a newer release is out; a card on the title screen and the version at the top right
+# of the F1 menu then say so. Nothing is sent but the request. off: no check. Never under RecompLauncher, which keeps
+# the game up to date itself.
 # update_check = daily
+# What's new after an update (the Game tab, group Updates): 1 (default) shows the new version's highlights, notes and
+# contributors once, at the title screen, on the first start after an update. 0: never.
+# whats_new = 1
 
 [audio]
-# none mixes without opening an audio device.
-# audio = default
-# Audio the output queues before it starts, in ms (0 to 500).
-# audio_prefill_ms = 20
 # Volume in percent (0 to 100), on top of the game's own. Changes while the game runs take effect at once.
 # volume = 100
 # Speaker setup (the Sound tab's row): stereo (default), 5.1 or auto. At 5.1 the game gets six channels and writes its
@@ -200,17 +233,18 @@
 # when it has six or more channels). Changes while the game runs take effect at once.
 # speaker_setup = stereo
 # Voice language: ja (Japanese) or en (English), with the matching lip sync, whatever the text language. Unset, the
-# game picks: Japanese voices with Japanese or Chinese text, English otherwise. Takes effect when the game next
-# applies its options, as on loading a save.
-# voice_lang = ja
+# game keeps its saved option (Japanese voices with Japanese or Chinese text on a new game, English otherwise);
+# clearing an earlier override does not restore the previous saved bit. Takes effect when the game next applies its
+# options, as on loading a save. Game version 2.0.0 only.
+# voice_lang =
 # When a fight changes the music (the Sound tab's Battle music). original (default) is the game's own: every fight.
 # big_fights keeps the field's music playing through ordinary fights; Tyrants, bosses, scripted fights and enemies with a
 # track of their own keep theirs. Takes effect with the next fight. Game version 2.0.0 only.
 # battle_music = original
-# 1 pauses the game and its sound while the window is in the background, as a console does under its HOME menu.
-# 0 (default) keeps the game running in the background, so cutscenes and their sound always stay together; pause with
-# the game's own menu (+ / Start).
-# pause_in_background = 0
+# Whether Overdrive brings in its own theme (the Sound tab's Overdrive music). original (default) is the game's own: the
+# Overdrive theme comes in over the fight's music. battle_track lets the fight's music play on through Overdrive. Takes
+# effect with the next Overdrive. Game version 2.0.0 only.
+# overdrive_music = original
 
 [input]
 # Gamepad motion controls (0 = off) and vibration (0 = off).
@@ -221,14 +255,17 @@
 # rumble_strength = 130
 # rumble_curve = 0.6
 # rumble_triggers = 0
-# Controls tab, Confirmation/Cancel (Default is nintendo, Flipped is xbox). Which gamepad button is Switch A: nintendo (by position: east A, south B, west Y, north X), xbox (south A, east B,
-# west X, north Y, as an Xbox pad labels them; cross A on a PlayStation pad) or auto (nintendo for a pad with Nintendo
-# labels, xbox for the others). The bind_ lines below apply on top. Changes while the game runs take effect at once.
+# Controls tab, Confirm button (Right is nintendo, Bottom is xbox, Automatic is auto). Which gamepad button is Switch A:
+# nintendo (by position: east A, south B, west Y, north X), xbox (south A, east B, west X, north Y, as an Xbox pad
+# labels them; cross A on a PlayStation pad) or auto (nintendo for a pad with Nintendo labels, xbox for the others). The
+# bind_ lines below apply on top. Changes while the game runs take effect at once.
 # pad_layout = auto
 # Button icons shown on the game's prompts (Controls tab, Button Icon Type): auto follows the device you used last, original is
-# the Nintendo Switch artwork, then playstation, xbox, steam or keyboard. Changes while the game runs take effect at once.
+# the Nintendo Switch artwork, then playstation, xbox, steam or keyboard. Changes while the game runs take effect at
+# once. Game version 2.0.0 only.
 # glyph_style = auto
 # Controls tab, Button Appearance: colored uses colored or solid icons where they exist, standard uses colorless ones.
+# Game version 2.0.0 only.
 # glyph_appearance = colored
 # Mouse camera sensitivity (0 to 10; 0 = no mouse camera and no cursor capture).
 # mouse_sens = 1
@@ -243,12 +280,13 @@
 # The deadzone's shape for both sticks: axis (each axis cut on its own, unchanged past it; the original) or round (the
 # distance from center, and the stick starts from 0 past it).
 # stick_deadzone_shape = axis
-# Where each stick rests, "x,y" in raw SDL units (-16384 to 16384; y down), taken off before the deadzone. The Controls
-# tab's Calibrate stick centers writes these; unset = the controller's own center.
-# stick_center_l = 0,0
-# stick_center_r = 0,0
-# Write the input of this run to a file that replays as a script (docs/controls.md, "Scripted input"). Default: off.
-# input_record = input.txt
+# Where each stick rests, "x,y" in raw SDL units (-16384 to 16384; y down; e.g. 0,0), taken off before the deadzone.
+# The Controls tab's Calibrate stick centers writes these; unset = the controller's own center.
+# stick_center_l =
+# stick_center_r =
+# Write the input of this run to a file that replays as a script (e.g. input.txt; docs/controls.md, "Scripted input").
+# Default: off. Read at start.
+# input_record =
 # Remap buttons: the Controls tab of the settings menu (F1) writes these lines. One line per Switch button or stick
 # direction: bind_<A B X Y L R ZL ZR PLUS MINUS LEFT UP RIGHT DOWN LCLICK RCLICK> or bind_<LSTICK RSTICK>_<LEFT UP RIGHT
 # DOWN> = comma separated pad:<name> and key:<name> entries, key:default / pad:default for that part's defaults, or none.
@@ -258,16 +296,17 @@
 #   key names: a-z 0-9 f2-f7 f9 f12 num0-num9 space tab enter backspace lshift rshift lctrl rctrl lalt capslock insert
 #   delete home end pageup pagedown up down left right num_add num_sub num_mul num_div num_decimal minus equals
 #   lbracket rbracket semicolon apostrophe comma period slash backslash grave mouse_l mouse_r mouse_m mouse_x1 mouse_x2
-# Defaults (pad_layout = nintendo): A = pad:east, key:E. B = pad:south, key:lshift. X = pad:north, key:space.
-# Y = pad:west, key:mouse_l. A pad that reports A/B and X/Y swapped (some GuliKit models): set pad_layout = xbox, or
-# swap them back here (keyboard keys stay):
+# Defaults (pad_layout = nintendo): A is pad:east, key:E; B is pad:south, key:lshift; X is pad:north, key:space;
+# Y is pad:west, key:mouse_l. Example remappings for a pad that reports A/B and X/Y swapped (some GuliKit models;
+# keyboard keys stay): set pad_layout = xbox, or uncomment the lines below:
 # bind_A = pad:south, key:E
 # bind_B = pad:east, key:lshift
 # bind_X = pad:west, key:space
 # bind_Y = pad:north, key:mouse_l
 
 [files]
-# Folder with RomFS mod files that replace or add game files. Default: none.
+# Folder with a manifest.tsv RomFS overlay (directories without manifest.tsv are ignored; loose mods go in the mods
+# folder instead). Default: none.
 # romfs_mods =
 # The flags and survey reward marks of game-file mods, kept in mods/state-<slot>.json inside the save folder instead of
 # in the game's save (docs/mod-state.md). 0 turns this off: mods' flag ids then reach the game's own flag storage.
@@ -277,8 +316,8 @@
 # start. 0 leaves the mods folder alone: none is installed, put back or deleted. Default: 1. Read once at start.
 # builtin_mods = 1
 # Map regions a game-file mod adds by shipping a SEG_TerminalZone<id> table, and a mod's own minimap and map screen
-# tiles (docs/regions.md). 0 turns this off: such tables are not looked for, the tiles aren't served, and the game runs
-# its own region code and reads its own map files only. Default: 1. Read once a boot.
+# tiles (docs/regions.md). 0 turns this off: such tables are not looked for and the tiles aren't served. far_zone below
+# is controlled separately. Default: 1. Read once a boot.
 # region_tables = 1
 # Map regions past the world's region map from a mod's chart (zone/chart.json, docs/region-paint.md). 0 turns this off:
 # land past the region map takes the region of its edge, as without the chart. Default: 1. Read once a boot.
@@ -287,28 +326,24 @@
 # relative to the folder of xcx.exe; --profile on the command line overrides this.
 # profile_dir =
 # When the game-file mods change while the game runs, merge their data tables for the next start right away, in the
-# background, instead of waiting for Merge now in the Mods tab (docs/bdat-merge.md). Default: 0.
+# background, instead of waiting for Merge now in the Mods tab (docs/bdat-merge.md). Changes take effect at once.
+# Default: 0.
 # bdat_merge_auto = 0
 
-[frame rate]
-# Frame timing behind the frame rate limit (fps_limit, in [display]).
-# Real-time frame step: game speed follows the clock instead of the frame count.
-# realtime = 1
-# Cloth simulation on the real-time clock. Needs realtime = 1.
-# cloth_realtime = 1
-# Fix for physics that bounce at high frame rates.
-# highfps_fix = 1
-
 [performance]
-# Low memory (restart): smaller Vulkan blocks (16 MiB), upload blocks (4 MiB) and a 16 MiB budget
-# for released textures with their own storage. Defaults to one shader worker per stage and no spare VRAM
-# blocks. Explicit worker and vram_headroom settings win. May increase shader loading time and stutter.
-# Low memory supplies defaults for tex_released_mib (16) and tex_vram_pressure (75%).
-# Explicit values, including zero, take precedence when those settings are available.
+# Low memory (restart): smaller Vulkan blocks (16 MiB), upload blocks (4 MiB), a fixed 16 MiB budget for reloadable
+# mirrored released textures, and a 64 MiB eager mirror_cow staging cap (instead of 256 MiB, without pre-allocating
+# staging chunks). Supplies defaults of 1 for translator processes / prebuild / prepare workers and 0 for spare VRAM
+# blocks (XCX_VRAM_HEADROOM). Also supplies a default of 75% for tex_vram_pressure; explicit values, including zero,
+# take precedence. May increase shader loading time and stutter.
 # low_memory = 0
-# The keys of this section and of [diagnostics] are for testing and troubleshooting, and take effect at the next start.
-# The Advanced tab of the settings menu (F1) shows all of them except zstd_native, zstd_check, state_log and
-# tutorials.
+# Linux only. Store large shader pool copies in CPU-visible VRAM on discrete GPUs with a compatible
+# heap of at least 8 GiB. Saves system RAM at the cost of VRAM and can slow CPU reads. Restart to apply.
+# shadow_vram = 0
+# The keys of this section and of [diagnostics] are for testing and troubleshooting, and take effect at the next start
+# (except tutorials in [diagnostics], which is live). The Advanced tab of the settings menu (F1) shows them except
+# shadow_vram, vma_block_mib, mem_reserve_mib, split_us, wb_fence_limit, state_log and tutorials (ap_first_us shows only
+# when async_preempt is 1, and mirror_cow only when replay_async = 1).
 
 # Scheduling.
 # A thread waiting for a virtual core interrupts the owner when it runs game code: 1 = on, 2 = priority inheritance
@@ -319,17 +354,19 @@
 # ap_first_us = 250
 # Replay NVN submissions on their own thread, at most one frame behind the game (1 = on). Adds up to a frame of latency.
 # replay_async = 0
-# With replay_async = 1: the mirrored vertex and storage data of each frame is read as of the game's submit
-# (copy-on-write), so models do not stretch into spikes at the start of camera pans with large crowds (1 = on).
+# With replay_async = 1: copy changed mirrored vertex and storage pages when the game submits a frame to reduce spikes
+# on models during camera pans with large crowds (1 = on). Set XCX_MIRROR_COW_MODE=lazy for page-fault copy-on-write
+# fallback.
 # mirror_cow = 0
 # A thread of its own makes the Vulkan calls of each frame, 0 or 1. Default: on, except on AMD GPUs (on for the
 # Steam Deck's profile).
-# vk_recorder = 1
+# vk_recorder =
 # 1 lifts the virtual core gate: guest threads run without the console's limit of one thread per core.
 # free_cores = 0
-# Windows timer resolution of 1 ms for steadier frame pacing (0 = the Windows default).
+# Tighter OS timer resolution for steadier frame pacing: Windows timeBeginPeriod(1), Linux PR_SET_TIMERSLACK 1 us
+# (0 = OS default).
 # timer_1ms = 1
-# On a CPU with P- and E-cores, the game's main threads prefer the P-cores (0 = Windows places them).
+# On a CPU with P- and E-cores, the game's main threads prefer the P-cores (0 = Windows places them). No-op on Linux.
 # fast_cores = 1
 
 # Shaders and pipelines.
@@ -338,30 +375,32 @@
 # Which draws are dropped instead of waiting for their pipeline: strict (only draws into per-frame passes), any (also
 # draws into passes whose target the previous frame rendered) or fullscreen (those and full-screen draws).
 # pipe_skip = fullscreen
-# Build shader stage libraries in the background ahead of time, and the threads for it (1 to 16; default: a quarter of
-# the CPU threads).
+# Build shader stage libraries in the background ahead of time, and the thread count (1 to 16; default: a quarter of
+# the CPU threads, clamped to 1..16).
 # lib_prebuild = 1
-# lib_prebuild_threads = 4
+# lib_prebuild_threads =
 # Build known pipelines ahead of time.
 # pipe_prebuild = 1
-# Threads that translate known shaders at start (1 to 64; default: half the CPU threads, at most 16).
-# prewarm_xlate = 8
+# Translator processes that translate known shaders at start (1 to 32; default: half the CPU threads, at most 16).
+# prewarm_xlate =
 # When the shader seed is there (tools/prepare_shaders.py) but not prepared yet (never prepared, a failed
 # preparation, another graphics card or translator, or a cleared cache), prepare it in the background while the
-# game runs, and the threads for it (1 to 16; default: an eighth of the CPU threads, 1 to 4).
+# game runs, and the threads for it (1 to 16; default: an eighth of the CPU threads, 1 to 4; bounded by free translator
+# slots beside XCX_XLATE_PROCS).
 # shader_prepare = 1
-# shader_prepare_threads = 2
-# Vulkan graphics pipeline library, 0 or 1. Default: on where the driver supports it, except on AMD's Windows driver
-# for RX 6000 and older.
-# gpl = 1
+# shader_prepare_threads =
+# Vulkan graphics pipeline library, 0 or 1. Default: on where the driver supports fast linking, except on AMD's Windows
+# driver for RX 6000 and older.
+# gpl =
 
 # Textures and memory.
-# ASTC texture decoding: native (the GPU's own ASTC support), gpu (a compute shader), cpu, or auto (native when the GPU
-# has it, gpu otherwise).
+# ASTC texture decoding: native (the GPU's own ASTC support), gpu (a compute shader), cpu, check (testing: gpu plus CPU
+# comparison on every upload), or auto (native when the GPU has it, gpu otherwise).
 # astc = auto
-# Game memory shared with the GPU: auto (mirror on a discrete GPU, import on an integrated one), import (host memory
-# imported into Vulkan), mirror (pools used as buffers get a copy in video memory) or verify (mirror plus a check of
-# every copy; slow).
+# Game memory shared with the GPU: auto (picks mirror or import from heap layout/capacity; on Linux may use shadow
+# copies even with import), import (host memory imported into Vulkan), mirror (pools used as buffers get a copy in video
+# memory) or verify (mirror plus round-robin sampling of up to 4 MiB / 64 samples per submit, skipping later writebacks
+# and dirty CPU writes; slow).
 # memory = auto
 # Preferred Vulkan allocation block for heaps over 1 GiB, in MiB (1 to 1024). Restart required.
 # 0 selects 16 MiB with low memory on and 256 MiB with it off. A value from 1 to 1024 overrides either default.
@@ -377,17 +416,11 @@
 # This can cause more hitches. It has no effect with vram_headroom off and does not cap game memory.
 # 0 disables the system check. Restart required.
 # mem_reserve_mib = 0
-# A new texture created over a live texture's memory starts with that content instead of empty.
+# A new texture created over a live texture's memory starts with that content instead of empty (when compatible and
+# GPU-written).
 # tex_alias = 1
-# Host zstd decoder in place of the game's (0 = the game's), and a check that decodes every call both ways and logs
-# the differences (1 = on; slow).
-# zstd_native = 1
-# zstd_check = 0
 
 # Render fixes.
-# Wait for the game to finish rewriting level-of-detail data before the GPU reads it: stops objects flashing in the
-# wrong place and a flat far field for a frame.
-# lod_guard = 1
 # Fill the driver-reserved constant bank c0 (storage sizes, dispatch size, point size, base instance) instead of zeros.
 # fix_c0 = 1
 # New GPU memory pools start zero-filled, as Switch memory does.
@@ -395,6 +428,7 @@
 # Optimisations, 0 turns each off: skip bindings that did not change, remember shader lookups, reuse the previous
 # draw's pipeline (or a recent one) when its state repeats, record only the dynamic state that changed, remember
 # texture descriptors between draws, update descriptors in bulk, skip push constants that did not change.
+# bind_skip, shader_memo and tex_memo also accept check (testing: recomputes hits and logs/stops on mismatches).
 # bind_skip = 1
 # shader_memo = 1
 # pipe_memo = 1
@@ -402,24 +436,23 @@
 # tex_memo = 1
 # desc_template = 1
 # push_skip = 1
-# Submit GPU work in parts every N draws between passes so the GPU starts earlier (0 to 1000; 0 = off), each part at
-# least split_us microseconds long (0 to 20000).
+# Submit GPU work in parts every N draws between passes so the GPU starts earlier (0 = off; F1 slider 0 to 1000), each
+# part at least split_us microseconds long (0 = no minimum; metadata range 0 to 20000). Runtime only enforces >= 0.
 # split_draws = 64
 # split_us = 1000
 
 # Vulkan.
 # Vulkan validation layer: checks every call and slows the game down a lot. Needs the layer installed (Vulkan SDK).
 # vk_validation = 0
-# Dynamic vertex input, 0 or 1. Default: on, except on Intel's older integrated GPU drivers (Vulkan 1.3.215 and older).
-# vk_dyn_vertex = 1
-# Dynamic alpha to coverage, 0 or 1. Default: on, except on AMD's driver for RDNA 2 and older (RX 400 to RX 6000),
-# which applies alpha to coverage while the dynamic state says off.
-# vk_dyn_a2c = 1
+# Dynamic vertex input, 0 or 1. Default: on, except on Intel GPUs with Vulkan 1.3.215 and older.
+# vk_dyn_vertex =
+# Dynamic alpha to coverage, 0 or 1. Default: on, except on AMD's Windows driver for RDNA 2 and older (RX 400 to
+# RX 6000), which applies alpha to coverage while the dynamic state says off.
+# vk_dyn_a2c =
 # Barrier between draws, 0 or 1: in the scene's G-buffer pass, where a grass draw meets a draw with other shaders, a new
-# pass starts and waits for the draws before it. Default: on for AMD cards, where grass flickered black without it; off
-# elsewhere.
-# vk_draw_barrier = 0
-# Pin the shader subgroup size to 32 when the GPU allows it.
+# pass starts and waits for the draws before it. Default: on for AMD cards; off elsewhere.
+# vk_draw_barrier =
+# Pin the shader subgroup size to 32 (or XCX_VK_SUBGROUP if set) when the GPU allows it.
 # vk_subgroup_pin = 1
 
 [diagnostics]
@@ -431,17 +464,23 @@
 # wb_fence_limit = -1
 # Extra lines in the log, comma separated: svc, host, ipc, fs, gfx, perf, sched, audio, present or all. The menu's
 # Performance log sets perf (frame timings). Default: none.
-# trace = perf
+# trace =
 # Flight recorder: keeps the last frames and saves them to a flight folder next to the folder of xcx.exe when a frame
-# takes longer than flight_spike_ms (0 to 60000).
+# takes longer than flight_spike_ms (0 to 60000; 0 off; F1 slider 0 to 1000; active after 30 frames, 10 s cooldown).
 # flight = 0
 # flight_spike_ms = 100
 # Game state in the log (docs/state-log.md): where you are in the game and what changes while you play, as ids and
-# numbers, so a bug report can be rebuilt as a save. 0 turns it off. Default: 1.
+# numbers, so a bug report can be rebuilt as a save. 0 turns it off. Default: 1. Game version 2.0.0 build
+# EC4ED46BBC4A9EBB only.
 # state_log = 1
 # Freeze report: crash.txt (kind freeze) when no frame is presented for this many seconds while the window is visible
 # and in focus; the game keeps running. 0 to 120, 0 off.
 # freeze_report = 15
+# Lua mod author mode: Lua mods hear events in a shuffled order between mods, held back a while, with gaps in e.seq
+# and only the floor of steps per game event handler, and each script starts again at every save load
+# (docs/lua-mods.md, "Author mode"). For mod authors; restart required.
+# mod_author_mode = 0
 # Tutorials of the recomp's own features in the game's tip window: 0 opens none by itself (each is only listed in
-# System > Gameplay Tips, as with the game's New Tips Screen setting off), for automated runs. Default: 1.
+# System > Gameplay Tips, as with the game's New Tips Screen setting off), for automated runs. Default: 1. Read at
+# start and live.
 # tutorials = 1

@@ -82,6 +82,7 @@ typedef struct {
     uint8_t reason;
     uint8_t kind;           // COOP_WIRE_CARRIER, COOP_WIRE_STATE or COOP_WIRE_LINK
     uint8_t to_all;
+    uint8_t capacity;       // JOINED: the room's seats, as its creator set them
     const uint8_t *bytes;   // valid during the callback
     size_t size;
 } CoopTpEvent;

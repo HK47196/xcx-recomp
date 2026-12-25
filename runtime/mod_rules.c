@@ -722,7 +722,9 @@ static void start_when_ready(Logic *L, uint32_t save_loads) {
 
 static void on_event(const ModEvent *e, void *user) {
     (void)user;
-    if (!mod_state_current()) return;   // a load under way: the values are the last save's
+    // A load under way: the values are the last save's. A save time the game moved itself (a fast travel, a wipe) is no
+    // load: the event that comes with it counts.
+    if (!mod_state_same_play()) return;
     const uint32_t save_loads = mod_state_save_loads();
     plat_mutex_lock(&rlock);
     for (int m = 0; m < nlogics; m++) {
@@ -799,7 +801,7 @@ static int compile_logic(const char *owner, const ModManifest *man, const char *
 
 // Puts a compiled logic in place of what its owner had: 1, or 0 when MOD_RULES_MODS others have one (L is freed).
 static int install(Logic *L) {
-    if (mod_state_current()) start_when_ready(L, mod_state_save_loads());   // loaded with a save in place: its kept values now
+    if (mod_state_same_play()) start_when_ready(L, mod_state_save_loads());   // loaded with a save in place: its kept values now
     const uint32_t on = L->on;
     plat_mutex_lock(&rlock);
     const int i = logic_of(L->owner);
@@ -948,7 +950,7 @@ void mod_rules_update(void) {
         free(mods[i].text);
     }
     left_out_lines();
-    if (mod_state_current()) {   // a mod turned on while a save is up: its kept values now, for host.value too
+    if (mod_state_same_play()) {   // a mod turned on while a save is up: its kept values now, for host.value too
         const uint32_t save_loads = mod_state_save_loads();
         plat_mutex_lock(&rlock);
         for (int i = 0; i < nlogics; i++) start_when_ready(logics[i], save_loads);

@@ -622,7 +622,8 @@ static void describe_bindings(Str *b, const VkExec *ex, const VkPipeInfo *info) 
             if (!h) { sp(b, "no handle (dummy)\n"); continue; }
             view_t v;
             int hv = 0;
-            const VkTexImage *t = vk_texture_by_id(NVN_HANDLE_TEX(h), &v, &hv);
+            const VkTexImage *t = img ? vk_texture_storage_by_id(NVN_HANDLE_TEX(h), &v, &hv, (r->flags & 4) != 0)
+                                      : vk_texture_by_id(NVN_HANDLE_TEX(h), &v, &hv);
             if (!t) { sp(b, "tex %d unresolved (dummy)\n", NVN_HANDLE_TEX(h)); continue; }
             static const char *vt[] = {"1D", "2D", "3D", "cube", "1DArray", "2DArray", "cubeArray"};
             sp(b, "tex %d %s(%d) %ux%ux%u levels %u layers %u image %s", NVN_HANDLE_TEX(h), fmt_name(t->format, fn),
@@ -815,7 +816,7 @@ void vk_dump_dispatch(VkExec *ex, const GfxShader *cs, VkPipeline p, const VkPip
         uint64_t h = handle_of(ex, 5, bd->res->slot, 1);
         view_t v;
         int hv = 0;
-        const VkTexImage *t = h ? vk_texture_by_id(NVN_HANDLE_TEX(h), &v, &hv) : NULL;
+        const VkTexImage *t = h ? vk_texture_storage_by_id(NVN_HANDLE_TEX(h), &v, &hv, 1) : NULL;
         if (!t) continue;
         uint32_t lv = hv && v.set_levels ? v.base_level : 0, layer = hv && v.set_layers ? v.min_layer : 0;
         if (lv >= t->levels || layer >= t->layers) continue;

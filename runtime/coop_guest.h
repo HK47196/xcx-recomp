@@ -37,6 +37,8 @@ static inline uint8_t coop_u8(uint64_t base, unsigned offset) {
     uint8_t v = 0;
     return coop_pointer(base) && coop_read(base + offset, &v, sizeof v) ? v : 0;
 }
+// The actor a handle names; 0 for none, and for one whose actor is gone.
+uint64_t coop_actor(uint32_t handle);
 static inline uint64_t coop_address(const void *p) { return (uint64_t)(uintptr_t)p; }
 
 // Calls the game's function fn with up to four arguments and x8 (where the game returns a structure), and gives the

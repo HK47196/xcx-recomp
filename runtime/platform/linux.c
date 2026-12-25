@@ -8,6 +8,7 @@
 #include <execinfo.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <link.h>
 #include <locale.h>
 #include <pwd.h>
 #include <linux/fs.h>
@@ -30,6 +31,7 @@
 #include <sys/un.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/utsname.h>
@@ -1280,6 +1282,7 @@ PlatFile *plat_file_open(const char *path) {
 }
 
 PlatFile *plat_file_open_shared(const char *path) { return plat_file_open(path); }   // renames never block here
+PlatFile *plat_file_open_live(const char *path) { return plat_file_open(path); }     // nor writers, and fstat is live
 
 PlatFile *plat_file_open_unbuffered(const char *path) {
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_DIRECT);
@@ -1832,6 +1835,11 @@ int plat_open_url(const char *url) { return strncmp(url, "https://", 8) ? 0 : xd
 void *plat_lib_open(const char *name) { return dlopen(name, RTLD_NOW | RTLD_LOCAL); }
 void *plat_lib_sym(void *lib, const char *name) { return lib ? dlsym(lib, name) : NULL; }
 void plat_lib_close(void *lib) { if (lib) dlclose(lib); }
+int plat_lib_path(void *lib, char *out, size_t cap) {
+    struct link_map *m = NULL;
+    if (!lib || dlinfo(lib, RTLD_DI_LINKMAP, &m) || !m || !m->l_name || !*m->l_name) return 0;
+    return (size_t)snprintf(out, cap, "%s", m->l_name) < cap;
+}
 
 // ---- machine load: /proc/stat and /proc/self/stat for the CPU, hwmon for the temperature, the amdgpu sysfs files of
 // the render device for the GPU.
@@ -2093,4 +2101,87 @@ void plat_ipc_close(PlatIpc *c) {
     if (!c) return;
     close(c->fd);
     free(c);
+}
+
+// plat_start_detached and plat_proc_start: the child's pid into *out when out is given. Its own session either way (so
+// the helper's own priority, Setup's lower_priority, also lowers its session's autogroup and never the game's); low is
+// Setup's to apply on Linux (nice is per process, and the helper lowers itself and what it starts).
+static int start_detached(const char *exe, const char *const *args, const char *cwd, pid_t *out) {
+    char *argv[64];
+    int argc = 0;
+    argv[argc++] = (char *)exe;
+    for (const char *const *a = args; a && *a && argc < 63; a++) argv[argc++] = (char *)*a;
+    argv[argc] = NULL;
+    posix_spawn_file_actions_t fa;
+    posix_spawnattr_t at;
+    if (posix_spawn_file_actions_init(&fa)) return 0;
+    if (posix_spawnattr_init(&at)) { posix_spawn_file_actions_destroy(&fa); return 0; }
+    // no descriptor of the game goes with it (its sockets, its log, the GPU's files)
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
+    posix_spawn_file_actions_addclosefrom_np(&fa, 3);
+#else
+    // older glibc (the release builds' 2.31): each open one by name; a close of one that is gone by then is ignored
+    DIR *fds = opendir("/proc/self/fd");
+    if (fds) {
+        for (struct dirent *e; (e = readdir(fds));) {
+            int fd = atoi(e->d_name);
+            if (fd >= 3 && fd != dirfd(fds)) posix_spawn_file_actions_addclose(&fa, fd);
+        }
+        closedir(fds);
+    }
+#endif
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 29))
+    if (cwd) posix_spawn_file_actions_addchdir_np(&fa, cwd);
+#else
+    (void)cwd;
+#endif
+#ifdef POSIX_SPAWN_SETSID
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSID);   // its own session: the terminal or launcher closing the game's
+#endif                                                    // session does not end it
+    pid_t pid;
+    int ok = posix_spawn(&pid, exe, &fa, &at, argv, environ) == 0;
+    posix_spawnattr_destroy(&at);
+    posix_spawn_file_actions_destroy(&fa);
+    if (ok && out) *out = pid;
+    return ok;
+}
+
+int plat_start_detached(const char *exe, const char *const *args, const char *cwd) {
+    return start_detached(exe, args, cwd, NULL);   // not waited for: the helper outlives the game, and init reaps it
+}
+
+struct PlatProc {
+    pid_t pid;
+    int done, code;
+};
+
+PlatProc *plat_proc_start(const char *exe, const char *const *args, const char *cwd, int low) {
+    (void)low;
+    PlatProc *p = calloc(1, sizeof *p);
+    if (!p) return NULL;
+    if (!start_detached(exe, args, cwd, &p->pid)) return free(p), NULL;
+    return p;
+}
+
+int plat_proc_done(PlatProc *p, int *code) {
+    if (!p->done) {
+        int st = 0;
+        pid_t r = waitpid(p->pid, &st, WNOHANG);
+        if (r == 0) return 0;
+        p->done = 1;
+        p->code = r < 0 ? -1 : WIFEXITED(st) ? WEXITSTATUS(st) : 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0);
+    }
+    if (code) *code = p->code;
+    return 1;
+}
+
+void plat_proc_free(PlatProc *p) {
+    // a child still running is left to run (it watches the game and stops itself); init reaps it once the game ends
+    free(p);
+}
+
+int64_t plat_disk_free(const char *path) {
+    struct statvfs v;
+    if (statvfs(path, &v)) return -1;
+    return (int64_t)v.f_bavail * (int64_t)v.f_frsize;
 }

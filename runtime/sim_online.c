@@ -7,7 +7,8 @@
 // guest runs. The host function returns to the game function's caller (x30 is untouched by the br).
 //
 // State: "logged in" whenever the set is on (Connect to Server then builds the online HUD); "joined" once the player
-// picks a squad (Quick Assignment's request, main+0x4de270), after which the manager's "connected" queries say yes.
+// picks a squad (Quick Assignment's request, main+0x4de270), after which the manager's "connected" queries about the
+// squad say yes (rt_sim_connected).
 // Leaving: back at the title, or a save loading from the menu (the world unloads); the game's own disconnect is still
 // to find. While joined, the squad's members are BLADEs of sim_roster.c's pool, in the Player List (members_update), and squad tasks run
 // (squad_local.c asks sim_online_joined).
@@ -80,23 +81,106 @@ static void sim_logged_in(Cpu *c) {
     c->x[0] = (uint64_t)ours;
 }
 
-// main+0x4dd310 (online state, connected) and main+0x4dd3b8 (connected and the logged-in user matches).
-// In a squad is one answer for both sides (online_session): ours, or a co-op add-on's (Hybrid) through
-// online_ext_session, so the game's screens see the add-on's squad as connected too.
+// main+0x4dd3b8 (connected and the logged-in user matches): yes while in a squad (online_session), ours or a co-op
+// add-on's (Hybrid) through online_ext_session, so the game's screens see the add-on's squad as connected too.
 //
-// One caller always hears no: main+0x1197ac, which the game's per-frame update (through main+0x1196c8) runs on a
-// global state object. When connected, it sets that object's online bits, and with them set the BLADE Barracks shows
-// the room's defaults (no saved colors, every wall decal at once) and the Customization Center's camera stays on the
-// console, so changes made there show nothing (jmars125/xcx-recomp#523). With this caller answered no, the barracks
-// shows the player's own room and the console works as offline, in our squad or an add-on's; squad tasks, the squad
-// screen and notices ask elsewhere. The answer table (session_answers.c) answers only during an add-on's session, so
-// this caller is matched here.
-enum { ROOM_STATE_CHECK_RET = 0x1197c8 };   // return address of the call in main+0x1197ac
-static void sim_connected(Cpu *c) {
+// main+0x4dd310 ("connected?") has an entry hook (recomp/session_test.py), rt_sim_connected below. The game asks it of
+// two objects of its online manager (mgr = *(*(main+0x1e0cc48) + 0x78), the route of its own getter main+0x46014c):
+// the squad (*(mgr+0xce0), getter main+0x4de54c: the squad screen, Quick Assignment, the Network Console, squad tasks,
+// notices) and the co-op room (*(mgr+0xcf0), getter main+0x46014c through main+0x4de23c: the 4-player play session). A squad doesn't open a
+// room (jmars125/xcx-recomp#707). While the set is on:
+// - the squad hears yes while in a squad, ours or an add-on's (online_session);
+// - an object that is neither, or a call before the manager exists, hears the same, and the log names it: every caller
+//   found in the game asks one of the two (#707's census), so such an object is one nobody traced, and it keeps the
+//   squad's answer rather than one nobody checked;
+// - the room hears the game's own answer: with no room open (its session at +0x18 is null), no. While an add-on's
+//   session is on or its room still closing (session_answers_on), or in Online mode Co-op, the room hears what the
+//   squad hears instead. In a two-game run in Online mode Co-op (host and joiner, #707) only the two callers in
+//   room_no_callers asked about the room; what its other callers (main+0x45ea58, main+0x167a78) need there is not
+//   traced yet;
+// - the callers in room_no_callers hear no, whatever object they ask about and whatever room is open, matched by their
+//   return address. With a real room open the game's own answer to both is yes, on the host and on the joiner (the same
+//   run), and a yes is what breaks the barracks and hides mission objects (the rows below say how).
+// While the set is off (Online mode Off, or Co-op with an add-on that serves every option simulated online answers) the
+// hook returns at once and the game's own code answers every caller.
+//
+// The manager is read afresh each call (its objects change on a return to the title and a load), with the same loads
+// the game's getters make just before they call here. online_state() reaches the same manager through the Player
+// List's route (main+0x1d558e0).
+static const struct { uint32_t ret; const char *why; } room_no_callers[] = {
+    // main+0x1197ac, which the game's per-frame update (through main+0x1196c8) runs on a global state object. When
+    // connected, it sets that object's online bits, and with them set the BLADE Barracks shows the room's defaults (no
+    // saved colors, every wall decal at once) and the Customization Center's camera stays on the console, so changes
+    // made there show nothing (jmars125/xcx-recomp#523).
+    {0x1197c8, "the barracks room state"},
+    // The "Mode" condition of the game's condition sets (FLD_GameCondition type 12, FLD_ConditionList_Mode), checked in
+    // main+0xc89f0. Its `mode` column asks for connected (1) or not connected (0), and every row the game's conditions
+    // use asks for not connected. With yes, the mission objects behind such a condition vanish: the Skell wreckage of
+    // the normal mission Data Miner, its pickup and smoke (jmars125/xcx-recomp#700), and effects and check points of
+    // other normal missions.
+    {0xc8e40, "a Mode condition"},
+};
+#define ONLINE_GLOBAL 0x1e0cc48ull          // the online manager's holder, as main+0x46014c reads it
+enum { RECV_NULL, RECV_SQUAD, RECV_ROOM, RECV_OTHER, RECV_NO_MANAGER };
+static const char *const recv_names[] = {"no object", "the squad", "the room", "another object", "no manager yet"};
+
+static uint64_t online_manager(const RtLoaded *m) {
+    uint64_t g = *(const uint64_t *)(uintptr_t)(m->base + ONLINE_GLOBAL);
+    return g ? *(const uint64_t *)(uintptr_t)(g + 0x78) : 0;
+}
+static int receiver_kind(const RtLoaded *m, uint64_t x0) {
+    if (!x0) return RECV_NULL;
+    uint64_t mgr = online_manager(m);
+    if (!mgr) return RECV_NO_MANAGER;
+    if (x0 == *(const uint64_t *)(uintptr_t)(mgr + 0xce0)) return RECV_SQUAD;
+    if (x0 == *(const uint64_t *)(uintptr_t)(mgr + 0xcf0)) return RECV_ROOM;
+    return RECV_OTHER;
+}
+
+// Each object kind, caller and answer is logged once. A run sees a few dozen (about 50 callers reach the function,
+// counting the callers of its two tail callers); past CONNECTED_SEEN the log says once that it notes no more.
+enum { CONNECTED_SEEN = 256 };
+static uint64_t connected_seen_keys[CONNECTED_SEEN];
+static int connected_full_said;
+static void connected_note(int kind, uint64_t ret, int answer, const char *why) {
+    uint64_t key = (ret & 0xfffffffull) << 8 | (uint64_t)kind << 2 | (uint64_t)(answer + 1) | 1ull << 40;
+    uint32_t h = ((uint32_t)(key ^ key >> 32) * 0x9e3779b1u) >> 24;   // the product's top bits: they mix the caller
+    for (uint32_t i = 0; i < CONNECTED_SEEN; i++) {
+        uint64_t *e = &connected_seen_keys[(h + i) & (CONNECTED_SEEN - 1)];
+        uint64_t v = __atomic_load_n(e, __ATOMIC_RELAXED);
+        if (v == key) return;
+        if (v) continue;
+        uint64_t zero = 0;
+        if (__atomic_compare_exchange_n(e, &zero, key, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+            rt_log("sim online: connected? %s from main+%#llx: %s%s%s%s", recv_names[kind], (unsigned long long)ret,
+                   answer < 0 ? "the game's answer" : answer ? "yes" : "no", why ? " (" : "", why ? why : "",
+                   why ? ")" : "");
+            return;
+        }
+        if (zero == key) return;
+    }
+    if (!__atomic_exchange_n(&connected_full_said, 1, __ATOMIC_RELAXED))
+        rt_log("sim online: connected? %d answers logged, the log notes no more", CONNECTED_SEEN);
+}
+
+int rt_sim_connected(Cpu *c) {
+    if (!sim_online_active()) return 0;   // Off, or the set is off: the game's code
+    const RtLoaded *m = ldr_module(0);
+    if (!m) return 0;
+    uint64_t ret = c->x[30] - m->base;
     int squad = online_session() != SESSION_NONE;
-    int in = squad && c->x[30] - ldr_module(0)->base != ROOM_STATE_CHECK_RET;
-    log_call(1, in ? "connected? yes" : squad ? "connected? no (the barracks room state)" : "connected? no (not in a squad yet)", c);
-    c->x[0] = (uint64_t)in;
+    int kind = receiver_kind(m, c->x[0]);
+    const char *why = NULL;
+    for (size_t i = 0; i < sizeof room_no_callers / sizeof *room_no_callers; i++)
+        if (ret == room_no_callers[i].ret) why = room_no_callers[i].why;
+    int a;   // 1 yes, 0 no, -1 the game's answer
+    if (why) a = 0;
+    else if (kind == RECV_ROOM && !session_answers_on() && online_mode() != ONLINE_COOP) a = -1;
+    else a = squad;
+    connected_note(kind, ret, a, why);
+    if (a < 0) return 0;
+    c->x[0] = (uint64_t)a;
+    return 1;
 }
 static void sim_user_ok(Cpu *c) {
     int in = online_session() != SESSION_NONE;
@@ -233,7 +317,8 @@ static void sim_session_update(Cpu *c) { log_call(6, "session update", c); }
 
 // ---- Who serves each Online option: the routing table is runtime/online_route.c (shared with a co-op add-on, which
 // registers there). At start it fills the table from the Online row's mode; the patch set runs while any option is
-// ours, so Off and Co-op leave the game's code as shipped.
+// ours: off in Online mode Off, and in Co-op only when the add-on serves every option simulated online answers
+// (online_route.c, answered[]: Connect to Server, Quick Assignment, the Player List, squad tasks).
 static void online_owners_init(void) { rt_patch_switch(sim_set, online_route_apply()); }
 
 int sim_owns(int opt) { return sim_online_active() && online_owner(opt) == OWN_SIM; }
@@ -254,7 +339,6 @@ void online_ext_session(int on) {
 
 static const struct { int slot; const char *name; GuestFn fn; } fns[] = {
     {0, "sim online: logged in", sim_logged_in},
-    {1, "sim online: connected", sim_connected},
     {2, "sim online: logged-in user", sim_user_ok},
     {3, "sim online: quick assignment", sim_quick_assignment},
     {4, "sim online: open session", sim_open_session},
@@ -275,7 +359,7 @@ void sim_online_init(void) {
         online_route_close();   // no online play to route on this game build
         return;
     }
-    online_owners_init();   // the Online row's mode; switches the set to match (Off and Co-op: the game's code)
+    online_owners_init();   // the Online row's mode; switches the set to match
 #ifndef XCX_NO_TEST_HOOKS
     join_on_load = test_key_set("XCX_SIM_JOINED");   // test key: in a squad as soon as the world loads
     const char *l = test_key("XCX_SIM_LEAVE_AFTER");   // test key: leave the squad this many seconds after joining

@@ -132,6 +132,11 @@ instead: `tools/cheats.py` turns each one into a patch set that the Cheats tab s
   code is built in at the cheat's site, with its own branches (if/else, loops, more than one way back), `adrp`, and a
   call or a jump back out as its last instruction. A cave that ends by calling a function of the build it was written
   for, in place of the call it replaced, calls this build's function instead (Max Arts and Skills).
+- A cheat may also write its cave into `main`'s data, past its code, together with the branch into it (the weapon
+  editor of #681 puts its cave at `main+1744DA0`). The words its own branch jumps into, the written words that follow
+  up to a `ret` or `b`, and the constants its literal loads read are built in as the cave; its other writes to the
+  data stay data. A literal the cheat does not write reads the word `main`'s file has there. A branch past `main`'s code
+  that the cheat writes no cave for is unavailable, with the address.
 - A cave that loads a constant and adds it to a stored float it loaded from the same place (Moon Jump adds 3.0 to the
   leader's height) is taken to step once per frame, as written for the console's 30 fps. The setup scales that constant
   by 30 / the frame rate, so Moon Jump lifts as fast per second at 60 or 120 fps as on the console. The setup goes by

@@ -478,13 +478,18 @@ static int test_virtual(pool_t *phys, pool_t *virt) {
     return 0;
 }
 
-static tex_t make_tex(pool_t *pool, uint64_t off, int format, uint32_t w, uint32_t h, uint32_t levels, uint64_t serial) {
+static tex_t make_tex(pool_t *pool, int64_t off, int format, uint32_t w, uint32_t h, uint32_t levels, uint64_t serial) {
     tex_t t;
     memset(&t, 0, sizeof t);
     t.magic = MAGIC('T', 'E', 'X', 0);
     t.d.target = 1, t.d.format = format, t.d.width = w, t.d.height = h, t.d.depth = 1, t.d.levels = levels;
     nvn_tex_layout(&t.d, &t.L);
-    t.pool = pool, t.off = (int64_t)off, t.mem = pool->mem + off, t.serial = serial;
+    t.pool = pool, t.off = off;
+    t.mem = (uint8_t *)((uintptr_t)pool->mem + (uint64_t)off);
+    t.serial = serial;
+    t.pool_flags = (uint16_t)pool->flags;
+    t.in_pool = (uint8_t)(pool->magic == NVN_POOL_MAGIC && pool->mem && off >= 0 &&
+                          (uint64_t)off <= pool->size && t.L.size <= pool->size - (uint64_t)off);
     return t;
 }
 
@@ -565,6 +570,581 @@ static int test_textures(pool_t *tpool, pool_t *phys) {
     VkImage live_img = live ? live->image : VK_NULL_HANDLE;
     const VkTexImage *slot = vk_texture_by_id(5, NULL, NULL);
     GCHECK(live && slot && slot->image == live_img, "slot 5 does not follow the live texture at its storage");
+    // A newer different-shape slot at recycled storage must not resolve to an older un-finalized live entry
+    VkTexCensus c0, c1;
+    vk_texture_census(&c0);
+    tex_t b3 = make_tex(tpool, 0x40000, 0x42, 32, 24, 1, 5);
+    vk_texture_register(6, &b3, NULL);
+    const VkTexImage *slot6 = vk_texture_by_id(6, NULL, NULL);
+    vk_texture_census(&c1);
+    GCHECK(slot6 && slot6->image != live_img && slot6->format == VK_FORMAT_BC1_RGBA_UNORM_BLOCK &&
+           slot6->width == 32 && slot6->height == 24 && c1.released == c0.released + 1,
+           "slot 6 resolved to stale un-finalized texture or failed to release it");
+    // Finalized slot 5 must re-resolve cleanly to newer b3 after b2 was marked released
+    const VkTexImage *slot5b = vk_texture_by_id(5, NULL, NULL);
+    GCHECK(slot5b && slot5b->image == slot6->image, "slot 5 did not redirect to replacement texture");
+    // Swizzle-only alias still shares the live image and applies the slot's swizzle
+    tex_t b3_swz = b3;
+    b3_swz.serial = 6;
+    b3_swz.d.swizzle_r = NVN_TEXTURE_SWIZZLE_R, b3_swz.d.swizzle_g = NVN_TEXTURE_SWIZZLE_G;
+    b3_swz.d.swizzle_b = NVN_TEXTURE_SWIZZLE_B, b3_swz.d.swizzle_a = NVN_TEXTURE_SWIZZLE_ONE;
+    vk_texture_register(7, &b3_swz, NULL);
+    view_t sv = {0};
+    int shv = 0;
+    const VkTexImage *slot7 = vk_texture_by_id(7, &sv, &shv);
+    GCHECK(slot7 && slot7->image == slot6->image && shv && sv.set_swizzle && sv.swz[3] == NVN_TEXTURE_SWIZZLE_ONE,
+           "slot 7 did not alias live image with slot swizzle");
+    // Linear stride mismatch (LINEAR 32B align vs LINEAR_RENDER_TARGET 128B align) is not same_shape
+    tex_t lin_a = make_tex(tpool, 0x60000, 0x25, 40, 16, 1, 7);
+    lin_a.d.flags = NVN_TEXTURE_FLAGS_LINEAR;
+    nvn_tex_layout(&lin_a.d, &lin_a.L);
+    vk_texture_register(8, &lin_a, NULL);
+    const VkTexImage *slot8 = vk_texture_by_id(8, NULL, NULL);
+    tex_t lin_b = make_tex(tpool, 0x60000, 0x25, 40, 16, 1, 8);
+    lin_b.d.flags = NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET;
+    nvn_tex_layout(&lin_b.d, &lin_b.L);
+    vk_texture_register(9, &lin_b, NULL);
+    const VkTexImage *slot9 = vk_texture_by_id(9, NULL, NULL);
+    GCHECK(slot8 && slot9 && slot9->image != slot8->image, "linear stride mismatch treated as same_shape");
+    // Mirrored texture with gpu_owned = 1 must not be released by a newer different-shape entry
+    tex_t g2 = make_tex(tpool, 0x70000, 0x25, 32, 32, 1, 9);
+    vk_texture_gpu_written(&g2);
+    vk_texture_census(&c0);
+    tex_t g3 = make_tex(tpool, 0x70000, 0x42, 16, 16, 1, 10);
+    vk_texture_register(10, &g3, NULL);
+    const VkTexImage *slot10 = vk_texture_by_id(10, NULL, NULL);
+    vk_texture_census(&c1);
+    GCHECK(slot10 && slot10->format == VK_FORMAT_BC1_RGBA_UNORM_BLOCK && c1.released == c0.released,
+           "gpu_owned mirrored entry was unexpectedly released");
+    // Simultaneous alias-compatible formats (RGBA8 vs RGBA8_SRGB) stay live and do not hijack each other
+    tex_t al_a = make_tex(tpool, 0x80000, 0x25, 32, 32, 1, 11);
+    vk_texture_register(11, &al_a, NULL);
+    const VkTexImage *slot11 = vk_texture_by_id(11, NULL, NULL);
+    vk_texture_census(&c0);
+    tex_t al_b = make_tex(tpool, 0x80000, NVN_FORMAT_RGBA8_SRGB, 32, 32, 1, 12);
+    vk_texture_register(12, &al_b, NULL);
+    const VkTexImage *slot12 = vk_texture_by_id(12, NULL, NULL);
+    const VkTexImage *slot11b = vk_texture_by_id(11, NULL, NULL);
+    vk_texture_census(&c1);
+    GCHECK(slot11 && slot12 && slot11b && slot11b->image == slot11->image && slot12->image != slot11->image &&
+           slot12->format == VK_FORMAT_R8G8B8A8_SRGB && c1.released == c0.released,
+           "simultaneous alias-compatible formats failed to stay live independently");
+    // Live slot_resolve() refreshes e->t.serial and vk_texture_release() ignores older stale serials
+    tex_t rs_old = make_tex(tpool, 0xd0000, 0x25, 32, 32, 1, 101);
+    const VkTexImage *rs_live = vk_texture_get(&rs_old);
+    VkImage rs_img = rs_live ? rs_live->image : VK_NULL_HANDLE;
+    tex_t rs_new = rs_old;
+    rs_new.serial = 102;
+    vk_texture_register(12, &rs_new, NULL);
+    const VkTexImage *rs_slot = vk_texture_by_id(12, NULL, NULL);
+    vk_texture_census(&c0);
+    vk_texture_release(&rs_old);
+    vk_texture_census(&c1);
+    GCHECK(rs_live && rs_slot && rs_slot->image == rs_img && c1.released == c0.released,
+           "stale-serial release dropped a live texture refreshed by slot_resolve");
+    // Newer same-key slot registration resurrects released own instead of returning a released entry
+    vk_texture_release(&rs_new);
+    vk_texture_census(&c0);
+    tex_t rs_rev = rs_new;
+    rs_rev.serial = 103;
+    vk_texture_register(12, &rs_rev, NULL);
+    const VkTexImage *slot_rev = vk_texture_by_id(12, NULL, NULL);
+    vk_texture_census(&c1);
+    GCHECK(slot_rev && slot_rev->image == rs_img && c1.released + 1 == c0.released,
+           "newer same-key slot failed to resurrect released own entry");
+    VkTexCensus c2, c3;
+    // Paired D16 descriptors at the same storage (COMPRESSIBLE RT vs COMPRESSIBLE | IMAGE sampled slot):
+    // sampling the slot before the RT is first rendered must still redirect once the RT is GPU-written,
+    // without automatically retiring the empty sampled sibling.
+    tex_t sh_rt = make_tex(phys, 0x10000, 0x32, 64, 64, 1, 13);
+    sh_rt.d.flags = NVN_TEXTURE_FLAGS_COMPRESSIBLE;
+    nvn_tex_layout(&sh_rt.d, &sh_rt.L);
+    tex_t sh_samp = make_tex(phys, 0x10000, 0x32, 64, 64, 1, 14);
+    sh_samp.d.flags = NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_IMAGE;
+    nvn_tex_layout(&sh_samp.d, &sh_samp.L);
+    vk_texture_register(13, &sh_samp, NULL);
+    const VkTexImage *s13_0 = vk_texture_by_id(13, NULL, NULL);
+    VkImage before_img = s13_0 ? s13_0->image : VK_NULL_HANDLE;
+    const VkTexImage *rt_img = vk_texture_get(&sh_rt);
+    const VkTexImage *s13_mid = vk_texture_by_id(13, NULL, NULL);
+    GCHECK(s13_0 && rt_img && s13_mid && s13_mid->image == before_img,
+           "slot 13 redirected to unwritten RT before vk_texture_gpu_written");
+    uint64_t tok1 = vk_texture_slot_token(13);
+    vk_texture_census(&c0);
+    vk_texture_gpu_written(&sh_rt);
+    vk_texture_census(&c1);
+    const VkTexImage *s13_1 = vk_texture_by_id(13, NULL, NULL);
+    GCHECK(s13_1 && vk_texture_slot_token(13) != tok1 && s13_1->image == rt_img->image &&
+           s13_1->image != before_img && s13_1->gpu_owned && c1.released == c0.released,
+           "slot 13 stayed pinned to empty sampled image or unexpectedly retired it after RT write");
+    // Swizzle-only alias sampled before first render must follow ping-pong writes and keep the slot's swizzle
+    tex_t sw_rt = make_tex(phys, 0x20000, 0x25, 32, 32, 1, 15);
+    tex_t sw_samp = sw_rt;
+    sw_samp.serial = 16;
+    sw_samp.d.swizzle_r = sw_samp.d.swizzle_g = sw_samp.d.swizzle_b = sw_samp.d.swizzle_a = NVN_TEXTURE_SWIZZLE_A;
+    vk_texture_register(14, &sw_samp, NULL);
+    const VkTexImage *s14_0 = vk_texture_by_id(14, NULL, NULL);
+    const VkTexImage *sw_img = vk_texture_get(&sw_rt);
+    const VkTexImage *s14_mid = vk_texture_by_id(14, NULL, NULL);
+    vk_texture_gpu_written(&sw_rt);
+    memset(&sv, 0, sizeof sv);
+    shv = 0;
+    const VkTexImage *s14_1 = vk_texture_by_id(14, &sv, &shv);
+    GCHECK(s14_0 && sw_img && s14_mid && s14_mid->image == s14_0->image && s14_1 && s14_1->image == sw_img->image &&
+           shv && sv.set_swizzle && sv.swz[0] == NVN_TEXTURE_SWIZZLE_A && sv.swz[1] == NVN_TEXTURE_SWIZZLE_A &&
+           sv.swz[2] == NVN_TEXTURE_SWIZZLE_A && sv.swz[3] == NVN_TEXTURE_SWIZZLE_A,
+           "slot 14 swizzle alias did not follow RT or lost slot swizzle");
+    uint64_t tok_pp1 = vk_texture_slot_token(14);
+    vk_texture_gpu_written(&sw_samp);
+    uint64_t tok_pp2 = vk_texture_slot_token(14);
+    const VkTexImage *s14_pp1 = vk_texture_by_id(14, NULL, NULL);
+    vk_texture_gpu_written(&sw_rt);
+    const VkTexImage *s14_pp2 = vk_texture_by_id(14, NULL, NULL);
+    GCHECK(tok_pp1 != tok_pp2 && vk_texture_slot_token(14) != tok_pp2 && s14_pp1 && s14_pp2 &&
+           s14_pp1->image == s14_0->image && s14_pp2->image == sw_img->image,
+           "slot 14 failed to track ping-pong GPU writes");
+    // Colour COMPRESSIBLE RT vs COMPRESSIBLE | IMAGE storage slot: storage lookup keeps STORAGE_BIT,
+    // and writable storage binds advance wr_seq so sampling follows the written storage image.
+    tex_t st_rt = make_tex(phys, 0x28000, NVN_FORMAT_RGBA16F, 32, 32, 1, 17);
+    st_rt.d.flags = NVN_TEXTURE_FLAGS_COMPRESSIBLE;
+    nvn_tex_layout(&st_rt.d, &st_rt.L);
+    tex_t st_img = make_tex(phys, 0x28000, NVN_FORMAT_RGBA16F, 32, 32, 1, 18);
+    st_img.d.flags = NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_IMAGE;
+    nvn_tex_layout(&st_img.d, &st_img.L);
+    vk_texture_register(15, &st_img, NULL);
+    const VkTexImage *st_img_0 = vk_texture_by_id(15, NULL, NULL);
+    const VkTexImage *st_rt_img = vk_texture_get(&st_rt);
+    vk_texture_gpu_written(&st_rt);
+    const VkTexImage *s15_samp = vk_texture_by_id(15, NULL, NULL);
+    vk_texture_lock();
+    const VkTexImage *st_stor = vk_texture_storage_by_id_locked(15, NULL, NULL, 0);
+    vk_texture_unlock();
+    GCHECK(st_img_0 && st_rt_img && s15_samp && st_stor && s15_samp->image == st_rt_img->image &&
+           st_stor->image == st_img_0->image && (st_stor->usage & VK_IMAGE_USAGE_STORAGE_BIT),
+           "storage lookup lost VK_IMAGE_USAGE_STORAGE_BIT or sampled lookup failed to follow RT");
+    vk_texture_lock();
+    vk_texture_storage_bound_locked(st_stor, 15, 0);
+    vk_texture_unlock();
+    const VkTexImage *s15_ro = vk_texture_by_id(15, NULL, NULL);
+    GCHECK(s15_ro && s15_ro->image == st_rt_img->image,
+           "read-only storage bind shifted sampled slot 15 away from RT");
+    vk_texture_lock();
+    vk_texture_storage_bound_locked(st_stor, 15, 1);
+    vk_texture_unlock();
+    const VkTexImage *s15_after = vk_texture_by_id(15, NULL, NULL);
+    GCHECK(s15_after && s15_after->image == st_stor->image,
+           "sampled slot 15 failed to follow writable storage image write");
+    vk_texture_lock();
+    const VkTexImage *st_stor2 = vk_texture_storage_by_id_locked(15, NULL, NULL, 0);
+    vk_texture_unlock();
+    GCHECK(st_stor2 == st_stor, "cached storage lookup failed on slot 15");
+    // Un-created slot key at same address as a live unwritten same_but_swizzle entry and a GPU-written same_shape RT
+    // must follow the GPU-written RT rather than the empty swizzle sibling.
+    tex_t p_swz = make_tex(phys, 0x30000, NVN_FORMAT_RGBA16F, 32, 32, 1, 19);
+    p_swz.d.flags = NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_IMAGE;
+    p_swz.d.swizzle_r = NVN_TEXTURE_SWIZZLE_R, p_swz.d.swizzle_g = NVN_TEXTURE_SWIZZLE_R;
+    p_swz.d.swizzle_b = NVN_TEXTURE_SWIZZLE_R, p_swz.d.swizzle_a = NVN_TEXTURE_SWIZZLE_ONE;
+    nvn_tex_layout(&p_swz.d, &p_swz.L);
+    vk_texture_get(&p_swz);
+    tex_t p_rt = make_tex(phys, 0x30000, NVN_FORMAT_RGBA16F, 32, 32, 1, 20);
+    p_rt.d.flags = NVN_TEXTURE_FLAGS_COMPRESSIBLE;
+    nvn_tex_layout(&p_rt.d, &p_rt.L);
+    const VkTexImage *p_rt_img = vk_texture_get(&p_rt);
+    vk_texture_census(&c0);
+    vk_texture_gpu_written(&p_rt);
+    vk_texture_census(&c1);
+    tex_t p_slot = p_swz;
+    p_slot.serial = 21;
+    p_slot.d.swizzle_r = p_slot.d.swizzle_g = p_slot.d.swizzle_b = p_slot.d.swizzle_a = 0;
+    vk_texture_register(16, &p_slot, NULL);
+    const VkTexImage *s16 = vk_texture_by_id(16, NULL, NULL);
+    GCHECK(p_rt_img && s16 && s16->image == p_rt_img->image && c1.released == c0.released,
+           "slot 16 preferred unwritten same_but_swizzle sibling over GPU-written same_shape RT");
+    // Releasing an older serial must not mark a newer live entry released, and resurrecting with the older serial
+    // must still allow that older serial to release it cleanly later.
+    tex_t sr_old = make_tex(tpool, 0x90000, 0x25, 32, 32, 1, 22);
+    tex_t sr_new = sr_old;
+    sr_new.serial = 23;
+    const VkTexImage *sr_img = vk_texture_get(&sr_new);
+    vk_texture_census(&c0);
+    vk_texture_release(&sr_old);
+    vk_texture_census(&c1);
+    vk_texture_release(&sr_new);
+    vk_texture_census(&c2);
+    vk_texture_get(&sr_old);
+    VkTexCensus c_mid;
+    vk_texture_census(&c_mid);
+    vk_texture_release(&sr_old);
+    vk_texture_census(&c3);
+    GCHECK(sr_img && c1.released == c0.released && c2.released == c0.released + 1 &&
+           c_mid.released == c0.released && c3.released == c0.released + 1,
+           "stale serial release or resurrection release misbehaved");
+    // Mirrored paired textures track GPU write lead across both siblings
+    tex_t mr_rt = make_tex(tpool, 0x98000, 0x25, 16, 16, 1, 24);
+    tex_t mr_samp = mr_rt;
+    mr_samp.serial = 25;
+    mr_samp.d.swizzle_r = NVN_TEXTURE_SWIZZLE_R, mr_samp.d.swizzle_g = NVN_TEXTURE_SWIZZLE_G;
+    mr_samp.d.swizzle_b = NVN_TEXTURE_SWIZZLE_B, mr_samp.d.swizzle_a = NVN_TEXTURE_SWIZZLE_ONE;
+    vk_texture_register(17, &mr_samp, NULL);
+    const VkTexImage *s17_0 = vk_texture_by_id(17, NULL, NULL);
+    const VkTexImage *mr_rt_img = vk_texture_get(&mr_rt);
+    vk_texture_gpu_written(&mr_rt);
+    const VkTexImage *s17_1 = vk_texture_by_id(17, NULL, NULL);
+    vk_texture_gpu_written(&mr_samp);
+    const VkTexImage *s17_2 = vk_texture_by_id(17, NULL, NULL);
+    vk_texture_gpu_written(&mr_rt);
+    const VkTexImage *s17_3 = vk_texture_by_id(17, NULL, NULL);
+    GCHECK(s17_0 && mr_rt_img && s17_1 && s17_2 && s17_3 && s17_1->image == mr_rt_img->image &&
+           s17_2->image == s17_0->image && s17_3->image == mr_rt_img->image,
+           "mirrored slot 17 failed to track GPU write lead");
+    // Registering and resolving a newer serial on slot 17 without calling vk_texture_get() must protect it from
+    // releasing the older serial.
+    tex_t mr_rt_new = mr_rt;
+    mr_rt_new.serial = 30;
+    vk_texture_register(17, &mr_rt_new, NULL);
+    const VkTexImage *s17_ser = vk_texture_by_id(17, NULL, NULL);
+    vk_texture_census(&c2);
+    vk_texture_release(&mr_rt);
+    vk_texture_census(&c3);
+    GCHECK(s17_ser && s17_ser->image == mr_rt_img->image && c3.released == c2.released,
+           "older serial released a live entry refreshed only through slot_resolve");
+    // Mirrored non-gpu_owned slot follows GPU-written sibling, then returns to own on write-back and CPU rewrite
+    tex_t mr_cpu_rt = make_tex(tpool, 0x9c000, 0x25, 16, 16, 1, 26);
+    tex_t mr_cpu_samp = mr_cpu_rt;
+    mr_cpu_samp.serial = 27;
+    mr_cpu_samp.d.swizzle_r = NVN_TEXTURE_SWIZZLE_R, mr_cpu_samp.d.swizzle_g = NVN_TEXTURE_SWIZZLE_G;
+    mr_cpu_samp.d.swizzle_b = NVN_TEXTURE_SWIZZLE_B, mr_cpu_samp.d.swizzle_a = NVN_TEXTURE_SWIZZLE_ONE;
+    vk_texture_register(18, &mr_cpu_samp, NULL);
+    const VkTexImage *s18_0 = vk_texture_by_id(18, NULL, NULL);
+    const VkTexImage *mr_cpu_rt_img = vk_texture_get(&mr_cpu_rt);
+    vk_texture_gpu_written(&mr_cpu_rt);
+    const VkTexImage *s18_1 = vk_texture_by_id(18, NULL, NULL);
+    GCHECK(s18_0 && !s18_0->gpu_owned && mr_cpu_rt_img && s18_1 && s18_1->image == mr_cpu_rt_img->image,
+           "mirrored slot 18 failed to follow GPU-written sibling");
+    uint64_t tok18_wb = vk_texture_slot_token(18);
+    uint64_t re_wb0, re_wb1;
+    vk_texture_stats(NULL, NULL, &re_wb0);
+    vk_texture_write_back((uintptr_t)mr_cpu_rt.mem, mr_cpu_rt.L.size);
+    const VkTexImage *s18_2 = vk_texture_by_id(18, NULL, NULL);
+    vk_texture_stats(NULL, NULL, &re_wb1);
+    GCHECK(vk_texture_slot_token(18) != tok18_wb && s18_2 && s18_2->image == s18_0->image && re_wb1 == re_wb0 + 1,
+           "mirrored slot 18 failed to return to CPU sibling or re-upload after write-back");
+    vk_texture_gpu_written(&mr_cpu_rt);
+    const VkTexImage *s18_3 = vk_texture_by_id(18, NULL, NULL);
+    uint64_t tok18_cpu = vk_texture_slot_token(18);
+    memset(mr_cpu_rt.mem, 0x5a, mr_cpu_rt.L.size);
+    vk_guest_written((uintptr_t)mr_cpu_rt.mem, mr_cpu_rt.L.size);
+    vk_texture_new_submit();
+    const VkTexImage *s18_4 = vk_texture_by_id(18, NULL, NULL);
+    GCHECK(s18_3 && s18_3->image == mr_cpu_rt_img->image && vk_texture_slot_token(18) != tok18_cpu && s18_4 &&
+           s18_4->image == s18_0->image,
+           "mirrored slot 18 failed to return to CPU sibling after CPU rewrite");
+    // Mirrored non-gpu_owned slot follows a mirrored writable storage sibling without thrashing slot tokens
+    tex_t mr_st_samp = make_tex(tpool, 0x9e000, 0x25, 16, 16, 1, 28);
+    mr_st_samp.d.swizzle_r = NVN_TEXTURE_SWIZZLE_R, mr_st_samp.d.swizzle_g = NVN_TEXTURE_SWIZZLE_G;
+    mr_st_samp.d.swizzle_b = NVN_TEXTURE_SWIZZLE_B, mr_st_samp.d.swizzle_a = NVN_TEXTURE_SWIZZLE_ONE;
+    vk_texture_register(19, &mr_st_samp, NULL);
+    const VkTexImage *s19_0 = vk_texture_by_id(19, NULL, NULL);
+    tex_t mr_st_img = make_tex(tpool, 0x9e000, 0x25, 16, 16, 1, 29);
+    mr_st_img.d.flags = NVN_TEXTURE_FLAGS_IMAGE;
+    nvn_tex_layout(&mr_st_img.d, &mr_st_img.L);
+    const VkTexImage *mr_st_img_0 = vk_texture_get(&mr_st_img);
+    vk_texture_lock();
+    const VkTexImage *mr_st_stor = vk_texture_storage_by_id_locked(19, NULL, NULL, 1);
+    vk_texture_unlock();
+    GCHECK(s19_0 && s19_0->mirrored && !s19_0->gpu_owned && mr_st_img_0 && mr_st_stor == mr_st_img_0 &&
+           (mr_st_stor->usage & VK_IMAGE_USAGE_STORAGE_BIT),
+           "mirrored storage lookup failed on slot 19");
+    vk_texture_lock();
+    vk_texture_storage_bound_locked(mr_st_stor, 19, 1);
+    vk_texture_unlock();
+    const VkTexImage *s19_1 = vk_texture_by_id(19, NULL, NULL);
+    uint64_t tok19 = vk_texture_slot_token(19);
+    vk_texture_lock();
+    vk_texture_storage_bound_locked(mr_st_stor, 19, 1);
+    vk_texture_unlock();
+    GCHECK(s19_1 && s19_1->image == mr_st_img_0->image && vk_texture_slot_token(19) == tok19,
+           "mirrored slot 19 failed to follow writable storage sibling or thrashed slot token");
+    // Single-entry mirrored alias followed before its own entry exists must still invalidate after a CPU rewrite
+    tex_t mr_solo_rt = make_tex(tpool, 0xa4000, 0x25, 16, 16, 1, 31);
+    const VkTexImage *mr_solo_rt_img = vk_texture_get(&mr_solo_rt);
+    vk_texture_gpu_written(&mr_solo_rt);
+    tex_t mr_solo_samp = mr_solo_rt;
+    mr_solo_samp.serial = 32;
+    mr_solo_samp.d.swizzle_r = NVN_TEXTURE_SWIZZLE_R, mr_solo_samp.d.swizzle_g = NVN_TEXTURE_SWIZZLE_G;
+    mr_solo_samp.d.swizzle_b = NVN_TEXTURE_SWIZZLE_B, mr_solo_samp.d.swizzle_a = NVN_TEXTURE_SWIZZLE_ONE;
+    vk_texture_register(20, &mr_solo_samp, NULL);
+    const VkTexImage *s20_0 = vk_texture_by_id(20, NULL, NULL);
+    GCHECK(mr_solo_rt_img && s20_0 && s20_0->image == mr_solo_rt_img->image,
+           "mirrored slot 20 failed to follow solo GPU-written sibling");
+    uint64_t tok20 = vk_texture_slot_token(20);
+    memset(mr_solo_rt.mem, 0x3c, mr_solo_rt.L.size);
+    vk_guest_written((uintptr_t)mr_solo_rt.mem, mr_solo_rt.L.size);
+    vk_texture_new_submit();
+    const VkTexImage *s20_1 = vk_texture_by_id(20, NULL, NULL);
+    GCHECK(vk_texture_slot_token(20) != tok20 && s20_1 && s20_1->image != mr_solo_rt_img->image && !s20_1->gpu_owned,
+           "mirrored slot 20 stayed pinned to stale solo GPU-written sibling after CPU rewrite");
+    // Storage lookup must not fall back to an unrelated different-shape storage texture
+    tex_t st_any_rt = make_tex(tpool, 0xac000, 0x25, 16, 16, 1, 33);
+    const VkTexImage *st_any_rt_img = vk_texture_get(&st_any_rt);
+    vk_texture_gpu_written(&st_any_rt);
+    tex_t st_any_big = make_tex(tpool, 0xac000, 0x25, 64, 64, 1, 34);
+    st_any_big.d.flags = NVN_TEXTURE_FLAGS_IMAGE;
+    nvn_tex_layout(&st_any_big.d, &st_any_big.L);
+    const VkTexImage *st_any_big_img = vk_texture_get(&st_any_big);
+    tex_t st_any_b = make_tex(tpool, 0xac000, 0x25, 16, 16, 1, 35);
+    st_any_b.d.flags = NVN_TEXTURE_FLAGS_IMAGE;
+    nvn_tex_layout(&st_any_b.d, &st_any_b.L);
+    vk_texture_register(21, &st_any_b, NULL);
+    const VkTexImage *s21_samp = vk_texture_by_id(21, NULL, NULL);
+    vk_texture_lock();
+    const VkTexImage *s21_stor = vk_texture_storage_by_id_locked(21, NULL, NULL, 0);
+    vk_texture_unlock();
+    GCHECK(st_any_rt_img && st_any_big_img && s21_samp && s21_stor && s21_samp->image == st_any_rt_img->image &&
+           s21_stor->width == 16 && s21_stor->height == 16 && s21_stor->image != st_any_big_img->image &&
+           (s21_stor->usage & VK_IMAGE_USAGE_STORAGE_BIT),
+           "storage lookup on slot 21 selected unrelated different-shape texture");
+    // Mirrored gpu_owned storage image written after write-back must regain live GPU content
+    tex_t mr_wb_samp = make_tex(tpool, 0xc0000, 0x25, 16, 16, 1, 36);
+    mr_wb_samp.d.swizzle_r = NVN_TEXTURE_SWIZZLE_R, mr_wb_samp.d.swizzle_g = NVN_TEXTURE_SWIZZLE_G;
+    mr_wb_samp.d.swizzle_b = NVN_TEXTURE_SWIZZLE_B, mr_wb_samp.d.swizzle_a = NVN_TEXTURE_SWIZZLE_ONE;
+    vk_texture_register(22, &mr_wb_samp, NULL);
+    const VkTexImage *s22_0 = vk_texture_by_id(22, NULL, NULL);
+    tex_t mr_wb_st = make_tex(tpool, 0xc0000, 0x25, 16, 16, 1, 37);
+    mr_wb_st.d.flags = NVN_TEXTURE_FLAGS_IMAGE;
+    nvn_tex_layout(&mr_wb_st.d, &mr_wb_st.L);
+    const VkTexImage *mr_wb_st_img = vk_texture_get(&mr_wb_st);
+    vk_texture_gpu_written(&mr_wb_st);
+    vk_texture_write_back((uintptr_t)mr_wb_st.mem, mr_wb_st.L.size);
+    const VkTexImage *s22_1 = vk_texture_by_id(22, NULL, NULL);
+    GCHECK(s22_0 && mr_wb_st_img && s22_1 && s22_1->image == s22_0->image,
+           "mirrored slot 22 failed to return to CPU sibling after storage write-back");
+    uint64_t tok22_wb = vk_texture_slot_token(22);
+    vk_texture_write_back_small(0, 1);
+    vk_texture_lock();
+    const VkTexImage *mr_wb_st_after = vk_texture_storage_by_id_locked(22, NULL, NULL, 1);
+    if (mr_wb_st_after) vk_texture_storage_bound_locked(mr_wb_st_after, 22, 1);
+    vk_texture_unlock();
+    GCHECK(mr_wb_st_after && mr_wb_st_after->image == mr_wb_st_img->image && vk_texture_small_dirty() != 0,
+           "storage lookup after write-back on slot 22 failed or skipped small_pending");
+    const VkTexImage *s22_2 = vk_texture_by_id(22, NULL, NULL);
+    uint64_t tok22_st = vk_texture_slot_token(22);
+    vk_texture_lock();
+    vk_texture_storage_bound_locked(mr_wb_st_after, 22, 1);
+    vk_texture_unlock();
+    GCHECK(vk_texture_slot_token(22) != tok22_wb && s22_2 && s22_2->image == mr_wb_st_img->image &&
+           vk_texture_slot_token(22) == tok22_st,
+           "mirrored slot 22 failed to follow writable storage after write-back or thrashed token");
+    // Released storage entry selected by writable storage bind must be resurrected so sampling follows it
+    tex_t rel_rt = make_tex(phys, 0x34000, NVN_FORMAT_RGBA16F, 16, 16, 1, 38);
+    rel_rt.d.flags = NVN_TEXTURE_FLAGS_COMPRESSIBLE;
+    nvn_tex_layout(&rel_rt.d, &rel_rt.L);
+    const VkTexImage *rel_rt_img = vk_texture_get(&rel_rt);
+    vk_texture_gpu_written(&rel_rt);
+    tex_t rel_st = make_tex(phys, 0x34000, NVN_FORMAT_RGBA16F, 16, 16, 1, 39);
+    rel_st.d.flags = NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_IMAGE;
+    nvn_tex_layout(&rel_st.d, &rel_st.L);
+    const VkTexImage *rel_st_img = vk_texture_get(&rel_st);
+    VkImage rel_st_vk = rel_st_img ? rel_st_img->image : VK_NULL_HANDLE;
+    vk_texture_release(&rel_st);
+    tex_t rel_st_old = rel_st;
+    rel_st_old.serial = 38;
+    vk_texture_register(23, &rel_st_old, NULL);
+    vk_texture_census(&c0);
+    vk_texture_lock();
+    const VkTexImage *rel_stor = vk_texture_storage_by_id_locked(23, NULL, NULL, 1);
+    if (rel_stor) vk_texture_storage_bound_locked(rel_stor, 23, 1);
+    vk_texture_unlock();
+    vk_texture_census(&c1);
+    const VkTexImage *s23 = vk_texture_by_id(23, NULL, NULL);
+    GCHECK(rel_rt_img && rel_st_vk && rel_stor && rel_stor->image == rel_st_vk &&
+           c1.released == c0.released - 1 && s23 && s23->image == rel_st_vk,
+           "writable storage bind on slot 23 did not resurrect released storage entry");
+    vk_texture_release(&rel_st_old);
+    vk_texture_census(&c2);
+    GCHECK(c2.released == c1.released + 1,
+           "storage-resurrected slot 23 rejected release from resurrecting older serial");
+    // Incompatible linear strides (LINEAR vs LINEAR_RENDER_TARGET) must not live-redirect
+    tex_t lin_samp = make_tex(tpool, 0xc8000, 0x25, 40, 16, 1, 41);
+    lin_samp.d.flags = NVN_TEXTURE_FLAGS_LINEAR;
+    nvn_tex_layout(&lin_samp.d, &lin_samp.L);
+    vk_texture_register(24, &lin_samp, NULL);
+    const VkTexImage *s24_0 = vk_texture_by_id(24, NULL, NULL);
+    tex_t lin_rt = make_tex(tpool, 0xc8000, 0x25, 40, 16, 1, 40);
+    lin_rt.d.flags = NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET;
+    nvn_tex_layout(&lin_rt.d, &lin_rt.L);
+    const VkTexImage *lin_rt_img = vk_texture_get(&lin_rt);
+    vk_texture_gpu_written(&lin_rt);
+    const VkTexImage *s24_1 = vk_texture_by_id(24, NULL, NULL);
+    GCHECK(s24_0 && lin_rt_img && s24_1 && s24_1->image == s24_0->image && s24_1->image != lin_rt_img->image,
+           "slot 24 redirected between incompatible linear strides");
+    // Failed WriteTexels on packed depth-stencil (0x36) must not advance wr_seq or redirect a paired slot
+    tex_t ds_rt = make_tex(phys, 0x38000, 0x36, 16, 16, 1, 42);
+    ds_rt.d.flags = NVN_TEXTURE_FLAGS_COMPRESSIBLE;
+    nvn_tex_layout(&ds_rt.d, &ds_rt.L);
+    tex_t ds_samp = make_tex(phys, 0x38000, 0x36, 16, 16, 1, 43);
+    ds_samp.d.flags = NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_IMAGE;
+    nvn_tex_layout(&ds_samp.d, &ds_samp.L);
+    vk_texture_register(25, &ds_samp, NULL);
+    const VkTexImage *s25_0 = vk_texture_by_id(25, NULL, NULL);
+    const VkTexImage *ds_rt_img = vk_texture_get(&ds_rt);
+    NVNcopyRegion ds_r = {0, 0, 0, 16, 16, 1};
+    uint8_t ds_src[16 * 16 * 8] = {0};
+    vk_write_texels(&ds_rt, NULL, &ds_r, ds_src, 0, 0);
+    const VkTexImage *s25_1 = vk_texture_by_id(25, NULL, NULL);
+    GCHECK(s25_0 && ds_rt_img && s25_1 && s25_1->image == s25_0->image && s25_1->image != ds_rt_img->image,
+           "failed WriteTexels on packed depth-stencil redirected slot 25");
+    // Combined #599 + #651 check: an older un-finalized different-shape live entry must not hijack a newer slot,
+    // and the newer slot's same-shape RT must win once GPU-written.
+    tex_t cmb_old = make_tex(phys, 0x18000, 0x32, 32, 32, 1, 44);
+    cmb_old.d.flags = NVN_TEXTURE_FLAGS_COMPRESSIBLE;
+    nvn_tex_layout(&cmb_old.d, &cmb_old.L);
+    const VkTexImage *cmb_old_img = vk_texture_get(&cmb_old);
+    vk_texture_gpu_written(&cmb_old);
+    tex_t cmb_samp = make_tex(phys, 0x18000, 0x32, 64, 64, 1, 45);
+    cmb_samp.d.flags = NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_IMAGE;
+    nvn_tex_layout(&cmb_samp.d, &cmb_samp.L);
+    vk_texture_register(26, &cmb_samp, NULL);
+    const VkTexImage *s26_0 = vk_texture_by_id(26, NULL, NULL);
+    GCHECK(cmb_old_img && s26_0 && s26_0->image != cmb_old_img->image && s26_0->width == 64 && s26_0->height == 64,
+           "slot 26 followed older different-shape live entry instead of creating its own 64x64 image");
+    tex_t cmb_rt = make_tex(phys, 0x18000, 0x32, 64, 64, 1, 46);
+    cmb_rt.d.flags = NVN_TEXTURE_FLAGS_COMPRESSIBLE;
+    nvn_tex_layout(&cmb_rt.d, &cmb_rt.L);
+    const VkTexImage *cmb_rt_img = vk_texture_get(&cmb_rt);
+    vk_texture_gpu_written(&cmb_rt);
+    const VkTexImage *s26_1 = vk_texture_by_id(26, NULL, NULL);
+    GCHECK(cmb_rt_img && s26_1 && s26_1->image == cmb_rt_img->image &&
+           s26_1->image != s26_0->image && s26_1->image != cmb_old_img->image,
+           "slot 26 did not follow same-shape RT after GPU write");
+    // Storage fast-path must skip a sampled cache entry that came from the different-shape any fallback
+    tex_t st_fp_big = make_tex(tpool, 0xe0000, 0x25, 64, 64, 1, 48);
+    st_fp_big.d.flags = NVN_TEXTURE_FLAGS_IMAGE;
+    nvn_tex_layout(&st_fp_big.d, &st_fp_big.L);
+    const VkTexImage *st_fp_big_img = vk_texture_get(&st_fp_big);
+    tex_t st_fp_own = make_tex(tpool, 0xe0000, 0x25, 16, 16, 1, 47);
+    st_fp_own.d.flags = NVN_TEXTURE_FLAGS_IMAGE;
+    nvn_tex_layout(&st_fp_own.d, &st_fp_own.L);
+    const VkTexImage *st_fp_own_img = vk_texture_get(&st_fp_own);
+    VkImage st_fp_own_vk = st_fp_own_img ? st_fp_own_img->image : VK_NULL_HANDLE;
+    vk_texture_release(&st_fp_own);
+    vk_texture_register(27, &st_fp_own, NULL);
+    const VkTexImage *s27_samp = vk_texture_by_id(27, NULL, NULL);
+    GCHECK(st_fp_own_vk && st_fp_big_img && s27_samp && s27_samp->image == st_fp_big_img->image,
+           "slot 27 sampled lookup did not cache newer different-shape any fallback");
+    vk_texture_lock();
+    const VkTexImage *s27_stor = vk_texture_storage_by_id_locked(27, NULL, NULL, 0);
+    vk_texture_unlock();
+    GCHECK(s27_stor && s27_stor->image == st_fp_own_vk && s27_stor->image != st_fp_big_img->image &&
+           s27_stor->width == 16 && s27_stor->height == 16 && (s27_stor->usage & VK_IMAGE_USAGE_STORAGE_BIT),
+           "storage lookup fast path on slot 27 returned cached different-shape any fallback");
+    // Released CPU-owned mirrored entry with newer registration must not lose to a stale GPU-owned sibling
+    tex_t h6_gpu = make_tex(tpool, 0xe8000, 0x25, 16, 16, 1, 50);
+    const VkTexImage *h6_gpu_img = vk_texture_get(&h6_gpu);
+    vk_texture_gpu_written(&h6_gpu);
+    vk_texture_write_back((uintptr_t)h6_gpu.mem, h6_gpu.L.size);
+    tex_t h6_own = make_tex(tpool, 0xe8000, 0x25, 16, 16, 1, 49);
+    h6_own.d.swizzle_r = NVN_TEXTURE_SWIZZLE_R, h6_own.d.swizzle_g = NVN_TEXTURE_SWIZZLE_G;
+    h6_own.d.swizzle_b = NVN_TEXTURE_SWIZZLE_B, h6_own.d.swizzle_a = NVN_TEXTURE_SWIZZLE_ONE;
+    const VkTexImage *h6_own_img = vk_texture_get(&h6_own);
+    VkImage h6_own_vk = h6_own_img ? h6_own_img->image : VK_NULL_HANDLE;
+    vk_texture_release(&h6_own);
+    tex_t h6_own_new = h6_own;
+    h6_own_new.serial = 51;
+    vk_texture_register(28, &h6_own_new, NULL);
+    const VkTexImage *s28 = vk_texture_by_id(28, NULL, NULL);
+    GCHECK(h6_gpu_img && h6_own_vk && s28 && !s28->gpu_owned &&
+           s28->image == h6_own_vk && s28->image != h6_gpu_img->image,
+           "slot 28 let stale GPU-owned sibling beat resurrecting released CPU-owned entry");
+    // Cold and warm storage lookups must agree for two storage-capable mirrored siblings after write-back
+    tex_t m1_a = make_tex(tpool, 0xf0000, 0x25, 16, 16, 1, 52);
+    m1_a.d.flags = NVN_TEXTURE_FLAGS_IMAGE;
+    m1_a.d.swizzle_r = NVN_TEXTURE_SWIZZLE_R, m1_a.d.swizzle_g = NVN_TEXTURE_SWIZZLE_G;
+    m1_a.d.swizzle_b = NVN_TEXTURE_SWIZZLE_B, m1_a.d.swizzle_a = NVN_TEXTURE_SWIZZLE_ONE;
+    nvn_tex_layout(&m1_a.d, &m1_a.L);
+    vk_texture_register(29, &m1_a, NULL);
+    const VkTexImage *s29_a = vk_texture_by_id(29, NULL, NULL);
+    tex_t m1_b = make_tex(tpool, 0xf0000, 0x25, 16, 16, 1, 53);
+    m1_b.d.flags = NVN_TEXTURE_FLAGS_IMAGE;
+    nvn_tex_layout(&m1_b.d, &m1_b.L);
+    vk_texture_get(&m1_b);
+    vk_texture_gpu_written(&m1_b);
+    vk_texture_write_back((uintptr_t)m1_b.mem, m1_b.L.size);
+    const VkTexImage *s29_cold = vk_texture_storage_by_id(29, NULL, NULL, 0);
+    const VkTexImage *s29_samp = vk_texture_by_id(29, NULL, NULL);
+    const VkTexImage *s29_warm = vk_texture_storage_by_id(29, NULL, NULL, 0);
+    GCHECK(s29_a && s29_cold && s29_samp && s29_warm &&
+           s29_cold->image == s29_a->image && s29_samp->image == s29_a->image && s29_warm->image == s29_a->image,
+           "cold and warm storage lookup disagreed on slot 29 after write-back");
+    // Non-IMAGE mirrored slot with no own entry must agree on cold/warm storage and sampled lookup after write-back
+    tex_t m2_b = make_tex(tpool, 0xf2000, 0x25, 16, 16, 1, 54);
+    m2_b.d.flags = NVN_TEXTURE_FLAGS_IMAGE;
+    nvn_tex_layout(&m2_b.d, &m2_b.L);
+    const VkTexImage *m2_b_img = vk_texture_get(&m2_b);
+    vk_texture_gpu_written(&m2_b);
+    vk_texture_write_back((uintptr_t)m2_b.mem, m2_b.L.size);
+    tex_t m2_c = make_tex(tpool, 0xf2000, 0x25, 16, 16, 1, 55);
+    m2_c.d.flags = NVN_TEXTURE_FLAGS_IMAGE;
+    m2_c.d.swizzle_r = NVN_TEXTURE_SWIZZLE_R, m2_c.d.swizzle_g = NVN_TEXTURE_SWIZZLE_G;
+    m2_c.d.swizzle_b = NVN_TEXTURE_SWIZZLE_B, m2_c.d.swizzle_a = NVN_TEXTURE_SWIZZLE_ONE;
+    nvn_tex_layout(&m2_c.d, &m2_c.L);
+    const VkTexImage *m2_c_img = vk_texture_get(&m2_c);
+    tex_t m2_slot = make_tex(tpool, 0xf2000, 0x25, 16, 16, 1, 56);
+    m2_slot.d.swizzle_r = NVN_TEXTURE_SWIZZLE_R, m2_slot.d.swizzle_g = NVN_TEXTURE_SWIZZLE_R;
+    m2_slot.d.swizzle_b = NVN_TEXTURE_SWIZZLE_R, m2_slot.d.swizzle_a = NVN_TEXTURE_SWIZZLE_ONE;
+    nvn_tex_layout(&m2_slot.d, &m2_slot.L);
+    vk_texture_register(30, &m2_slot, NULL);
+    const VkTexImage *s30_cold = vk_texture_storage_by_id(30, NULL, NULL, 0);
+    const VkTexImage *s30_samp = vk_texture_by_id(30, NULL, NULL);
+    const VkTexImage *s30_warm = vk_texture_storage_by_id(30, NULL, NULL, 0);
+    const VkTexImage *s30_rw = vk_texture_storage_by_id(30, NULL, NULL, 1);
+    GCHECK(m2_b_img && m2_c_img && s30_cold && s30_samp && s30_warm && s30_rw &&
+           s30_cold->image == m2_c_img->image && s30_samp->image == m2_c_img->image &&
+           s30_warm->image == m2_c_img->image && s30_rw->image == m2_c_img->image &&
+           s30_cold->image != m2_b_img->image,
+           "cold and warm non-IMAGE storage lookups disagreed on slot 30 after write-back");
+    // Writable storage bind keeps live storage-capable own; read-only storage and sampled follow newer GPU sibling
+    tex_t rw_a = make_tex(tpool, 0xf4000, 0x25, 16, 16, 1, 57);
+    rw_a.d.flags = NVN_TEXTURE_FLAGS_IMAGE;
+    rw_a.d.swizzle_r = NVN_TEXTURE_SWIZZLE_R, rw_a.d.swizzle_g = NVN_TEXTURE_SWIZZLE_G;
+    rw_a.d.swizzle_b = NVN_TEXTURE_SWIZZLE_B, rw_a.d.swizzle_a = NVN_TEXTURE_SWIZZLE_ONE;
+    nvn_tex_layout(&rw_a.d, &rw_a.L);
+    vk_texture_register(31, &rw_a, NULL);
+    const VkTexImage *s31_a = vk_texture_by_id(31, NULL, NULL);
+    tex_t rw_b = make_tex(tpool, 0xf4000, 0x25, 16, 16, 1, 58);
+    rw_b.d.flags = NVN_TEXTURE_FLAGS_IMAGE;
+    nvn_tex_layout(&rw_b.d, &rw_b.L);
+    const VkTexImage *s31_b = vk_texture_get(&rw_b);
+    vk_texture_gpu_written(&rw_b);
+    const VkTexImage *s31_samp = vk_texture_by_id(31, NULL, NULL);
+    const VkTexImage *s31_ro = vk_texture_storage_by_id(31, NULL, NULL, 0);
+    const VkTexImage *s31_rw = vk_texture_storage_by_id(31, NULL, NULL, 1);
+    vk_texture_lock();
+    if (s31_rw) vk_texture_storage_bound_locked(s31_rw, 31, 1);
+    vk_texture_unlock();
+    const VkTexImage *s31_after = vk_texture_by_id(31, NULL, NULL);
+    GCHECK(s31_a && s31_b && s31_samp && s31_ro && s31_rw && s31_after &&
+           s31_samp->image == s31_b->image && s31_ro->image == s31_b->image &&
+           s31_rw->image == s31_a->image && s31_after->image == s31_a->image,
+           "writable storage bind on slot 31 redirected away from live storage-capable own");
+    // Explicit WriteTexels on mirrored CPU-owned entry must displace an older unmirrored COMPRESSIBLE GPU sibling
+    tex_t wt_cpu = make_tex(tpool, 0xf8000, 0x25, 64, 64, 1, 59);
+    vk_texture_register(32, &wt_cpu, NULL);
+    const VkTexImage *s32_0 = vk_texture_by_id(32, NULL, NULL);
+    tex_t wt_rt = make_tex(tpool, 0xf8000, 0x25, 64, 64, 1, 60);
+    wt_rt.d.flags = NVN_TEXTURE_FLAGS_COMPRESSIBLE;
+    nvn_tex_layout(&wt_rt.d, &wt_rt.L);
+    const VkTexImage *wt_rt_img = vk_texture_get(&wt_rt);
+    vk_texture_gpu_written(&wt_rt);
+    const VkTexImage *s32_1 = vk_texture_by_id(32, NULL, NULL);
+    uint8_t px[64];
+    memset(px, 0x5a, sizeof px);
+    NVNcopyRegion wr = {0, 0, 0, 4, 4, 1};
+    vk_write_texels(&wt_cpu, NULL, &wr, px, 16, 64);
+    const VkTexImage *s32_2 = vk_texture_by_id(32, NULL, NULL);
+    GCHECK(s32_0 && s32_0->mirrored && !s32_0->gpu_owned && wt_rt_img && !wt_rt_img->mirrored &&
+           s32_1 && s32_1->image == wt_rt_img->image && s32_2 && s32_2->image == s32_0->image,
+           "WriteTexels on mirrored slot 32 failed to displace unmirrored GPU sibling");
     samp_par sp;
     memset(&sp, 0, sizeof sp);
     sp.minf = NVN_MIN_FILTER_LINEAR_MIPMAP_LINEAR, sp.magf = NVN_MAG_FILTER_LINEAR, sp.ws = sp.wt = sp.wr = NVN_WRAP_MODE_REPEAT;
@@ -572,9 +1152,135 @@ static int test_textures(pool_t *tpool, pool_t *phys) {
     vk_sampler_register(0, &sp);
     VkSampler s0 = vk_sampler_by_id(0), s1 = vk_sampler_for(&sp);
     GCHECK(s0 && s0 == s1 && !vk_sampler_by_id(1), "sampler slots");
-    g_gpu_checks += 7;
-    vk_texture_release(&t), vk_texture_release(&b2), vk_texture_release(&g);
+    // 1) Out-of-pool texture wrapping onto a live in-pool texture's address (has_layout = 1 and small COMPRESSIBLE)
+    uint8_t *heap_base = tpool->mem - 0x400000;
+    pool_t oob_pool = {.magic = NVN_POOL_MAGIC, .flags = 0x22, .mem = heap_base + 0x200000, .size = 0x10000,
+                       .game_mem = heap_base + 0x200000};
+    GCHECK(vk_pool_init(&oob_pool), "vk_pool_init of out-of-pool probe pool");
+    int64_t wrap_off = (int64_t)((uintptr_t)(tpool->mem + 0xfc000) - (uintptr_t)oob_pool.mem);
+    tex_t ip = make_tex(tpool, 0xfc000, 0x25, 1, 1, 1, 61);
+    ip.d.flags = NVN_TEXTURE_FLAGS_COMPRESSIBLE;
+    nvn_tex_layout(&ip.d, &ip.L);
+    ip.in_pool = (uint8_t)((uint64_t)ip.off <= tpool->size && ip.L.size <= tpool->size - (uint64_t)ip.off);
+    GCHECK(ip.in_pool == 1 && ip.L.size <= 4096, "in-pool target fits at tpool+0xfc000");
+    memset(ip.mem, 0x3c, (size_t)ip.L.size);
+    vk_texture_register(33, &ip, NULL);
+    const VkTexImage *ip_img = vk_texture_by_id(33, NULL, NULL);
+    GCHECK(ip_img && ip_img->mirrored, "in-pool small compressible texture is mirrored");
+
+    tex_t oob_hl = make_tex(&oob_pool, wrap_off, 0x25, 1, 1, 1, 62);
+    oob_hl.has_layout = 1;
+    tex_t oob_c = make_tex(&oob_pool, wrap_off, 0x25, 1, 1, 1, 63);
+    oob_c.d.flags = NVN_TEXTURE_FLAGS_COMPRESSIBLE;
+    nvn_tex_layout(&oob_c.d, &oob_c.L);
+    GCHECK(!oob_hl.in_pool && !oob_c.in_pool && oob_hl.mem == ip.mem && oob_c.mem == ip.mem,
+           "out-of-pool wrapped textures computed as expected");
+    const VkTexImage *oob_hl_img = vk_texture_get(&oob_hl);
+    const VkTexImage *oob_c_img = vk_texture_get(&oob_c);
+    vk_texture_register(34, &oob_c, NULL);
+    const VkTexImage *s34 = vk_texture_by_id(34, NULL, NULL);
+    const VkTexImage *s33_after = vk_texture_by_id(33, NULL, NULL);
+    GCHECK(oob_hl_img && !oob_hl_img->mirrored && !oob_hl_img->bound && oob_hl_img->image != ip_img->image &&
+           oob_c_img && !oob_c_img->mirrored && !oob_c_img->bound && oob_c_img->image != ip_img->image &&
+           s34 && s34->image == oob_c_img->image &&
+           s33_after && s33_after->image == ip_img->image,
+           "out-of-pool wrapped textures stayed unmirrored/unbound and isolated from in-pool slot 33");
+    vk_texture_gpu_written(&oob_c);
+    vk_texture_write_back((uintptr_t)oob_c.mem, oob_c.L.size);
+    vk_texture_write_back_small(~0ull, 1);
+    uint8_t oob_px[4] = {0x11, 0x22, 0x33, 0x44}, got_px[4] = {0};
+    NVNcopyRegion r1 = {0, 0, 0, 1, 1, 1};
+    vk_write_texels(&oob_c, NULL, &r1, oob_px, 4, 4);
+    vk_texture_write_back((uintptr_t)oob_c.mem, oob_c.L.size);
+    int host_clean = 1;
+    for (uint64_t i = 0; i < ip.L.size; i++)
+        if (ip.mem[i] != 0x3c) { host_clean = 0; break; }
+    GCHECK(host_clean, "out-of-pool GPU write/write_back/WriteTexels left in-pool host bytes untouched");
+    vk_read_texels(&oob_c, NULL, &r1, got_px, 4, 4);
+    GCHECK(!memcmp(got_px, oob_px, 4), "out-of-pool ReadTexels reads back from GPU image");
+
+    // 2) Same-pool out-of-pool swizzle alias still resolves to the out-of-pool image with its swizzle applied
+    tex_t oob_swz = oob_c;
+    oob_swz.serial = 64;
+    oob_swz.d.swizzle_r = NVN_TEXTURE_SWIZZLE_R, oob_swz.d.swizzle_g = NVN_TEXTURE_SWIZZLE_G;
+    oob_swz.d.swizzle_b = NVN_TEXTURE_SWIZZLE_B, oob_swz.d.swizzle_a = NVN_TEXTURE_SWIZZLE_ONE;
+    vk_texture_register(35, &oob_swz, NULL);
+    view_t osv = {0};
+    int oshv = 0;
+    const VkTexImage *s35 = vk_texture_by_id(35, &osv, &oshv);
+    GCHECK(s35 && s35->image == oob_c_img->image && oshv && osv.set_swizzle && osv.swz[3] == NVN_TEXTURE_SWIZZLE_ONE,
+           "same-pool out-of-pool swizzle alias did not resolve to out-of-pool image");
+
+    // 3) Out-of-pool texture wrapping onto a resolvable, bindable physical-pool address gets own memory instead of aliasing phys
+    const VkTexImage *g_live = vk_texture_get(&g);
+    pool_t oob_phys_src = {.magic = NVN_POOL_MAGIC, .flags = 0x189, .mem = phys->mem + phys->size, .size = 0x10000};
+    tex_t oob_phys = make_tex(&oob_phys_src, -(int64_t)phys->size, 0x25, 64, 64, 1, 65);
+    const VkTexImage *oob_phys_img = vk_texture_get(&oob_phys);
+    GCHECK(!oob_phys.in_pool && oob_phys.mem == phys->mem && g_live && g_live->bound &&
+           oob_phys_img && !oob_phys_img->mirrored && !oob_phys_img->bound && oob_phys_img->image != g_live->image,
+           "out-of-pool texture at resolvable physical-pool address stayed unmirrored, unbound and distinct");
+
+    // 4) pool_flags snapshot survives pool zeroing before vk_texture_get()
+    pool_t tmp_pool = *tpool;
+    tex_t snap = make_tex(&tmp_pool, 0xfa000, 0x25, 16, 16, 1, 66);
+    memset(&tmp_pool, 0, sizeof tmp_pool);
+    const VkTexImage *snap_img = vk_texture_get(&snap);
+    GCHECK(snap.in_pool && snap_img && snap_img->mirrored,
+           "pool_flags snapshot did not survive zeroed pool before vk_texture_get");
+
+    // 5) vk_pool_fini(&oob_pool) drops out-of-pool entries owned by oob_pool without disturbing in-pool slot 33
+    vk_texture_census(&c0);
+    vk_pool_fini(&oob_pool);
+    vk_texture_census(&c1);
+    const VkTexImage *s33_end = vk_texture_by_id(33, NULL, NULL);
+    GCHECK(c1.live + 2 <= c0.live && s33_end && s33_end->image == ip_img->image,
+           "vk_pool_fini(&oob_pool) dropped wrong entries (before %llu after %llu)",
+           (unsigned long long)c0.live, (unsigned long long)c1.live);
+
+    g_gpu_checks += 61;
+    vk_texture_range_gone(&oob_phys_src, 0, 0, NULL);
+    vk_texture_release(&ip), vk_texture_release(&snap);
+    vk_texture_release(&t), vk_texture_release(&b2), vk_texture_release(&b3), vk_texture_release(&g);
+    vk_texture_release(&lin_a), vk_texture_release(&lin_b), vk_texture_release(&g2), vk_texture_release(&g3);
+    vk_texture_release(&al_a), vk_texture_release(&al_b), vk_texture_release(&rs_rev);
+    vk_texture_release(&sh_rt), vk_texture_release(&sh_samp);
+    vk_texture_release(&sw_rt), vk_texture_release(&sw_samp);
+    vk_texture_release(&st_rt), vk_texture_release(&st_img);
+    vk_texture_release(&p_swz), vk_texture_release(&p_rt);
+    vk_texture_release(&mr_rt_new), vk_texture_release(&mr_samp);
+    vk_texture_release(&mr_cpu_rt), vk_texture_release(&mr_cpu_samp);
+    vk_texture_release(&mr_st_img), vk_texture_release(&mr_st_samp);
+    vk_texture_release(&mr_solo_rt), vk_texture_release(&mr_solo_samp);
+    vk_texture_release(&st_any_rt), vk_texture_release(&st_any_big), vk_texture_release(&st_any_b);
+    vk_texture_release(&mr_wb_st), vk_texture_release(&mr_wb_samp);
+    vk_texture_release(&rel_rt), vk_texture_release(&rel_st);
+    vk_texture_release(&lin_samp), vk_texture_release(&lin_rt);
+    vk_texture_release(&ds_rt), vk_texture_release(&ds_samp);
+    vk_texture_release(&cmb_old), vk_texture_release(&cmb_samp), vk_texture_release(&cmb_rt);
+    vk_texture_release(&st_fp_big);
+    vk_texture_release(&h6_own_new), vk_texture_release(&h6_gpu);
+    vk_texture_release(&m1_a), vk_texture_release(&m1_b);
+    vk_texture_release(&m2_b), vk_texture_release(&m2_c), vk_texture_release(&m2_slot);
+    vk_texture_release(&rw_a), vk_texture_release(&rw_b);
+    vk_texture_release(&wt_cpu), vk_texture_release(&wt_rt);
     for (int i = 0; i < 4; i++) free(lin[i]), free(bl[i]);
+    // Queue distinct mip chains before the first readback flushes the upload batch.
+    // A missing slice offset would make later images read texels from the first one.
+    tex_t burst[8];
+    uint8_t *refs[8][2] = {0};
+    for (unsigned i = 0; i < 8; i++) {
+        burst[i] = make_tex(tpool, 0x20000 + i * 0x4000, 0x25, 48, 48, 2, 100 + i);
+        GCHECK(burst[i].L.size <= 0x4000, "burst texture exceeds its slot");
+        if (fill_storage(&burst[i], refs[i])) return 1;
+        GCHECK(vk_texture_get(&burst[i]), "burst upload %u", i);
+    }
+    for (unsigned i = 0; i < 8; i++) {
+        for (unsigned lv = 0; lv < 2; lv++) {
+            if (read_back(&burst[i], lv, refs[i], 1, "burst")) return 1;
+            free(refs[i][lv]);
+        }
+        vk_texture_release(&burst[i]);
+    }
     free(gl[0]);
     uint64_t images, ups, reups;
     vk_texture_stats(&images, &ups, &reups);

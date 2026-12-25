@@ -164,7 +164,6 @@ class ModsTest(unittest.TestCase):
         self.assertEqual(self.states()['needy'], 'On')
         self.caps('# a build that registers none\n')
         self.assertEqual(self.states()['needy'], 'On, not loaded: needs globe, tides')
-        self.assertEqual(self.states(lang='ru')['needy'], 'Включён, не загружен: нужно globe, tides')
 
     def test_an_update_shows_under_the_requirement(self):
         self.needy('needy', '{"requires": ["globe"]}')
@@ -202,7 +201,6 @@ class ModsTest(unittest.TestCase):
         self.assertEqual(states['old'], 'On, not applied at the last start: made for game version 1.0.1; this game '
                                         'is 2.0.0')
         self.assertEqual((states['fine'], states['resting']), ('On', 'Off'))   # off: nothing the game said counts
-        self.assertTrue(self.states(lang='ru')['old'].startswith('Включён, не применён при последнем запуске: '))
         (self.dest / 'mods' / mods.STATUS_FILE).unlink()
         self.assertEqual(self.states()['whole'], 'On', 'the game never ran')
 
@@ -372,16 +370,9 @@ class ModsTest(unittest.TestCase):
         rt = ROOT / 'runtime'
         stub = []
         if os.name != 'nt':
-            # linux.c's one SDL call (the clipboard), declared and defined here: the test needs no SDL3 package
-            sdl = Path(self.tmp.name) / 'sdl'
-            (sdl / 'SDL3').mkdir(parents=True)
-            (sdl / 'SDL3' / 'SDL_clipboard.h').write_text(
-                '#include <stdbool.h>\nbool SDL_SetClipboardText(const char *t);\n')
-            (sdl / 'sdl_stub.c').write_text(
-                '#include <SDL3/SDL_clipboard.h>\nbool SDL_SetClipboardText(const char *t) { (void)t; return false; }\n')
             # sha256.c asks __builtin_cpu_supports("sha"), which Ubuntu 24.04's clang 18 doesn't know ("invalid cpu
             # feature string"); the release builds with its own newer clang. The scan needs no SHA instructions, so it takes the C path.
-            stub = [f'-I{sdl}', str(sdl / 'sdl_stub.c'), '-D__builtin_cpu_supports(feature)=0']
+            stub = ['-D__builtin_cpu_supports(feature)=0']
         subprocess.run([clang(), '-O1', '-w', '-std=gnu11', f'-I{rt}', f'-I{rt / "platform"}', *stub,
                         str(ROOT / 'tests/mod_library_scan.c'), str(rt / 'romfs_mods.c'), str(rt / f'platform/{plat}.c'),
                         str(rt / 'platform/common.c'), str(rt / 'sha256.c'), *libs, '-o', str(exe)], check=True)
@@ -485,15 +476,61 @@ class ModsTest(unittest.TestCase):
         self.assertTrue(any('data-only' in n for n in game_notes), game_notes)
         self.assertTrue(any('nested' in n and 'Lua mod' not in n for n in game_notes), game_notes)
 
+    def test_no_more_than_64_lua_mods_are_on(self):
+        # the game runs the first 64 Lua mods in enabled.txt (runtime/mod_package.c); both mods managers refuse a 65th
+        # and name the ones a list edited by hand leaves off
+        mods_dir = self.dest / 'mods'
+        for i in range(66):
+            (mods_dir / f'lua{i:02d}').mkdir(parents=True)
+            (mods_dir / f'lua{i:02d}' / 'mod.ini').write_text(f'id=lua{i:02d}\napi=2\n', encoding='utf-8')
+            (mods_dir / f'lua{i:02d}' / 'main.lua').write_text('return {}', encoding='utf-8')
+        for i in range(64):
+            mods.set_enabled(self.dest, f'lua{i:02d}', True)
+        with self.assertRaises(mods.ModError) as e:
+            mods.set_enabled(self.dest, 'lua64', True)
+        self.assertEqual(e.exception.args[0], 'mods.lua_limit')
+        self.assertEqual(len(mods.read_list(mods_dir / 'enabled.txt')), 64)
+        mods.set_enabled(self.dest, 'lua00', True)   # one already on is no new one
+        game = Path(self.tmp.name) / 'game'
+        shutil.copytree(mods_dir, game)
+        exe = self.scan_exe()
+        run = lambda **env: subprocess.run([str(exe)], env=dict(os.environ, XCX_MOD_DIR=str(game), **env),
+                                           capture_output=True, text=True, encoding='utf-8', check=True).stdout
+        out = run(XCX_MOD_SCAN_ON='lua64')
+        self.assertIn('message 1 lua64 stays off: only 64 Lua mods can be on at once', out)
+        self.assertNotIn('lua64', (game / 'enabled.txt').read_text())
+        # a list edited by hand past 64: the last two named, in both
+        for d in (mods_dir, game):
+            (d / 'enabled.txt').write_text(''.join(f'lua{i:02d}\n' for i in range(66)), encoding='utf-8')
+        notes = []
+        mods.installed(self.dest, notes)
+        self.assertIn(('mods.lua_over_limit', {'mods': 'lua64, lua65', 'max': 64}), notes)
+        out = run().splitlines()
+        self.assertTrue(any(line.startswith('note 1 Only 64 Lua mods run at once') and 'lua64, lua65 stay off' in line
+                            for line in out))
+        self.assertEqual([line for line in out if line.startswith('over ')], ['over lua64', 'over lua65'])   # their rows say so
+        # one over: "stays"; far over: the note names what fits and counts the rest ("and N more"), never cut mid-name
+        (game / 'enabled.txt').write_text(''.join(f'lua{i:02d}\n' for i in range(65)), encoding='utf-8')
+        self.assertTrue(any(line.startswith('note 1 Only 64 Lua mods') and 'lua64 stays off' in line for line in run().splitlines()))
+        for i in range(66, 110):
+            (game / f'lua{i:03d}').mkdir()
+            (game / f'lua{i:03d}' / 'mod.ini').write_text(f'id=lua{i:03d}\napi=2\n', encoding='utf-8')
+            (game / f'lua{i:03d}' / 'main.lua').write_text('return {}', encoding='utf-8')
+        (game / 'enabled.txt').write_text(''.join(f'lua{i:02d}\n' for i in range(66)) + ''.join(f'lua{i:03d}\n' for i in range(66, 110)),
+                                          encoding='utf-8')
+        note = [line for line in run().splitlines() if line.startswith('note 1 Only 64 Lua mods')]
+        self.assertEqual(len(note), 1)
+        self.assertRegex(note[0], r'lua\d+ and \d+ more stay off')
+
     def test_mods_past_the_game_list_are_counted(self):
-        # the game's list holds MODLIB_ROWS (64) rows; the rest are not dropped without a word: the tab says how many
+        # the game's list holds MODLIB_ROWS (128) rows; the rest are not dropped without a word: the tab says how many
         exe = self.scan_exe()
         game = Path(self.tmp.name) / 'many'
-        for i in range(70):
-            (game / f'mod{i:02d}' / 'romfs' / 'bdat').mkdir(parents=True)
+        for i in range(134):
+            (game / f'mod{i:03d}' / 'romfs' / 'bdat').mkdir(parents=True)
         out = subprocess.run([str(exe)], env=dict(os.environ, XCX_MOD_DIR=str(game)), capture_output=True, text=True,
                              encoding='utf-8', check=True).stdout.splitlines()
-        self.assertEqual(sum(line.startswith('row ') for line in out), 64)
+        self.assertEqual(sum(line.startswith('row ') for line in out), 128)
         self.assertIn('hidden 6', out)
 
     def test_zip_for_another_game(self):

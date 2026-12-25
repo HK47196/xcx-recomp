@@ -12,6 +12,7 @@
 
 extern "C" {
 #include "input.h"
+#include "input_map.h"
 #include "input_win.h"
 #include "ui/menu.h"
 }
@@ -53,10 +54,21 @@ extern "C" int menu_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
             return 1;
         }
         // F10, and F2 while no button is bound to it; F10 also kept from opening the window menu
-        if (!menu_keys_off() && (w == VK_F10 || (w == VK_F2 && input_overlay_f2()))) {
+        if (!menu_keys_off() && (w == VK_F10 || (w == VK_F2 && input_key_free(KEY_F2)))) {
             if (!(l & (1 << 30))) menu_perf_cycle();
             *res = 0;
             return 1;
+        }
+        // F3, F5, F6 while no button is bound to them; not with Alt
+        if (m == WM_KEYDOWN && !menu_keys_off()) {
+            int hot = w == VK_F3 && input_key_free(KEY_F3) ? MENU_KEY_CHEATS
+                    : w == VK_F5 && input_key_free(KEY_F5) ? MENU_KEY_WINDOW
+                    : w == VK_F6 && input_key_free(KEY_F6) ? MENU_KEY_PRESENT : 0;
+            if (hot) {
+                if (!(l & (1 << 30))) menu_hotkey(hot);
+                *res = 0;
+                return 1;
+            }
         }
         [[fallthrough]];
     case WM_KEYUP:

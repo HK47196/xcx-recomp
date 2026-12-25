@@ -201,7 +201,7 @@ The cost is CPU time for the extra people's draws, in busy places: in the Commer
 90 fps dropped to about 66 fps with the replay on the game's thread. With **GPU frame prep on its own thread**
 (Advanced tab, `replay_async = 1` in `[performance]`, applies after a restart) the same spot held 88 to 90 fps, so turn that on before raising Crowd distance.
 With it, brief vertex explosions at the start of camera pans can show at the higher steps; **Snapshot GPU data at
-submit**, a row that shows under it once it is on (`mirror_cow = 1`, also after a restart; see [architecture.md](architecture.md#4-graphics)) stops them.
+submit**, a row that shows under it once it is on (`mirror_cow = 1`, also after a restart; see [architecture.md](architecture.md#4-graphics)) can help. If they persist, try `XCX_MIRROR_COW_MODE=lazy`.
 
 The setting stops at 4x: at 6x and 8x the game crashed after a minute or so in the job that steps the characters'
 physics bodies, where past some number of bodies the extra walkers don't get all their parts.

@@ -213,11 +213,99 @@ static void probe_textures(void) {
     CHECK((uint8_t)CALL(nvnTextureInitialize, U(&tex1), U(&texb)) == 1, "TextureInitialize");
     const tex_t *t1 = (const tex_t *)(const void *)&tex1;
     CHECK(t1->magic == NVN_TEX_MAGIC && t1->serial && t1->mem == pmem + 0x1000 && t1->L.size == 37888, "texture fields");
+    CHECK(t1->in_pool == 1 &&
+              t1->pool_flags == (NVN_MEMORY_POOL_FLAGS_CPU_CACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED),
+          "texture in_pool/pool_flags snapshot");
     CHECK(CALL(nvnTextureGetWidth, U(&tex1)) == 40 && CALL(nvnTextureGetHeight, U(&tex1)) == 128 &&
               CALL(nvnTextureGetDepth, U(&tex1)) == 1 && CALL(nvnTextureGetStorageSize, U(&tex1)) == 37888, "texture queries");
     CHECK(CALL(nvnTextureGetStorageClass, U(&tex1)) == CALL(nvnTextureBuilderGetStorageClass, U(&texb)), "storage class");
     tex_t live;
     CHECK(nvn_tex_live_at(pmem + 0x1000, &live) && live.serial == t1->serial, "the live texture table resolves the storage");
+
+    // Out-of-pool textures: past pool end, partial overhang, negative offset, and wrapping onto t1's storage address.
+    // All initialize with valid serials, snapshot pool_flags, stay out of the live table, and skip packaged copies.
+    static uint8_t oob_mem[0x10000];
+    static NVNmemoryPool oob_pool;
+    CHECK((uint8_t)make_pool(&oob_pool, oob_mem, sizeof oob_mem,
+                             NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED) == 1,
+          "out-of-pool probe pool");
+    static uint8_t sentinel[4096];
+    memset(sentinel, 0x5a, sizeof sentinel);
+    static uint8_t oob_pkg[4096];
+    memset(oob_pkg, 0xa5, sizeof oob_pkg);
+    const int64_t bad_offs[4] = {
+        (int64_t)PROBE_POOL_SIZE,
+        (int64_t)PROBE_POOL_SIZE - 0x100,
+        -0x1000,
+        (int64_t)((uintptr_t)(pmem + 0x1000) - (uintptr_t)oob_mem),
+    };
+    for (int i = 0; i < 4; i++) {
+        OBJ(NVNtexture, oob);
+        set_tex(NVN_FORMAT_RGBA8, 4, 4, 1, 0);
+        CALL(nvnTextureBuilderSetStorage, U(&texb), U(i == 3 ? &oob_pool : &pool), (uint64_t)bad_offs[i]);
+        CALL(nvnTextureBuilderSetPackagedTextureData, U(&texb), U(oob_pkg));
+        CHECK((uint8_t)CALL(nvnTextureInitialize, U(&oob), U(&texb)) == 1, "out-of-pool TextureInitialize %d", i);
+        const tex_t *to = (const tex_t *)(const void *)&oob;
+        uint16_t want_flags = i == 3 ? (NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED)
+                                     : (NVN_MEMORY_POOL_FLAGS_CPU_CACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED);
+        CHECK(to->magic == NVN_TEX_MAGIC && to->serial && to->in_pool == 0 && to->pool_flags == want_flags,
+              "out-of-pool texture %d fields", i);
+        if (i == 3) {
+            CHECK(to->mem == pmem + 0x1000, "wrapped out-of-pool address matches target");
+            CHECK(nvn_tex_live_at(pmem + 0x1000, &live) && live.serial == t1->serial,
+                  "wrapped out-of-pool texture did not overwrite live table entry");
+        }
+        CALL(nvnTextureFinalize, U(&oob));
+        CHECK(to->magic == 0, "out-of-pool TextureFinalize %d", i);
+    }
+    CHECK(nvn_tex_live_at(pmem + 0x1000, &live) && live.serial == t1->serial,
+          "out-of-pool finalize did not disturb live texture");
+    // Verify sentinel buffer wasn't touched if passed through packaged data on an out-of-pool texture, and that
+    // nvnTextureCompare distinguishes in-pool vs out-of-pool and distinct out-of-pool pools at the same wrapped address.
+    {
+        static uint8_t guard_mem[0x10000];
+        static NVNmemoryPool guard_pool;
+        CHECK((uint8_t)make_pool(&guard_pool, guard_mem, sizeof guard_mem,
+                                 NVN_MEMORY_POOL_FLAGS_CPU_CACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED) == 1,
+              "guard probe pool");
+        OBJ(NVNtexture, oob_pkg_tex);
+        set_tex(NVN_FORMAT_RGBA8, 4, 4, 1, 0);
+        int64_t soff = (int64_t)((uintptr_t)sentinel - (uintptr_t)guard_mem);
+        CALL(nvnTextureBuilderSetStorage, U(&texb), U(&guard_pool), (uint64_t)soff);
+        CALL(nvnTextureBuilderSetPackagedTextureData, U(&texb), U(oob_pkg));
+        CHECK((uint8_t)CALL(nvnTextureInitialize, U(&oob_pkg_tex), U(&texb)) == 1, "out-of-pool pkg TextureInitialize");
+        CHECK(((const tex_t *)(const void *)&oob_pkg_tex)->in_pool == 0, "out-of-pool pkg in_pool");
+        int untouched = 1;
+        for (size_t i = 0; i < sizeof sentinel; i++)
+            if (sentinel[i] != 0x5a) { untouched = 0; break; }
+        CHECK(untouched, "out-of-pool packaged texture did not write outside pool");
+        CALL(nvnTextureFinalize, U(&oob_pkg_tex));
+
+        OBJ(NVNtexture, oob_same1);
+        OBJ(NVNtexture, oob_same2);
+        int64_t off1 = (int64_t)((uintptr_t)(pmem + 0x1000) - (uintptr_t)oob_mem);
+        int64_t off2 = (int64_t)((uintptr_t)(pmem + 0x1000) - (uintptr_t)guard_mem);
+        set_tex(NVN_FORMAT_RGBA8, 40, 128, 8, 0);
+        CALL(nvnTextureBuilderSetStorage, U(&texb), U(&oob_pool), (uint64_t)off1);
+        CHECK((uint8_t)CALL(nvnTextureInitialize, U(&oob_same1), U(&texb)) == 1, "oob_same1 TextureInitialize");
+        set_tex(NVN_FORMAT_RGBA8, 40, 128, 8, 0);
+        CALL(nvnTextureBuilderSetStorage, U(&texb), U(&guard_pool), (uint64_t)off2);
+        CHECK((uint8_t)CALL(nvnTextureInitialize, U(&oob_same2), U(&texb)) == 1, "oob_same2 TextureInitialize");
+        CHECK(((const tex_t *)(const void *)&oob_same1)->mem == t1->mem &&
+                  ((const tex_t *)(const void *)&oob_same2)->mem == t1->mem,
+              "oob_same textures wrap to t1->mem");
+        CHECK(CALL(nvnTextureCompare, U(&tex1), U(&oob_same1)) == 0,
+              "in-pool and out-of-pool textures at same address compare unequal");
+        CHECK(CALL(nvnTextureCompare, U(&oob_same1), U(&oob_same2)) == 0,
+              "out-of-pool textures from different pools at same address compare unequal");
+        CHECK(CALL(nvnTextureCompare, U(&oob_same1), U(&oob_same1)) == 1,
+              "identical out-of-pool texture compares equal to itself");
+        CALL(nvnTextureFinalize, U(&oob_same1));
+        CALL(nvnTextureFinalize, U(&oob_same2));
+        CALL(nvnMemoryPoolFinalize, U(&guard_pool));
+    }
+    CALL(nvnMemoryPoolFinalize, U(&oob_pool));
+    n_objects += 20;
 
     // a second texture and a third, in the other pools of the layout
     set_tex(NVN_FORMAT_RGBA_DXT5_SRGB, 160, 160, 8, 0x10000);

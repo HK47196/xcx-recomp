@@ -23,7 +23,7 @@ static const char *install(const ModNativeUi *r){
     registered=*r;registered.epoch=epoch;
     return NULL;
 }
-static int healthy(const ModNativeUi *r){ModSnapshot s;mod_ui_snapshot(&s);for(int i=0;i<s.count;++i)if(!strcmp(r->owner,s.mods[i].id)&&s.mods[i].status==MOD_LOADED)return 1;return 0;}
+static int healthy(const ModNativeUi *r){return mod_ui_loaded(r->owner,NULL);}
 int mod_native_ui_confirm_text(unsigned option,const char *text){
     if(option>=MOD_NATIVE_ACTIONS)return 0;
     lock();ModNativeUi r=registered;int ok=supported>0&&r.epoch==epoch;
@@ -41,7 +41,7 @@ int mod_native_ui_passcode_valid(const char *passcode){
     for(size_t i=0;i<n;++i){char c=passcode[i];if(!((c>='0'&&c<='9')||(c>='A'&&c<='Z')||(c>='a'&&c<='z')||c=='-'))return 0;}
     return 1;
 }
-static atomic_uint answer;static char reported[MOD_NATIVE_TEXT_MAX+1];
+static atomic_uint answer;static char reported[MESSAGE_TEXT_BYTES+1]; // a mod's ASCII text or the add-on's UTF-8 one
 static ModNativeDetails details_now={.mode=ONLINE_ADDON_MODE_DEFAULT}; // what the last OK report with details holds; the lock guards it
 static void clear_details(void){details_now=(ModNativeDetails){.mode=ONLINE_ADDON_MODE_DEFAULT,.version=details_now.version+1};}
 // One answer per wait. mod_native_ui_begin opens a wait with a new number; the lock is held for everything below. A report settles the
@@ -62,7 +62,8 @@ int mod_native_ui_report_message(const char *owner,unsigned wait,unsigned status
 }
 static int details_valid(const OnlineAddonDetails *d){
     return d&&(!d->passcode||mod_native_ui_passcode_valid(d->passcode))&&d->mode>=ONLINE_ADDON_MODE_DEFAULT&&d->mode<=ONLINE_ADDON_MODE_IN_SQUAD&&
-           (!d->field||message_text_short_valid(d->field,ONLINE_ADDON_FIELD_MAX))&&(!d->label||message_text_short_valid(d->label,ONLINE_ADDON_LABEL_MAX))&&
+           (!d->field||message_text_utf8_valid(d->field,ONLINE_ADDON_FIELD_BYTES,0,ONLINE_ADDON_FIELD_MAX))&&
+           (!d->label||message_text_utf8_valid(d->label,ONLINE_ADDON_LABEL_BYTES,0,0))&&
            (!d->status||message_text_short_valid(d->status,ONLINE_ADDON_STATUS_MAX));
 }
 // The lock is held and the wait takes this answer: the details first, the status publishes them.
@@ -94,7 +95,7 @@ int mod_native_ui_details_status(const char *owner,const char *status){
 }
 int online_addon_details_status(const char *status){return message_text_short_valid(status,ONLINE_ADDON_STATUS_MAX)&&has_details_screen()&&set_status(status);}
 void mod_native_ui_details(ModNativeDetails *out){lock();*out=details_now;unlock();}
-static char toast[MESSAGE_TOAST_MAX+1];
+static char toast[MESSAGE_TOAST_BYTES+1]; // a mod's ASCII text or the add-on's UTF-8 one
 int mod_native_ui_toast_valid(const char *text){return message_text_toast_valid(text);}
 int mod_native_ui_toast(const char *owner,const char *text){
     if(!message_text_toast_valid(text))return 0;
@@ -104,7 +105,7 @@ int mod_native_ui_toast(const char *owner,const char *text){
 }
 // A native add-on's toast: no Lua owner, only a registered add-on (online_addon()).
 int online_addon_toast(const char *text){
-    if(!online_addon()||!message_text_toast_valid(text))return 0;
+    if(!online_addon()||!message_text_utf8_valid(text,MESSAGE_TOAST_BYTES,0,0))return 0;
     lock();snprintf(toast,sizeof toast,"%s",text);toast_waiting=1;unlock();return 1;
 }
 int mod_native_ui_take_toast(char *out,size_t cap){
@@ -145,7 +146,7 @@ const char *mod_native_ui_register_addon(const ModNativeUi *r){
 // An answer from a registered add-on, Lua or native: no Lua owner or epoch is involved. A text explains a failure, as for report_message.
 int mod_native_ui_addon_report(unsigned wait,unsigned status,const char *text){
     if(status!=MOD_NATIVE_OK&&status!=MOD_NATIVE_FAILED)return 0;
-    if(text&&(status!=MOD_NATIVE_FAILED||!message_text_valid(text)))return 0;
+    if(text&&(status!=MOD_NATIVE_FAILED||!message_text_utf8_valid(text,MESSAGE_TEXT_BYTES,1,0)))return 0;
     if(!online_addon())return 0;
     lock();int ok=takes_answer(wait);
     if(ok){if(text)snprintf(reported,sizeof reported,"%s",text);else reported[0]=0;atomic_store(&answer,status);}

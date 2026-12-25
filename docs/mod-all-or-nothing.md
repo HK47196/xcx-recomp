@@ -77,7 +77,7 @@ mod's `requires` and its numbers (`mod_strict.c`):
   sees it after the update that caused it, not at every start.
 - **The log**: `romfs mods: <id> not applied: <reason>`, and `mods: <id> is all or nothing: ...` with how many files
   were looked at and how long it took.
-- **XCX Setup** shows the same reason in its Mods window, from `mods/mod-status.txt`, which the game rewrites at each
+- **XCX Setup** shows the same reason on its Mods tab, from `mods/mod-status.txt`, which the game rewrites at each
   look at the list once a mod is not applied (and keeps up to date from then on): one line per enabled mod,
   tab-separated: its folder, `applied`, `not applied`, `left out` (a requirement or a number) or `checking` (waiting
   for the game's archive), and the reason.

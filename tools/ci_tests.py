@@ -5,9 +5,14 @@ reason. A test fails the run when it exits with an error, and also when it skips
 for it below: on CI a skip for want of a compiler or a package is a pass that tested nothing. The tests that need game
 files, that other workflows already run, or that fail on master today are listed in LEFT_OUT with the reason. At the end a table goes to stdout and, under GitHub Actions, to the job summary.
 
+The long tests in TOGETHER run first, several at once (--jobs). Every other test then runs with nothing beside it, one
+after the other in the order of TESTS. A test's output is printed when it ends.
+
     python tools/ci_tests.py                 # every test for this OS
     python tools/ci_tests.py --list          # what would run and what is left out, and why
     python tools/ci_tests.py tests/x.py ...  # only these (the paths as in TESTS)
+    python tools/ci_tests.py --jobs 1        # one at a time
+    python tools/ci_tests.py --part together # only the tests in TOGETHER; --part alone: only the others
 
 The C tests take their compilers from CC / CXX (default clang / clang++; on Windows MSYS2 UCRT64's, which the tests
 find themselves). On Linux that is LLVM 23, as the Linux release builds with: Ubuntu 24.04's clang 18 refuses
@@ -19,6 +24,7 @@ import re
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -30,16 +36,30 @@ LINUX = ('linux',)
 WINDOWS = ('win32',)
 TESTS = [
     (['tests/pr_checks_test.py', '-v'], BOTH, [], 'tools/pr_checks.py on a scratch repository'),
-    (['tests/hactool_log_test.py', '-v'], BOTH, [], "tools/extract.py's reading of hactool's merge log"),
+    (['tests/ci_tests_test.py', '-v'], BOTH, [], 'which tests this script runs at the same time'),
+    (['tests/hactool_log_test.py', '-v'], BOTH, [], "tools/extract.py's reading of hactool's merge log and of xcx-builder's errors"),
+    (['tests/xcx_builder_test.py', '-v'], BOTH, [r'no cargo'],
+     "tools/xcx_builder: its cargo tests, and the built program merging a made-up base game and update, whole and damaged "
+     '(Rust is optional on a PC; on CI the test fails without it)'),
+    (['tests/extract_test.py', '-v'], BOTH, [],
+     "tools/extract.py's XCX manifest loading, base ExeFS-only handling and upd cache discovery"),
     (['tests/wide_fit_test.py', '-v'], BOTH, [], 'Ultrawide interface fit'),
     (['tests/tex_trim_test.py', '-v'], BOTH, [],
      'Texture trim thresholds and headroom'),
     (['tests/spin_waits_test.py', '-v'], BOTH, [], 'tools/spin_waits.py on hand-assembled loops'),
+    (['tests/hide_malware_comments_test.py', '-v'], BOTH, [],
+     'tools/hide_malware_comments.py: which comments it hides, its calls to GitHub, what its workflow may do'),
+    (['tests/discord_feed_test.py', '-v'], BOTH, [],
+     'tools/discord_feed.py: its posts for made-up issues, releases and merges, what its workflow may do'),
     (['tests/installer_test.py', '-v'], BOTH, [], "the installer's bookkeeping with fake steps"),
+    (['tests/installer_shortcuts_test.py', '-v'], LINUX, [r'gio is unavailable'], 'Linux game shortcuts'),
+    (['tests/installer_update_test.py', '-v'], BOTH, [],
+     'updating from the game (installer/update.py) with fake steps: in place, staged, swap and rollback'),
     (['tests/installer_extracted_test.py', '-v'], BOTH, [], 'installer/extracted.py on synthetic files'),
     (['tests/fence_writeback_test.py', '-v'], BOTH, [], 'Fence writeback policy and render streak'),
     (['tests/installer_game_test.py', '-v'], BOTH, [], 'sorting game files by content, on synthetic NSPs'),
     (['tests/installer_nsz_test.py', '-v'], BOTH, [], 'NSZ back to NSP, on synthetic NCAs'),
+    (['tests/installer_nup_test.py', '-v'], BOTH, [], '.nup game files read in place, on synthetic packages'),
     (['tests/installer_fsr4up_test.py', '-v'], BOTH, [r'the release toolchain', r'a shell script stands in',
                                                        r'XCX_SETUP_RELEASE names no', r'the fsr4up-vk source archive',
                                                        r'symbolic links need a privilege',
@@ -53,9 +73,13 @@ TESTS = [
      'tools/beard_manifest.py: the manifest text, reading it back with its refusals, writing it in one step'),
     (['tests/beard_mod_test.py', '-v'], BOTH, [],
      'tools/beard_mod.py: counts, checking a finished mod, environment check, archive reader (on a made-up archive), writing a mod'),
+    (['tests/creator_facial_hair_icons_test.py', '-v'], BOTH, [],
+     "tools/creator_facial_hair_icons.py: its plans, cut-out, palette PNGs, margin check and the .bc7 files"),
     (['tests/worktree_test.py', '-v'], BOTH, [], "tools/worktree.py's links and the repository's .gitignore"),
     (['tests/target_lines_test.py', '-v'], BOTH, [], 'the fighter reader and the Target lines arcs on a fake game memory'),
     (['tests/build_game_rules_test.py', '-v'], BOTH, [], "tools/build_game.py's rules that take many files"),
+    (['tests/build_game_jobs_test.py', '-v'], BOTH, [],
+     "tools/build_game.py's parallel compiles from the processors and the installed or free memory"),
     (['tests/collect_sheets_test.py', '-v'], BOTH, [],
      "runtime/collect_sheets.c growing a picture sheet made in the test"),
     (['tests/tutorials_test.py', '-v'], BOTH, [],
@@ -63,6 +87,7 @@ TESTS = [
     (['tests/cheats_clash_test.py', '-v'], BOTH, [], "tools/cheats.py's pairs of cheats that cannot act together"),
     (['tests/cheats_groups_test.py', '-v'], BOTH, [], "the Cheats tab's group rows against the built-in cheat list"),
     (['tests/cheats_pace_test.py', '-v'], BOTH, [], "tools/cheats.py's frame-rate step for caves that add a constant each run"),
+    (['tests/cheats_cave_test.py', '-v'], BOTH, [], "tools/cheats.py's code caves inside main's image, past its code (#681)"),
     (['tests/build_game_quoting_test.py', '-v'], LINUX, [], "tools/build_game.py's arguments through Ninja and /bin/sh"),
     (['tests/build_game_lifted_ld_test.py', '-v'], LINUX, [], "tools/build_game.py's lifted.ld section isolation under ld.lld"),
     # By module name: tests/release has no __init__.py, so unittest discover refuses it as a start directory.
@@ -98,6 +123,7 @@ TESTS = [
     (['tests/credits_test.py', '-v'], BOTH, [], "the credit lines beside the settings rows and the README's People section"),
     (['tests/session_answers_test.py', '-v'], BOTH, [], "the answer table for the game's online checks"),
     (['tests/party_slots_test.py', '-v'], BOTH, [], 'party entries held by a co-op add-on'),
+    (['tests/plan_log_test.py', '-v'], BOTH, [], "the test plan's log: condition: lines written after the wait began, on made-up log lines"),
     (['tests/clipboard_text_test.py', '-v'], BOTH, [], "the menu's clipboard text: cut at the size and after a whole character, kept until the next call"),
     (['tests/coop_wire_test.py', '-v'], BOTH, [], "the co-op datagram's header, and splitting and joining messages"),
     (['tests/coop_hub_test.py', '-v'], BOTH, [], "the co-op hub: a room's members and the forwarding between them"),
@@ -113,8 +139,10 @@ TESTS = [
      "Copy system info's settings: the co-op room's secret, addresses and start setting are only '(set)'"),
     (['tests/coop_addon_test.py', '-v'], BOTH, [],
      'the built-in co-op add-on: a room from the Create and Join cards and from the settings, by port and by invite'),
+    (['tests/coop_addon_text_test.py', '-v'], BOTH, [],
+     "the co-op add-on's words and the squad screen's \"in squad\" fit the game's rows in every language"),
     (['tests/coop_game_test.py', '-v'], BOTH, [],
-     "the co-op provider under the game's play session: start, stations, packets, messages and end, with a stand-in game"),
+     "the co-op provider and players: the session's start, stations, packets and end, party entries, with a stand-in game"),
     (['tests/sim_online_hooks_test.py'], BOTH, [], "simulated online's patch sites and text rows clear of the "
      "native screen hooks (#419-#422)"),
     (['tests/sim_online_session_test.py', '-v'], BOTH, [], "the squad session, simulated and an add-on's at once"),
@@ -126,10 +154,14 @@ TESTS = [
     (['tests/headroom_reserve_test.py', '-v'], BOTH, [], 'System memory reserve for spare Vulkan blocks'),
     (['tests/mem_readable_test.py', '-v'], BOTH, [], "plat_mem_readable on the real platform file: owned memory, the null "
      "page, ranges that wrap past the top"),
+    (['tests/kern_prio_test.py', '-v'], BOTH, [],
+     "the virtual cores' priority inheritance table against the wait-list walk it replaces, on random wait lists"),
     (['tests/collectopedia_pictures_test.py', '-v'], BOTH, [],
      "tools/collectopedia_pictures.py's BC7 encoder, DDS files and banner grading, on pictures made in the test"),
     (['tests/grass_bend_test.py', '-v'], BOTH, [],
      "the trail bent grass keeps, on paths made in the test, and that the grass shaders read it where it is written"),
+    (['tests/water_test.py', '-v'], BOTH, [r'needs spirv-val'],
+     "runtime/water.c: water shaders of the three forms, made in the test, rewritten to mirror the screen"),
     (['tests/mod_events_test.py', '-v'], BOTH, [], "runtime/mod_events.c: mods' events, actions at the safe point, toasts"),
     (['tests/mod_rules_test.py', '-v'], BOTH, [], "runtime/mod_rules.c: a mod.json's rules, their errors, three mods at once, "
      "the Mods tab line, a chain as rules against a C model"),
@@ -140,6 +172,12 @@ TESTS = [
      "when the Steam Deck Desktop Layout tip is due: a Deck the game was not started on by Steam, once a run"),
     (['tests/update_check_test.py', '-v'], BOTH, [],
      'the in-game update check: release list, version order, skip, launcher refusal, state file'),
+    (['tests/update_get_test.py', '-v'], BOTH, [],
+     'the in-game update download: SHA-256 check, unpack (Windows), cancel, offline, no room, the helper at quit, a '
+     'failed install that must not run again'),
+    (['tests/dev_state_test.py', '-v'], BOTH, [], 'when XCX_DEV_STATE is applied to a load (needs clang)'),
+    (['tests/frame_rate_timers_test.py', '-v'], BOTH, [],
+     "runtime/frame_rate.c's shared host 30 Hz sim and render timers on the patch page"),
 ]
 
 # (test, the OSes it is left out on, why)
@@ -165,7 +203,7 @@ LEFT_OUT = [
      'region_book_test.py, collect_regions_test.py, grass_empty_test.py, menu_text_test.py, ini_sections_test.py',
      BOTH, 'run by Content guard'),
     ('tests/cfg_rows_test.py, changelog_test.py, dev_build_test.py, emit_cache_test.py, release_tools_test.py, '
-     'run_game_test.py, run_suite_test.py, test_hooks_gate_test.py', BOTH, 'run by Content guard'),
+     'run_game_test.py, run_suite_test.py, test_hooks_gate_test.py, whats_new_test.py', BOTH, 'run by Content guard'),
     ('tests/hook_sites_test.py, mod_state_test.py, cheats_state_test.py, cheats_registers_test.py, '
      'region_layout_test.py, region_sets_test.py, region_order_test.py, minimap_tiles_test.py, '
      'mod_zip_test.py, builtin_mods_test.py', BOTH,
@@ -193,6 +231,13 @@ LEFT_OUT = [
     ('tests/actions/check.py', WINDOWS, 'timing: two delayed-intent cases miss their result on the hosted runner'),
 ]
 
+# The tests that run at the same time, longest first: more than half of the whole time. They only compute: none of them
+# has a short time limit, opens a window or writes a folder another test uses. A test that isn't here runs alone, as
+# many need it: some have limits (a co-op member silent for 600 ms is dropped, an update must stop within 8 s) that a
+# busy Windows runner misses, and several share build/lua-src or the display.
+TOGETHER = ['tests/diff/simd.py', 'tests/coop_link_test.py', 'tests/hide_malware_comments_test.py',
+            'tests/diff/atomic.py', 'tests/tbl_check.py', 'tests/flags_check.py', 'tests/fcmp_cond_check.py']
+
 # Variables a test's environment goes without. The native mod loader refuses to load providers while LD_LIBRARY_PATH,
 # LD_PRELOAD or LD_AUDIT is set (runtime/mod_provider_platform.c mod_provider_environment), and actions/setup-python
 # sets LD_LIBRARY_PATH on Linux.
@@ -219,16 +264,36 @@ def run(cmd, timeout):
     return code, out, time.monotonic() - start
 
 
+def run_all(todo, jobs, timeout):
+    """Runs the tests, those in TOGETHER first, and yields (test, its run() result) as each ends."""
+    together = sorted((t for t in todo if t[0][0] in TOGETHER), key=lambda t: TOGETHER.index(t[0][0]))
+    with ThreadPoolExecutor(jobs) as pool:
+        running = {pool.submit(run, t[0], timeout): t for t in together}
+        for done in as_completed(running):
+            yield running[done], done.result()
+    for test in todo:
+        if test[0][0] not in TOGETHER:
+            yield test, run(test[0], timeout)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('only', nargs='*', help='run only these tests')
     ap.add_argument('--list', action='store_true')
     ap.add_argument('--timeout', type=int, default=1200, help='seconds per test')
+    ap.add_argument('--jobs', type=int, default=min(4, os.cpu_count() or 1),
+                    help='tests of TOGETHER at a time (default: the processors, at most 4)')
+    ap.add_argument('--part', choices=('all', 'together', 'alone'), default='all',
+                    help='only the tests in TOGETHER, or only the others (default: all)')
     a = ap.parse_args()
+    if a.jobs < 1:
+        ap.error('--jobs must be at least 1')
     plat = 'win32' if WIN else 'linux'
     todo = [t for t in TESTS if plat in t[1] and (not a.only or t[0][0] in a.only or ' '.join(t[0]) in a.only)]
+    if a.part != 'all':
+        todo = [t for t in todo if (t[0][0] in TOGETHER) == (a.part == 'together')]
     if a.only and not todo:
-        raise SystemExit(f'none of {a.only} runs on {plat}')
+        raise SystemExit(f'none of {a.only} runs on {plat}' + (f' in --part {a.part}' if a.part != 'all' else ''))
     if a.list:
         for cmd, oses, _, what in TESTS:
             print(f'{"run " if plat in oses else "    "} {" ".join(cmd)}: {what}' + ('' if oses == BOTH else
@@ -236,11 +301,10 @@ def main():
         for name, oses, why in LEFT_OUT:
             print(f'left out: {name}{"" if oses == BOTH else " on " + "/".join(oses)}: {why}')
         return 0
-    rows, failed = [], 0
-    for cmd, _, allowed, what in todo:
+    rows, failed, start = {}, 0, time.monotonic()
+    for (cmd, _, allowed, _), (code, out, secs) in run_all(todo, a.jobs, a.timeout):
         name = ' '.join(cmd)
         print(f'::group::{name}' if os.environ.get('GITHUB_ACTIONS') else f'== {name}', flush=True)
-        code, out, secs = run(cmd, a.timeout)
         print(out.rstrip())
         ran = re.findall(r'^Ran (\d+) tests?', out, re.M)
         skips = SKIP.findall(out)
@@ -268,16 +332,16 @@ def main():
                 why = 'skipped: ' + '; '.join(sorted(set(bad)))
             print(f'::error title=ci_tests::{name}: {why}' if os.environ.get('GITHUB_ACTIONS') else
                   f'{status}: {name}: {why}', flush=True)
-        rows.append((name, status, ran[-1] if ran else '', len(skips), f'{secs:.0f}'))
+        rows[name] = (name, status, ran[-1] if ran else '', len(skips), f'{secs:.0f}')
     table = ['| Test | Result | Ran | Skips | Seconds |', '|---|---|---|---|---|']
-    table += [f'| `{n}` | {s} | {r} | {k} | {t} |' for n, s, r, k, t in rows]
+    table += [f'| `{n}` | {s} | {r} | {k} | {t} |' for n, s, r, k, t in (rows[' '.join(t[0])] for t in todo)]
     print('\n'.join(table))
     summary = os.environ.get('GITHUB_STEP_SUMMARY')
     if summary:
         with open(summary, 'a', encoding='utf-8') as f:
-            f.write(f'### Tests without game files ({plat})\n\n' + '\n'.join(table) + '\n\n')
+            f.write(f'### Tests without game files ({plat}, {a.part})\n\n' + '\n'.join(table) + '\n\n')
             f.write('Left out here: ' + '; '.join(f'`{n}` ({w})' for n, o, w in LEFT_OUT if plat in o) + '.\n')
-    print(f'ci_tests: {len(rows) - failed} of {len(rows)} passed')
+    print(f'ci_tests: {len(rows) - failed} of {len(rows)} passed in {time.monotonic() - start:.0f} s')
     return 1 if failed else 0
 
 

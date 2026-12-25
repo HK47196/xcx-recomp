@@ -424,18 +424,11 @@ class MapOverlayTest(unittest.TestCase):
         libs = ['-lwinmm', '-lbcrypt'] if os.name == 'nt' else ['-lpthread', '-lm', '-ldl']
         rt = ROOT / 'runtime'
         stub = cls.tmp / 'stub'
-        (stub / 'SDL3').mkdir(parents=True)
+        stub.mkdir(parents=True)
         (stub / 'zstd.h').write_text('#include <stddef.h>\nsize_t ZSTD_decompress(void *dst, size_t cap, const void '
                                      '*src, size_t n);\nunsigned ZSTD_isError(size_t code);\n')
-        extra = []
-        if os.name != 'nt':
-            (stub / 'SDL3' / 'SDL_clipboard.h').write_text('#include <stdbool.h>\nbool SDL_SetClipboardText(const char '
-                                                           '*text);\n')
-            (stub / 'sdl_stub.c').write_text('#include <stdbool.h>\nbool SDL_SetClipboardText(const char *text) '
-                                             '{ (void)text; return 0; }\n')
-            extra = [str(stub / 'sdl_stub.c')]
         subprocess.run([clang(), '-std=gnu11', '-O1', '-Wall',
-                        f'-I{stub}', f'-I{rt}', f'-I{rt / "platform"}', *extra, str(ROOT / 'tests/map_overlay_check.c'),
+                        f'-I{stub}', f'-I{rt}', f'-I{rt / "platform"}', str(ROOT / 'tests/map_overlay_check.c'),
                         str(rt / 'map_place.c'), str(rt / 'map_place_coli.c'), str(rt / 'map_ground.c'),
                         str(rt / 'map_sea.c'),
                         str(rt / 'mod_zip.c'),

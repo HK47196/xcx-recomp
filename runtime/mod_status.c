@@ -20,7 +20,7 @@ static Line lines[MOD_STATUS_MAX];
 static int count;   // written under the lock; read without it only to skip the lock when 0 (mod_status_line): a
                     // stale 0 hides a line set that moment until the next frame, a stale nonzero costs one lookup
 
-// Cuts s to at most cap - 1 bytes, never inside a UTF-8 character (the menu's Russian and Chinese text).
+// Cuts s to at most cap - 1 bytes, never inside a UTF-8 character (the menu's translated text).
 static void cut_whole(char *s, size_t cap) {
     size_t n = strlen(s);
     if (n < cap) return;

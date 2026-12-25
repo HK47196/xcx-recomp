@@ -3,12 +3,14 @@
     .venv/bin/python tools/make_release_linux.py --out build/release/XCX-Setup-linux \\
         [--appimage build/release/XCX-Setup-<version>-linux.AppImage] [--tarball build/release/XCX-Setup-<version>-linux.tar.gz]
     .venv/bin/python tools/make_release_linux.py --out build/release/XCX-Setup-linux --prove
+    .venv/bin/python tools/make_release_linux.py --out build/fsr3lib-release --fsr3-lib
+    .venv/bin/python tools/make_release_linux.py --out build/release/XCX-Setup-linux --check-fsr3-lib
 
 The same model as the Windows release (tools/make_release.py, whose download cache, unpacking and checks this reuses): the
 folder carries the setup and a toolchain, never game code; the player's machine builds the game. The runtime and game
 link against the Steam Runtime 3 "sniper" SDK sysroot (glibc 2.31). Bundled LLVM/Python dependencies require glibc 2.34;
 check_glibc verifies that package floor. Needs network access on the first run, Git, make, pkg-config, file,
-the .NET 10 SDK and Python 3.12+ with Pillow (.venv). The folder holds:
+glslangValidator (tools/fsr3lib/build.py), the .NET 10 SDK and Python 3.12+ with Pillow (.venv). The folder holds:
 
     python/    python-build-standalone 3.14 (with tkinter) + the packages of tools/requirements-installer.txt; a .pth
                file puts the folder, tools/ and recomp/ on sys.path
@@ -19,7 +21,8 @@ the .NET 10 SDK and Python 3.12+ with Pillow (.venv). The folder holds:
                xcx.png (the window icon), deps/ (Vulkan headers 1.4.363, VMA, zstd
                built static; SDL3, Opus and libvpx come from the sysroot)
     bin/       xcx_xlate (+ .id), hactool, ninja, xcx-unpack (tools/build_unpack.py), libSDL3.so.0 (the sysroot's;
-               the game finds it beside itself)
+               the game finds it beside itself), libffx_fsr3_vk.so (AMD's FSR 3.1, built from the FidelityFX SDK's open
+               source by tools/fsr3lib/build.py; the setup copies it beside the game for upscaler = fsr3)
     third_party/fsr4up-vk/   fsr4up-vk's source, which the setup's FidelityFX step builds (installer/fsr4up.py)
     recomp/, tools/, data/, installer/, licenses/, THIRD_PARTY_NOTICES.md, xcx.ini.example, docs/mods/, public API references and examples/mods/hello/, VERSION
     AppRun, xcx-setup.desktop, xcx-setup.png   the AppImage entry: python/bin/python3 -m installer.gui
@@ -55,6 +58,10 @@ import build_game  # noqa: E402
 import build_hactool  # noqa: E402
 import build_xlate  # noqa: E402
 import make_release as mr  # noqa: E402
+from fsr3lib.build import SDK_COMMIT  # noqa: E402
+sys.path.insert(1, str(mr.ROOT))
+from installer.fsr4up import FFX_EXPORTS, NEEDED_OK, elf_dynamic  # noqa: E402
+from installer.layout import FFX_LICENSE_FILE, FSR3_SO  # noqa: E402
 
 ROOT = mr.ROOT
 MAIN_ROOT = mr.MAIN_ROOT
@@ -65,6 +72,10 @@ LLVM_VERSION = '23.1.4'
 LLVM_MAJOR = LLVM_VERSION.split('.')[0]
 SNIPER = '3.0.20261021.266025'
 SNIPER_URL = 'https://repo.steampowered.com/steamrt-images-sniper/snapshots'
+# The parts of AMD's FidelityFX SDK that tools/fsr3lib/build.py reads (its copy_sources), with the licence
+FFX_SDK_MEMBERS = ['Kits/FidelityFX/api', 'Kits/FidelityFX/backend/vk', 'Kits/FidelityFX/upscalers',
+                   'Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/'
+                   'ffx_frameinterpolation_resources.h', 'Kits/FidelityFX/docs/license.md']
 TCLTK_VERSION = '9.0.4'
 TCLTK_URL = f'https://downloads.sourceforge.net/project/tcl/Tcl/{TCLTK_VERSION}'
 PINS = {
@@ -78,6 +89,9 @@ PINS = {
     'python-linux': ('https://github.com/astral-sh/python-build-standalone/releases/download/20261026/'
                      'cpython-3.14.10%2B20261026-x86_64-unknown-linux-gnu-install_only.tar.gz',
                      '1b38024924eb7f4cf0cab45d7b871d1f1991354190fccd2625ac7529a43786e2'),
+    # The SDK's source at the commit of its tag v2.4.0. build.py also checks a hash over the files it takes.
+    'ffx-sdk-src': (f'https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/archive/{SDK_COMMIT}.tar.gz',
+                    'd45d803a1abda1b81acec6060d434371be2e4041efe41e583836226dbcce3453'),   # 254 MB
     # Tcl/Tk's own release tarballs: uploaded once, so their checksums hold. GitHub makes its tag archives on demand,
     # and their bytes can change.
     'tcl-linux-src': (f'{TCLTK_URL}/tcl{TCLTK_VERSION}-src.tar.gz',
@@ -150,8 +164,12 @@ def tar_extract(name, dest, members, strip=0):
 
 # ---- llvm/ and the sysroot -------------------------------------------------------------------------------------------
 
+def llvm_tree():
+    return tar_extract('llvm-linux', WORK / 'llvm-linux', LLVM_RELEASE_MEMBERS, strip=1)
+
+
 def build_llvm(out):
-    src = tar_extract('llvm-linux', WORK / 'llvm-linux', LLVM_RELEASE_MEMBERS, strip=1)
+    src = llvm_tree()
     dst = out / 'llvm'
     shutil.copytree(src, dst, symlinks=True, ignore=shutil.ignore_patterns('.unpacked'))
     strip(dst / 'bin', dst / 'bin' / 'llvm-strip')
@@ -234,12 +252,16 @@ def sysroot_cc(llvm, sysroot):
 
 # ---- runtime/deps, bin/ --------------------------------------------------------------------------------------------
 
+def vulkan_headers():
+    return tar_extract('vulkan-headers-src', WORK / 'vulkan-headers', ['Vulkan-Headers-1.4.363/include',
+                                                                       'Vulkan-Headers-1.4.363/LICENSE.md'], strip=1)
+
+
 def build_deps(out, llvm, sysroot):
     d = out / 'runtime' / 'deps'
     (d / 'include' / 'vma').mkdir(parents=True, exist_ok=True)
     (d / 'lib').mkdir(parents=True, exist_ok=True)
-    vk = tar_extract('vulkan-headers-src', WORK / 'vulkan-headers', ['Vulkan-Headers-1.4.363/include',
-                                                                     'Vulkan-Headers-1.4.363/LICENSE.md'], strip=1)
+    vk = vulkan_headers()
     for sub in ('vulkan', 'vk_video'):
         shutil.copytree(vk / 'include' / sub, d / 'include' / sub)
     shutil.copy2(mr.fetch('vma-header'), d / 'include' / 'vma' / 'vk_mem_alloc.h')
@@ -279,6 +301,7 @@ def build_bin(out, llvm, sysroot):
     hac = WORK / 'hactool-linux'
     build_hactool_linux(llvm, sysroot, hac)
     shutil.copy2(hac / 'hactool', b / 'hactool')
+    mr.copy_builder(out, 'xcx-builder')
     xl = WORK / 'xlate-linux'
     build_xlate_linux(llvm, sysroot, xl)
     shutil.copy2(xl / 'xcx_xlate', b / 'xcx_xlate')
@@ -289,6 +312,50 @@ def build_bin(out, llvm, sysroot):
     build_unpack.smoke(exe)
     sdl = (sysroot / 'usr' / 'lib' / 'x86_64-linux-gnu' / 'libSDL3.so.0').resolve()
     shutil.copy2(sdl, b / 'libSDL3.so.0')
+
+
+# ---- FSR 3.1 -----------------------------------------------------------------------------------------------------------
+
+def ffx_sdk():
+    return tar_extract('ffx-sdk-src', WORK / 'ffx-sdk', [f'FidelityFX-SDK-{SDK_COMMIT}/{m}' for m in FFX_SDK_MEMBERS],
+                       strip=1)
+
+
+def build_fsr3lib(dest, llvm, sysroot):
+    """dest/libffx_fsr3_vk.so: FSR 3.1 from AMD's open SDK source, built by tools/fsr3lib/build.py with the folder's
+    clang against the sniper sysroot. Built here and not by the setup, as fsr4up-vk is: the setup ships no shader
+    compiler. Stops unless the library needs only glibc and the Vulkan loader and exports the five FidelityFX functions
+    and nothing else."""
+    work = WORK / 'fsr3lib'
+    # -I: Python takes no module from the working directory or the environment while it reads the downloaded source
+    run([sys.executable, '-I', ROOT / 'tools' / 'fsr3lib' / 'build.py', '--sdk', ffx_sdk(), '--out', work,
+         '--cxx', llvm / 'bin' / 'clang++', '--target', 'x86_64-linux-gnu', '--sysroot', sysroot, '--fuse-ld', 'lld',
+         '--vulkan-include', vulkan_headers() / 'include'])
+    dest.mkdir(parents=True, exist_ok=True)
+    so = dest / FSR3_SO
+    shutil.copy2(work / FSR3_SO, so)
+    needed, exported = map(set, elf_dynamic(so))
+    if needed - NEEDED_OK - {'libvulkan.so.1'} or exported != FFX_EXPORTS:
+        sys.exit(f'{so}: needs {sorted(needed)}, exports {sorted(exported)}; wanted glibc and the Vulkan loader only '
+                 f'and {sorted(FFX_EXPORTS)}')
+    print(f'{FSR3_SO}: {mr.mib(so.stat().st_size)}, needs {", ".join(sorted(needed))}')
+    print((work / 'BUILD-INFO.txt').read_text(encoding='utf-8').strip())
+
+
+def check_fsr3lib(out):
+    """Runs tests/fsr3_lib_check.c on the release folder's libffx_fsr3_vk.so: FSR 3.1 upscales known pictures and the
+    results are compared with them, which catches a library that builds but draws wrongly (another glslang, say). Needs
+    a Vulkan device; Mesa's CPU driver lavapipe will do, and is what CI has (.github/actions/software-vulkan). The
+    check is compiled with the release's own tools, since a runner has no Vulkan headers."""
+    exe = CHECK / 'fsr3_lib_check'
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    # -mf16c: the check converts _Float16, for which the sysroot's libgcc (GCC 10) has no functions
+    run([llvm_tree() / 'bin' / 'clang', '--target=x86_64-linux-gnu', f'--sysroot={full_sysroot()}', '-fuse-ld=lld',
+         '-std=c2x', '-O1', '-mf16c', '-I', vulkan_headers() / 'include', ROOT / 'tests' / 'fsr3_lib_check.c', '-o', exe,
+         '-lvulkan', '-ldl', '-lm'])
+    r = subprocess.run([str(exe), str(out / 'bin' / FSR3_SO)])
+    if r.returncode:
+        sys.exit(f'FSR 3.1 library check: exit {r.returncode}')
 
 
 # ---- runtime/ ----------------------------------------------------------------------------------------------------------
@@ -307,6 +374,7 @@ def runtime_lib(out, llvm, sysroot):
         if p.suffix in mr.RUNTIME_SUFFIXES and p.is_file():
             (rt / p.relative_to(ROOT / 'runtime')).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(p, rt / p.relative_to(ROOT / 'runtime'))
+    shutil.copy2(ROOT / 'runtime' / mr.FONT_LICENSE, rt / mr.FONT_LICENSE)
     for name in build_game.INSTALL_SIDE:
         shutil.copy2(ROOT / 'runtime' / name, rt / name)
     from PIL import Image   # Tk loads no .ico off Windows: the window and the AppImage take a PNG
@@ -520,6 +588,7 @@ def collect_licenses(out, sysroot):
         (WORK / 'zstd' / 'LICENSE', 'zstd-LICENSE.txt'),
         (out / 'python' / 'lib' / f'python{sys_version(out)}' / 'LICENSE.txt', 'python-LICENSE.txt'),
         (ROOT / 'runtime' / 'shaders' / 'ffx' / 'LICENSE.txt', 'FidelityFX-FSR-LICENSE.txt'),
+        (ffx_sdk() / 'Kits' / 'FidelityFX' / 'docs' / 'license.md', FFX_LICENSE_FILE),   # bin/libffx_fsr3_vk.so
         (WORK / 'hactool-linux' / 'LICENSE', 'hactool-LICENSE.txt'),
         (mr.mng_license(), 'MacNativeGames-LICENSE.txt'),
     ]
@@ -541,6 +610,8 @@ APPRUN = '''#!/bin/sh
 # read-only mount (no bytecode written there). Its arguments go to the window: --play starts the game when this
 # release built it (installer/play.py), and what the window does not know goes on to the game.
 HERE="$(dirname "$(readlink -f "$0")")"
+# A user-installed package named installer would precede the bundled one on Python's search path.
+export PYTHONNOUSERSITE=1
 export PYTHONDONTWRITEBYTECODE=1
 export TCL_LIBRARY="$HERE/python/lib/tcl9.0"
 export TK_LIBRARY="$HERE/python/lib/tk9.0"
@@ -663,14 +734,14 @@ def check_bundle(out):
                        capture_output=True, text=True, timeout=300)
     if r.returncode:
         sys.exit(f'bundle check: window selftest exit {r.returncode}\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}')
-    print('bundle check: the window built every screen in both languages and closed')
+    print('bundle check: the window built every screen and closed')
     for entry in ('AppRun', 'xcx-setup'):
         check_play(out, entry)
 
 
 FAKE_GAME = '''#!/bin/sh
 printf '%s\\n' "$@" > args.txt
-[ -z "$TCL_LIBRARY$APPDIR" ] || exit 9
+[ -z "$TCL_LIBRARY$APPDIR$PYTHONNOUSERSITE" ] || exit 9
 exit 7
 '''
 
@@ -687,7 +758,14 @@ def check_play(out, entry):
     (dest / 'xcx').write_text(FAKE_GAME)
     (dest / 'xcx').chmod(0o755)
     game = ['--fullscreen', '--set', 'FPS_LIMIT=30', '--', '--profile', 'my saves']
-    r = subprocess.run([str(out / entry), '--play', '--dest', str(dest), *game], cwd='/', capture_output=True,
+    # A conflicting installer package in the user site must not hide installer.gui in either entry.
+    user = dest / 'user'
+    version = next((out / 'python/lib').glob('python3.*/site-packages')).parent.name
+    shadow = user / 'lib' / version / 'site-packages/installer'
+    shadow.mkdir(parents=True)
+    (shadow / '__init__.py').touch()
+    env = dict(os.environ, PYTHONUSERBASE=str(user), PYTHONNOUSERSITE='')
+    r = subprocess.run([str(out / entry), '--play', '--dest', str(dest), *game], cwd='/', capture_output=True, env=env,
                        text=True, timeout=120)
     got = (dest / 'args.txt').read_text().splitlines() if (dest / 'args.txt').is_file() else None
     want = ['--fullscreen', '--set', 'FPS_LIMIT=30', '--profile', 'my saves']
@@ -737,8 +815,18 @@ def main():
     ap.add_argument('--appimage', type=Path, help='also pack the folder as this AppImage')
     ap.add_argument('--tarball', type=Path, help='also pack the folder as this .tar.gz (XCX-Setup/ inside)')
     ap.add_argument('--prove', action='store_true', help='only run the compile-and-probe check on an existing folder')
+    ap.add_argument('--fsr3-lib', action='store_true',
+                    help=f'only build {FSR3_SO} into the --out folder (kept), as the release builds it')
+    ap.add_argument('--check-fsr3-lib', action='store_true',
+                    help=f'only run tests/fsr3_lib_check.c on the {FSR3_SO} of an existing folder (needs Vulkan)')
     args = ap.parse_args()
     out = args.out.resolve()
+    if args.fsr3_lib:
+        build_fsr3lib(out, llvm_tree(), full_sysroot())
+        return
+    if args.check_fsr3_lib:
+        check_fsr3lib(out)
+        return
     if args.prove:
         prove(out)
         return
@@ -749,6 +837,7 @@ def main():
     sysroot = full_sysroot()
     build_deps(out, llvm, sysroot)
     build_bin(out, llvm, sysroot)
+    build_fsr3lib(out / 'bin', llvm, sysroot)
     rtlib = runtime_lib(out, llvm, sysroot)
     build_sysroot(out, sysroot, used_sysroot_files(out, llvm, sysroot, rtlib))
     build_python(out, llvm, sysroot)

@@ -16,10 +16,9 @@ every male head that uses these seven files. Install the mod only on a build tha
 Everything is derived from your own game files, read from an extracted RomFS folder (the one with `index.json` and `romfs.bin`, made by
 tools/extract.py). The output holds parts of the game's models: keep it for your own use and out of the repository.
 
-Needs Python 3.14 or newer (the game's archive uses zstd, which 3.14 has in `compression.zstd`), plus numpy and scipy for the default
-placement of borrowed styles (`--smooth 0` needs neither):
+Needs Python 3.14 or newer (the game's archive uses zstd, which 3.14 has in `compression.zstd`) and numpy:
 
-    python -m pip install numpy==2.5.4 scipy==1.17.1       (or: python -m pip install -r tools/requirements-py314.txt)
+    python -m pip install numpy==2.5.4                     (or: python -m pip install -r tools/requirements-py314.txt)
     python tools/beard_mod.py --romfs build/extracted/<version>/romfs --out mods/beards
     python tools/beard_mod.py --check mods/beards           (reads the manifest of a finished mod and reports what is in it)
 
@@ -29,6 +28,7 @@ docs/facial-hair-mod.md explains what is changed and why.
 """
 import argparse
 import dataclasses
+import itertools
 import json
 import math
 import os
@@ -231,10 +231,54 @@ def front_depth(surface, x, y):
     return best
 
 
+def closest_points(p, a, b, c):
+    """For arrays of shape (3, n): the closest point of triangle i (corners a, b, c) to point p i (Ericson, Real-Time Collision Detection). The point of every
+    region is worked out for every pair, and the first region of Ericson's order that holds picks it."""
+    import numpy as np
+
+    def dot(u, v):
+        return u[0] * v[0] + u[1] * v[1] + u[2] * v[2]
+    ab, ac = b - a, c - a
+    ap, bp, cp = p - a, p - b, p - c
+    d1, d2, d3, d4, d5, d6 = dot(ab, ap), dot(ac, ap), dot(ab, bp), dot(ac, bp), dot(ab, cp), dot(ac, cp)
+    va, vb, vc = d3 * d6 - d5 * d4, d5 * d2 - d1 * d6, d1 * d4 - d3 * d2
+    with np.errstate(divide='ignore', invalid='ignore'):   # a region's formula may divide by 0 where the region does not hold
+        den = 1.0 / (va + vb + vc)
+        q = a + ab * (vb * den) + ac * (vc * den)                                                        # the face
+        e, f = d4 - d3, d5 - d6
+        q = np.where((va <= 0) & (e >= 0) & (f >= 0), b + e / (e + f) * (c - b), q)                      # edge bc
+        q = np.where((vb <= 0) & (d2 >= 0) & (d6 <= 0), a + d2 / (d2 - d6) * ac, q)                      # edge ac
+        q = np.where((d6 >= 0) & (d5 <= d6), c, q)
+        q = np.where((vc <= 0) & (d1 >= 0) & (d3 <= 0), a + d1 / (d1 - d3) * ab, q)                      # edge ab
+    q = np.where((d3 >= 0) & (d4 <= d3), b, q)
+    return np.where((d1 <= 0) & (d2 <= 0), a, q)
+
+
+def first_nearest(p, q, counts):
+    """p and q hold pairs (point, candidate) in groups of counts[g] pairs, shape (3, n). For each group: (number of its first pair with the least
+    math.dist, that distance).
+
+    Triangles that share the nearest corner or edge are about equally near and their normals differ, so the winner must not hang on numpy's rounding:
+    the pairs within rounding of a group's least squared distance are compared with math.dist."""
+    import numpy as np
+    d = p - q
+    d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+    starts = np.cumsum(counts) - counts
+    close = np.flatnonzero(d2 <= np.repeat(np.minimum.reduceat(d2, starts) * (1 + 1e-9), counts))
+    best = [(None, math.inf)] * len(counts)
+    group = np.searchsorted(starts, close, side='right') - 1
+    for pair, g, a, b in zip(close.tolist(), group.tolist(), p[:, close].T.tolist(), q[:, close].T.tolist()):
+        dist = math.dist(a, b)
+        if dist < best[g][1]:
+            best[g] = (pair, dist)
+    return best
+
+
 class SkinWrap:
     """Nearest-point queries on a head's face skin: where on the skin a point is closest, and which way the skin faces there.
     Used to lay a borrowed style on another face the way it lies on the face it was made for (see transplant)."""
     CELL = 0.012
+    BATCH = 256     # points per numpy pass: about 25000 point and triangle pairs, whose arrays stay in the processor's cache
 
     def __init__(self, head):
         best = max((m for m in head.meshes if m[1] == 0x4001), key=lambda m: head.vbs[m[2]]['count'])
@@ -267,64 +311,55 @@ class SkinWrap:
                 for iy in range(lo[1], hi[1] + 1):
                     for iz in range(lo[2], hi[2] + 1):
                         self.cells.setdefault((ix, iy, iz), []).append(t)
+        self._near, self._corners = {}, None
 
-    @staticmethod
-    def _closest(p, a, b, c):
-        """The closest point of triangle abc to p (Ericson, Real-Time Collision Detection)."""
-        ab, ac, ap = [b[k] - a[k] for k in range(3)], [c[k] - a[k] for k in range(3)], [p[k] - a[k] for k in range(3)]
-        dot = lambda u, v: u[0] * v[0] + u[1] * v[1] + u[2] * v[2]
-        d1, d2 = dot(ab, ap), dot(ac, ap)
-        if d1 <= 0 and d2 <= 0:
-            return a
-        bp = [p[k] - b[k] for k in range(3)]
-        d3, d4 = dot(ab, bp), dot(ac, bp)
-        if d3 >= 0 and d4 <= d3:
-            return b
-        vc = d1 * d4 - d3 * d2
-        if vc <= 0 and d1 >= 0 and d3 <= 0:
-            t = d1 / (d1 - d3)
-            return tuple(a[k] + t * ab[k] for k in range(3))
-        cp = [p[k] - c[k] for k in range(3)]
-        d5, d6 = dot(ab, cp), dot(ac, cp)
-        if d6 >= 0 and d5 <= d6:
-            return c
-        vb = d5 * d2 - d1 * d6
-        if vb <= 0 and d2 >= 0 and d6 <= 0:
-            t = d2 / (d2 - d6)
-            return tuple(a[k] + t * ac[k] for k in range(3))
-        va = d3 * d6 - d5 * d4
-        if va <= 0 and (d4 - d3) >= 0 and (d5 - d6) >= 0:
-            t = (d4 - d3) / ((d4 - d3) + (d5 - d6))
-            return tuple(b[k] + t * (c[k] - b[k]) for k in range(3))
-        den = 1.0 / (va + vb + vc)
-        v, w = vb * den, vc * den
-        return tuple(a[k] + ab[k] * v + ac[k] * w for k in range(3))
+    def _candidates(self, cell):
+        """The numbers of the triangles in `cell` and the 26 around it. Their order, the iteration order of a set of the numbers, decides which of two equally
+        near triangles answers."""
+        found = self._near.get(cell)
+        if found is None:
+            ix, iy, iz = cell
+            near = set()
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for dz in (-1, 0, 1):
+                        near.update(self.cells.get((ix + dx, iy + dy, iz + dz), ()))
+            found = self._near[cell] = list(near)
+        return found
+
+    def _search(self, points, lists):
+        """nearest() of each point among the triangles numbered in its list, None for an empty list."""
+        import numpy as np
+        out = [None] * len(points)
+        some = [i for i, x in enumerate(lists) if len(x)]
+        if not some:
+            return out
+        counts = np.array([len(lists[i]) for i in some])
+        tri = np.fromiter(itertools.chain.from_iterable(lists[i] for i in some), np.intp, int(counts.sum()))
+        p = np.repeat(np.array([points[i] for i in some]), counts, axis=0).T
+        q = closest_points(p, *(np.take(x, tri, axis=1) for x in self._corners))
+        for i, (pair, d) in zip(some, first_nearest(p, q, counts)):
+            out[i] = (tuple(q[:, pair].tolist()), self.tris[tri[pair]][3], d)
+        return out
+
+    def nearest_all(self, points):
+        """(closest point on the skin, the skin's normal there, distance) for every point of the list. The points are worked out together with numpy."""
+        import numpy as np
+        if self._corners is None:
+            self._corners = [np.array([t[k] for t in self.tris]).T for k in range(3)]
+        near = [self._candidates(tuple(int(math.floor(p[k] / self.CELL)) for k in range(3))) for p in points]
+        out = []
+        for at in range(0, len(points), self.BATCH):
+            out += self._search(points[at:at + self.BATCH], near[at:at + self.BATCH])
+        everything = range(len(self.tris))
+        for i, hit in enumerate(out):
+            if hit is None or hit[2] > self.CELL:   # something outside the neighbouring cells can be closer
+                out[i] = self._search([points[i]], [[*near[i], *everything]])[0]
+        return out
 
     def nearest(self, p):
         """(closest point on the skin, the skin's normal there, distance)"""
-        best = None
-        ix, iy, iz = (int(math.floor(p[k] / self.CELL)) for k in range(3))
-        near = set()
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                for dz in (-1, 0, 1):
-                    near.update(self.cells.get((ix + dx, iy + dy, iz + dz), ()))
-        for t in near:
-            a, b, c, n, mid, rad = self.tris[t]
-            q = self._closest(p, a, b, c)
-            d = math.dist(p, q)
-            if best is None or d < best[2]:
-                best = (q, n, d)
-        if best is not None and best[2] <= self.CELL:   # nothing outside the neighbouring cells can be closer
-            return best
-        for a, b, c, n, mid, rad in self.tris:
-            if best is not None and math.dist(p, mid) - rad > best[2]:
-                continue
-            q = self._closest(p, a, b, c)
-            d = math.dist(p, q)
-            if best is None or d < best[2]:
-                best = (q, n, d)
-        return best
+        return self.nearest_all([p])[0]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -334,7 +369,7 @@ class Placement:
     Each vertex keeps its distance from the skin of the face the style was made for, on the skin of the face it is put on."""
     wrap: float = 0.0012        # added to that distance, so the shape does not sink into the skin between its vertices
     wrap_clear: float = 0.0003  # the least distance from the skin that the middle of a triangle and of its edges keeps; vertices are lifted to keep it
-    smooth: float = 1e-5        # smoothing of the field that carries a shape from one face to another (0 = each vertex is placed on its own, no numpy or scipy)
+    smooth: float = 1e-5        # smoothing of the field that carries a shape from one face to another (0 = each vertex is placed on its own)
     smooth_fix: float = 0.006   # the most a vertex is moved along the skin's normal after the smooth field
     mouth: bool = True          # move a shape up or down by the difference of the two faces' mouth heights (MOUTH, MOUTH_B)
     stretch: bool = True        # stretch a beard from the chin so that its top follows the lower lip (MOUTH_B), instead of moving it as a whole
@@ -362,6 +397,34 @@ GOATEE = 'fc181060'    # the NPC goatee: see transplant
 REAR_DONORS = ('fc121001', 'fc121002', 'fc131003')
 REAR_START = 0.030
 REAR_END = -0.035
+# The beards that hung as a dark flap under the jaw: {recipient head: the donor heads of those beards} (faces 2, 4 and 5). The rules that place a
+# vertex by the foremost skin at its new height fail under the chin: a few millimetres lower, the foremost skin is the neck, which pushed vertices
+# back by up to 5 cm. These beards skip those rules there (front_z, depth_shift) and go to the nearest skin instead. The other borrowed beards keep
+# the rules, which show no flap on them and which their shapes were tuned with.
+NO_UNDERSIDE_SHIFT = {'fc121002': ('fc121001', 'fc131001', 'fc131003'), 'fc131001': ('fc121001', 'fc131003'),
+                      'fc131002': ('fc121001', 'fc121002', 'fc131001', 'fc181030')}
+UNDERSIDE_NY = -0.5    # the skin faces down where the y of its normal is below this
+UNDERSIDE_BELOW_LIP = 0.025  # and lies at least this far under the lower lip, whose own underside also faces down
+
+
+def under_chin(point, normal, lip):
+    """Whether a point of the donor, whose skin there has `normal`, lies under the chin or the jaw; `lip` is the height of the donor's lower lip."""
+    return normal[1] < UNDERSIDE_NY and point[1] < lip - UNDERSIDE_BELOW_LIP
+
+
+def front_z(skin_r, x, y, normal, under):
+    """The z of the recipient's foremost skin above (x, y), for a vertex whose donor skin (with `normal`) faces front; None where that rule does not
+    apply, and under the chin of the beards of NO_UNDERSIDE_SHIFT (`under`)."""
+    return front_depth(skin_r, x, y) if normal[2] > 0.3 and not under else None
+
+
+def depth_shift(skin_r, skin_d, point, dy, under):
+    """How far in z a point of the donor's skin moves when the shape goes dy up: the difference between the foremost skin of the recipient at the new
+    height and of the donor at the old one, at most 3 cm. 0 under the chin of the beards of NO_UNDERSIDE_SHIFT (`under`)."""
+    if under:
+        return 0.0
+    zr, zd = front_depth(skin_r, point[0], point[1] + dy), front_depth(skin_d, point[0], point[1])
+    return 0.0 if zr is None or zd is None else max(-0.03, min(0.03, zr - zd))
 
 
 def subdivide(verts, tris, levels):
@@ -404,6 +467,30 @@ def subdivide(verts, tris, levels):
     return verts, tris
 
 
+def thin_plate_field(points, values, smoothing):
+    """The thin-plate spline with a linear part through `values` at `points` (both (n, 3) arrays), as a function of an (m, 3) array of points. `smoothing`
+    is added to the kernel's diagonal: above 0 the field passes near the values instead of through them."""
+    import numpy as np
+    lo, hi = points.min(axis=0), points.max(axis=0)
+    shift, scale = (hi + lo) / 2, (hi - lo) / 2
+    scale[scale == 0] = 1.0
+
+    def kernel(x):   # r^2 log r between every point of x and every point of the spline, 0 at r = 0
+        r = np.sqrt(((x[:, None, :] - points[None, :, :]) ** 2).sum(axis=2))
+        return r * r * np.log(np.where(r > 0, r, 1.0))
+
+    def linear(x):   # 1, x, y, z, with the coordinates brought to -1..1 over the points, which keeps the system well conditioned
+        return np.hstack((np.ones((len(x), 1)), (x - shift) / scale))
+
+    n = len(points)
+    lhs = np.zeros((n + 4, n + 4))
+    lhs[:n, :n] = kernel(points) + smoothing * np.eye(n)
+    lhs[:n, n:] = linear(points)
+    lhs[n:, :n] = linear(points).T
+    weights = np.linalg.solve(lhs, np.vstack((values, np.zeros((4, values.shape[1])))))
+    return lambda x: np.hstack((kernel(x), linear(x))) @ weights
+
+
 def chin_front(head):
     """The height of the bottom of the chin's front (the lowest skin point on the middle line more than 45 mm forward): it differs by up to 17 mm between the heads
     (face 2 1.5729 m, face 6 1.5560 m), unlike the chin's underside at the neck (CHIN_Y), which the beards must not be anchored on."""
@@ -424,17 +511,17 @@ def uv_transfer(src, mesh, dy=0.0):
     pos = {k: struct.unpack_from('<3f', src.vd, vb['off'] + k * vb['stride']) for k in set(idx)}
     uv = {k: struct.unpack_from('<2f', src.vd, vb['off'] + k * vb['stride'] + 16) for k in set(idx)}
     tris = [tuple(idx[i:i + 3]) for i in range(0, len(idx) - 2, 3)]
+    corners = []
 
     def at(p):
+        import numpy as np
+        if not corners:
+            corners.extend(np.array([pos[t[k]] for t in tris]).T for k in range(3))
         p = (p[0], p[1] + dy, p[2])
-        best = None
-        for t in tris:
-            a, b, c = (pos[k] for k in t)
-            q = SkinWrap._closest(p, a, b, c)
-            d = math.dist(p, q)
-            if best is None or d < best[0]:
-                best = (d, t, q)
-        _, t, q = best
+        every = np.repeat(np.array(p)[:, None], len(tris), axis=1)
+        near = closest_points(every, *corners)
+        (n, _), = first_nearest(every, near, np.array([len(tris)]))
+        t, q = tris[n], tuple(near[:, n].tolist())
         a, b, c = (pos[k] for k in t)
         v0, v1, v2 = [b[i] - a[i] for i in range(3)], [c[i] - a[i] for i in range(3)], [q[i] - a[i] for i in range(3)]
         d00, d01, d11 = sum(x * x for x in v0), sum(x * y for x, y in zip(v0, v1)), sum(x * x for x in v1)
@@ -446,6 +533,12 @@ def uv_transfer(src, mesh, dy=0.0):
         wu = 1.0 - wv - ww
         return tuple(wu * uv[t[0]][i] + wv * uv[t[1]][i] + ww * uv[t[2]][i] for i in range(2))
     return at
+
+
+def lift_samples(places, t):
+    """The middle of triangle t and the middles of its three edges, its vertices being where `places` has them."""
+    pts = [places[k] for k in t]
+    return [tuple(sum(q[a] for q in pts) / 3 for a in range(3))] + [tuple((pts[i][a] + pts[(i + 1) % 3][a]) / 2 for a in range(3)) for i in range(3)]
 
 
 def transplant(recipient, parts, aliases, material, cfg, w_in=None, add_tex=()):
@@ -550,30 +643,41 @@ def transplant(recipient, parts, aliases, material, cfg, w_in=None, add_tex=()):
         else:
             def dyf(y):
                 return dy
+        hold_underside = is_beard and D.name in NO_UNDERSIDE_SHIFT.get(R.name, ())
+        # every nearest-point search of the donor's and the recipient's skin takes a whole list of points (SkinWrap.nearest_all), which is many times faster
+        # than one point at a time
+        own = {k: struct.unpack_from('<3f', raw_verts[k], 0) for k in used}
+        on_donor = dict(zip(used, wrap_d.nearest_all([own[k] for k in used])))
+        off_of, front_of, seeks = {}, {}, {}
         for k in used:
-            p = struct.unpack_from('<3f', raw_verts[k], 0)
-            qd, nd, _ = wrap_d.nearest(p)
+            p = own[k]
+            qd, nd, _ = on_donor[k]
             off = sum((p[a] - qd[a]) * nd[a] for a in range(3))
-            off = max(0.0, min(0.01, off)) + cfg.wrap
+            off = off_of[k] = max(0.0, min(0.01, off)) + cfg.wrap
+            under = hold_underside and under_chin(p, nd, CHIN_Y + LIP_FROM_CHIN + MOUTH_B[D.name])
             # where the donor's skin faces front (the mouth and chin front) the vertex stays at its (x, y) and rides the recipient's surface
             # there: the nearest point would slide it into a crease of a differently shaped face. Elsewhere it goes to the nearest point. Between
             # the two (normal z 0.3 to 0.7) the two places are blended, so the shape has no step where one rule hands over to the other (a step
             # tore the beard open and the skin showed through)
-            zr = front_depth(skin_r, p[0], p[1] + dyf(p[1])) if nd[2] > 0.3 else None
+            zr = front_z(skin_r, p[0], p[1] + dyf(p[1]), nd, under)
             wt = 0.0
             if zr is not None:
                 t = min(1.0, max(0.0, (nd[2] - 0.3) / 0.4))
                 wt = t * t * (3 - 2 * t)
-            near = None
+            front_of[k] = (wt, (p[0], p[1] + dyf(p[1]), zr + off) if zr is not None else None)
             if wt < 1.0:
                 qs = qd
                 if abs(dyf(qd[1])) > 0.0005:
-                    zr2, zd2 = front_depth(skin_r, qd[0], qd[1] + dyf(qd[1])), front_depth(skin_d, qd[0], qd[1])
-                    dz = 0.0 if zr2 is None or zd2 is None else max(-0.03, min(0.03, zr2 - zd2))
+                    dz = depth_shift(skin_r, skin_d, qd, dyf(qd[1]), under)
                     qs = (qd[0], qd[1] + dyf(qd[1]), qd[2] + dz)
-                qr, nr, _ = wrap_r.nearest(qs)
-                near = tuple(qr[a] + nr[a] * off for a in range(3))
-            front = (p[0], p[1] + dyf(p[1]), zr + off) if zr is not None else None
+                seeks[k] = qs
+        found = dict(zip(seeks, wrap_r.nearest_all(list(seeks.values()))))
+        for k in used:
+            wt, front = front_of[k]
+            near = None
+            if k in found:
+                qr, nr, _ = found[k]
+                near = tuple(qr[a] + nr[a] * off_of[k] for a in range(3))
             if front is None:
                 wrapped[k] = near
             elif near is None:
@@ -583,11 +687,8 @@ def transplant(recipient, parts, aliases, material, cfg, w_in=None, add_tex=()):
         # a vertex that ended up floating (more than 0.8 mm farther off the recipient's skin than it was off the donor's: the donor's sideburn
         # reaches over the jaw into a place where the recipient's face is further in) is put back on the skin at its own distance; left alone it
         # hung in the air as a dark shelf
-        for k in used:
-            pk = struct.unpack_from('<3f', raw_verts[k], 0)
-            qdk, ndk, _ = wrap_d.nearest(pk)
-            offk = max(0.0, min(0.01, sum((pk[a] - qdk[a]) * ndk[a] for a in range(3)))) + cfg.wrap
-            qs, ns, _ = wrap_r.nearest(wrapped[k])
+        for k, (qs, ns, _) in zip(used, wrap_r.nearest_all([wrapped[k] for k in used])):
+            offk = off_of[k]
             sd = sum((wrapped[k][a] - qs[a]) * ns[a] for a in range(3))
             if sd > offk + 0.0008:
                 wrapped[k] = tuple(qs[a] + ns[a] * offk for a in range(3))
@@ -597,30 +698,32 @@ def transplant(recipient, parts, aliases, material, cfg, w_in=None, add_tex=()):
         # vertices are only nudged (at most 3 mm) along the skin's normal to the distance they had from the donor's skin.
         if cfg.smooth > 0:
             import numpy as np
-            from scipy.interpolate import RBFInterpolator
-            p0 = np.array([struct.unpack_from('<3f', raw_verts[k], 0) for k in orig_keys])
+            p0 = np.array([own[k] for k in orig_keys])
             w0 = np.array([wrapped[k] for k in orig_keys])
-            field = RBFInterpolator(p0, w0 - p0, kernel='thin_plate_spline', smoothing=cfg.smooth)
-            pa = np.array([struct.unpack_from('<3f', raw_verts[k], 0) for k in used])
-            qa = pa + field(pa)
-            for i, k in enumerate(used):
-                q = tuple(float(c) for c in qa[i])
-                qdk, ndk, _ = wrap_d.nearest(tuple(float(c) for c in pa[i]))
-                offk = max(0.0, min(0.01, sum((pa[i][a] - qdk[a]) * ndk[a] for a in range(3)))) + cfg.wrap
-                qs, ns, _ = wrap_r.nearest(q)
+            field = thin_plate_field(p0, w0 - p0, cfg.smooth)
+            pa = np.array([own[k] for k in used])
+            moved_to = [tuple(q) for q in (pa + field(pa)).tolist()]
+            for k, q, (qs, ns, _) in zip(used, moved_to, wrap_r.nearest_all(moved_to)):
+                # off_of[k] again, but added up term by term: sum() can round the last bit differently, and where the vertex is equally near two triangles
+                # of the skin that bit decides which one places it
+                p, (qd, nd, _) = own[k], on_donor[k]
+                offk = max(0.0, min(0.01, (p[0] - qd[0]) * nd[0] + (p[1] - qd[1]) * nd[1] + (p[2] - qd[2]) * nd[2])) + cfg.wrap
                 sd = sum((q[a] - qs[a]) * ns[a] for a in range(3))
                 err = max(-cfg.smooth_fix, min(cfg.smooth_fix, offk - sd))
                 wrapped[k] = tuple(q[a] + ns[a] * err for a in range(3))
         if is_beard and cfg.rear_rise > 0 and D.name in REAR_DONORS:
+            rear, raised = [], []
             for k in used:
                 px, py, pz = wrapped[k]
                 if abs(px) < 0.02 or pz >= REAR_START:
                     continue
                 t = min(1.0, (REAR_START - pz) / (REAR_START - REAR_END))
                 t = t * t * (3 - 2 * t)
-                qs0, ns0, _ = wrap_r.nearest((px, py, pz))
+                rear.append(k)
+                raised.append((px, py + cfg.rear_rise * t, pz))
+            for k, (qs0, ns0, _), (qs, ns, _) in zip(rear, wrap_r.nearest_all([wrapped[k] for k in rear]), wrap_r.nearest_all(raised)):
+                px, py, pz = wrapped[k]
                 sd0 = max(0.0, (px - qs0[0]) * ns0[0] + (py - qs0[1]) * ns0[1] + (pz - qs0[2]) * ns0[2])
-                qs, ns, _ = wrap_r.nearest((px, py + cfg.rear_rise * t, pz))
                 wrapped[k] = tuple(qs[a] + ns[a] * sd0 for a in range(3))
         # a flat triangle between vertices of a curved face dips under the skin between them: where the middle of a triangle or of one of its
         # edges is closer than cfg.wrap_clear to the skin (or under it), its three vertices are lifted off the skin by the difference
@@ -628,12 +731,18 @@ def transplant(recipient, parts, aliases, material, cfg, w_in=None, add_tex=()):
         lifted = {k: 0.0 for k in used}
         for _ in range(12):
             moved = False
-            for t in tri_list:
-                pts = [wrapped[k] for k in t]
-                samples = [tuple(sum(q[a] for q in pts) / 3 for a in range(3))] + \
-                          [tuple((pts[i][a] + pts[(i + 1) % 3][a]) / 2 for a in range(3)) for i in range(3)]
-                for smp in samples:
-                    qs, ns, _ = wrap_r.nearest(smp)
+            # the samples of all triangles are looked up together; a triangle with a vertex lifted earlier in this pass is looked up again, from where the
+            # vertex is now
+            samples = [smp for t in tri_list for smp in lift_samples(wrapped, t)]
+            found = wrap_r.nearest_all(samples)
+            changed = set()
+            for n, t in enumerate(tri_list):
+                if changed.isdisjoint(t):
+                    here, hits = samples[4 * n:4 * n + 4], found[4 * n:4 * n + 4]
+                else:
+                    here = lift_samples(wrapped, t)
+                    hits = wrap_r.nearest_all(here)
+                for smp, (qs, ns, _) in zip(here, hits):
                     sd = sum((smp[a] - qs[a]) * ns[a] for a in range(3))
                     if sd < cfg.wrap_clear:
                         lift = cfg.wrap_clear - sd
@@ -642,13 +751,14 @@ def transplant(recipient, parts, aliases, material, cfg, w_in=None, add_tex=()):
                             if step > 1e-6:
                                 wrapped[k] = tuple(wrapped[k][a] + ns[a] * step for a in range(3))
                                 lifted[k] += step
+                                changed.add(k)
                                 moved = True
             if not moved:
                 break
         # the NPC goatee is a small patch of hair whose underside, laid on the underside of another chin, crumples into a flap that hangs behind the chin:
         # the triangles that lie wholly on skin facing down (normal y below -0.6) are left out of it (they are only the part under the chin)
         if D.name == GOATEE:
-            nrm_y = {k: wrap_r.nearest(wrapped[k])[1][1] for k in used}
+            nrm_y = {k: hit[1][1] for k, hit in zip(used, wrap_r.nearest_all([wrapped[k] for k in used]))}
             keep = [tuple(idx[i:i + 3]) for i in range(0, len(idx) - 2, 3)]
             keep = [tr for tr in keep if not all(nrm_y[k] < -0.6 for k in tr)]
             # the cut leaves a second, smaller island of triangles hanging under the jaw on the neck: only the largest connected piece is kept
@@ -976,7 +1086,7 @@ def clamp_count(value, top, what):
     return n
 
 
-def check_environment(needs_scipy):
+def check_environment():
     """Stops with a plain message when this Python or its packages cannot run the build, before any game file is read."""
     if sys.version_info < (3, 14):
         raise SystemExit('beard_mod.py needs Python 3.14 or newer (the game\'s archive is zstd, which Python 3.14 reads with compression.zstd); this is Python %d.%d.%d' % sys.version_info[:3])
@@ -984,17 +1094,11 @@ def check_environment(needs_scipy):
         from compression import zstd  # noqa: F401
     except ImportError:
         raise SystemExit('this Python has no compression.zstd (it was built without zstd); use a Python 3.14 build that has it')
-    if needs_scipy:
-        missing = []
-        for module in ('numpy', 'scipy.interpolate'):
-            try:
-                __import__(module)
-            except ImportError:
-                missing.append(module.split('.')[0])
-        if missing:
-            raise SystemExit('the default placement of borrowed styles needs %s, which this Python (%s) does not have:\n'
-                             '    python -m pip install numpy==2.5.4 scipy==1.17.1\n'
-                             'or run with --smooth 0, which places the vertices without them' % (' and '.join(missing), sys.executable))
+    try:
+        import numpy  # noqa: F401
+    except ImportError:
+        raise SystemExit('beard_mod.py needs numpy, which this Python (%s) does not have:\n'
+                         '    python -m pip install numpy==2.5.4' % sys.executable)
 
 
 def style_lists(upper, lower):
@@ -1091,13 +1195,13 @@ def write_mod(folder, heads, donors, upper, lower, cfg):
 
 def main(argv=None):
     d = Placement()
-    ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0] + '\n\nNeeds Python 3.14+; numpy and scipy unless --smooth 0 (python -m pip install numpy==2.5.4 scipy==1.17.1). See docs/facial-hair-mod.md.')
+    ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0] + '\n\nNeeds Python 3.14+ and numpy (python -m pip install numpy==2.5.4). See docs/facial-hair-mod.md.')
     ap.add_argument('--romfs', help='extracted RomFS folder (index.json, romfs.bin), the update\'s')
     ap.add_argument('--out', help='mod folder to write (gets romfs/chr/fc/... and facial-hair-styles.txt)')
     ap.add_argument('--check', metavar='MOD_FOLDER', help='read the facial-hair-styles.txt of a finished mod, report the styles and heads it lists and stop (no game files needed)')
     ap.add_argument('--wrap', type=ranged(0, 0.01), default=d.wrap, help='metres added to the distance a borrowed shape\'s vertices keep from the skin (they keep the distance they had from the donor\'s skin); 0 to 0.01, default %(default)g')
     ap.add_argument('--wrap-clear', type=ranged(0, 0.005), default=d.wrap_clear, help='the least distance in metres from the skin that the middle of a triangle and of its edges keeps; vertices are lifted to keep it (0 to 0.005, default %(default)g)')
-    ap.add_argument('--smooth', type=ranged(0, 1), default=d.smooth, help='smoothing of the thin-plate field that carries a shape to another face (0 to 1, default %(default)g; 0 places every vertex on its own and needs no numpy or scipy)')
+    ap.add_argument('--smooth', type=ranged(0, 1), default=d.smooth, help='smoothing of the thin-plate field that carries a shape to another face (0 to 1, default %(default)g; 0 places every vertex on its own)')
     ap.add_argument('--smooth-fix', type=ranged(0, 0.05), default=d.smooth_fix, help='with --smooth: the most (metres) a vertex is moved along the skin\'s normal after the field to bring it to its distance from the skin (0 to 0.05, default %(default)g)')
     ap.add_argument('--no-stretch', action='store_true', help='move the beards as a whole by the difference of the lower lip heights instead of stretching them from the chin')
     ap.add_argument('--end-trim', type=ranged(0, 0.05), default=d.end_trim, help='cut this many metres off the rear end of every beard (each side behind the jaw; 0 to 0.05, default %(default)g)')
@@ -1129,7 +1233,10 @@ def main(argv=None):
     if left:
         ap.error('%s already holds %s, which this run would not write, and the new manifest would not describe them (the manifest lists the heads of one run). '
                  'List all the heads of the mod in --heads, delete those files, or use another --out' % (args.out, ', '.join(left)))
-    check_environment(cfg.smooth > 0)
+    # one BLAS thread, set before numpy is first imported: the threaded solver's last bits differ, and where a vertex is equally near two triangles of the
+    # skin they decide which one places it. The spline's systems are a few hundred unknowns, so threads would save nothing
+    os.environ['OPENBLAS_NUM_THREADS'] = '1'
+    check_environment()
     arc = Archive(args.romfs)
 
     def load(name):

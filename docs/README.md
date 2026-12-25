@@ -51,14 +51,14 @@ Each page covers one group of settings in the F1 menu: what each option does and
 | [Ultrawide](ultrawide.md) | game resolution, interface proportions and picture shape |
 | [World detail](world-detail.md) | how far out grass, objects and crowds appear, and grass that bends as you walk through it |
 | [Day and night](day-and-night.md) | how long a day lasts, dawn and dusk, how dark the night gets |
-| [Effects](effects.md) | ambient occlusion, bloom, rain on the camera, depth of field |
+| [Effects](effects.md) | ambient occlusion, bloom, rain on the camera, depth of field, water reflections |
 | [Battle results](battle-results.md) | the EXP, the Battle Spoils window and the notices at the end of a fight |
 | [Battle spoils](battle-spoils.md) | taking a fight's loot without the Battle Spoils window |
 | [Target lines](target-lines.md) | arcs from each fighter to its target |
-| [Battle music](battle-music.md) | keeping the field music playing through ordinary fights |
+| [Battle music](battle-music.md) | keeping the field music playing through ordinary fights, and the fight's music through Overdrive |
 | [Surround sound](surround-sound.md) | stereo or 5.1 speakers |
 | [Cheats](cheats.md) | the Cheats tab, with the built-in cheats and any your mods add |
-| [In-game updates](in-game-updates.md) | the daily check for a newer release, the title card and the update window |
+| [In-game updates](in-game-updates.md) | the daily check for a newer release, updating from the game and going back, and What's new after an update |
 | [Menu style](menu-style.md) | the F1 menu in the look of the game's own menus, or its earlier look |
 | [Simulated online settings](sim-online/settings.md) | every Online mode setting |
 
@@ -79,8 +79,9 @@ Each page covers one group of settings in the F1 menu: what each option does and
 
 ### Lua mods *(experimental)*
 
-Add your own settings, buttons and status text to F1 > Mods with just two text files. Lua mods are tested on Linux; Windows testing is still to come. Start with the
-[mod-author guide](mods/README.md).
+Add your own settings and buttons to F1 > Mods, react to what happens in the game and give the player items, with just
+two text files. Lua mods run on Windows and Linux; the parts that react to the game need a build newer than release
+0.2.0. Start with the [mod-author guide](mods/README.md).
 
 | Page | What it covers |
 |---|---|

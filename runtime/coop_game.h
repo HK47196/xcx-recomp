@@ -21,6 +21,12 @@ int coop_game_register(const char *owner);
 void coop_game_room(int on, unsigned station);                      // this game got its seat, or the room ended
 void coop_game_member(const CoopPeer *peer, int joined);
 void coop_game_message(const CoopPeer *from, unsigned kind, const uint8_t *bytes, size_t size);
+// The range (9c): COOP_RANGE_NONE outside a joined game standing in the world, else whether it is within the owner's
+// range. Any thread.
+enum { COOP_RANGE_NONE = 0, COOP_RANGE_NEAR = 1, COOP_RANGE_FAR = 2 };
+int coop_game_range(void);
+// Asks for the travel back to the owner (the next update makes it): 1 when this game is out of range. Any thread.
+int coop_game_return(void);
 
 // After the game's own step of the online controller's update (recomp/coop_hooks.py). Returns at once unless there is
 // a room, or a session of it left to end.

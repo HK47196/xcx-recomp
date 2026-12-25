@@ -8,15 +8,15 @@ runtime's *_sdl.* and platform/linux.c take the place of its *_win.*, platform/w
 the system's (Vulkan, SDL3, Opus, libvpx, zstd; libstdc++ static), and the executable finds a libSDL3.so.0 beside it
 first (rpath $ORIGIN). docs/building.md lists the packages.
 
-    .venv\\Scripts\\python tools\\build_game.py                     # generated/v121 -> build/v121/xcx.exe
+    .venv\\Scripts\\python tools\\build_game.py                     # generated/upd -> build/upd/xcx.exe
     .venv\\Scripts\\python tools\\build_game.py --modules subsdk0   # one module (links if it has no calls into others)
     .venv\\Scripts\\python tools\\build_game.py --jobs 8
-    .venv\\Scripts\\python tools\\build_game.py --out build/v121-t2   # a separate build directory
+    .venv\\Scripts\\python tools\\build_game.py --out build/upd-t2    # a separate build directory
     .venv\\Scripts\\python tools\\build_game.py --toolchain toolchain/llvm-mingw-<version>/llvm-mingw-<version>-ucrt-x86_64 \\
-        --out build/v121-llvmmingw                                    # llvm-mingw instead of MSYS2 UCRT64
+        --out build/upd-llvmmingw                                     # llvm-mingw instead of MSYS2 UCRT64
 
 Every runtime/*.c is compiled. build/<version>/modules.c carries the layout, the linked function tables, the
-expected SHA-256 of each ExeFS file (tools/data/expected-<display version>.json) and the default game paths
+expected SHA-256 of each ExeFS file (tools/data/expected-xcx-<version>.json) and the default game paths
 (--exefs, --romfs, --profile), which xcx.exe uses unless its own command line names others. tools/romfs_index.py
 writes build/<version>/romfs-index.bin and romfs_config.h from the RomFS directory's index.json (runtime/romfs.c reads
 the index next to xcx.exe). tools/cfg_rows.py writes cfg_rows_list.h, the list of runtime/cfg_rows/*.inc that
@@ -52,6 +52,10 @@ Split build. --make-runtime-lib compiles only runtime/ into <out>/libxcxrt.a (wh
 then compiles only the generated C and the install-time files (modules.c and INSTALL_SIDE, which bake the player's
 game hashes and version in) and links them with that library. The library holds no game-derived data.
 
+With --pgo FILE each generated chunk compiles as up to two files under <out>/split: the functions the profile saw run
+with everything they call in the chunk (-O2 with the profile, the same machine code as from the whole chunk), and the
+rest at -O1 without it (split_chunks).
+
 --cpu x86-64-v2 builds for processors without AVX2 (before Intel Haswell and AMD Excavator) instead of x86-64-v3. It
 applies to the generated C and runtime/ alike, so a --runtime-lib must be built with the same --cpu. Without FMA in
 hardware a single-precision fused multiply-add takes a dozen instructions (runtime/simd_fp.h FN(hfma)) and a double
@@ -65,11 +69,14 @@ import ctypes.wintypes as wt   # the job-object structures below; importing it w
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cfg_rows
@@ -130,16 +137,23 @@ def set_cgp_scan():
                        capture_output=True, text=True)
     if r.returncode == 0:
         GEN_FLAGS.extend(CGP_SCAN)
+        COLD_FLAGS.extend(CGP_SCAN)
     else:
         print(f'build_game: {CLANG} does not take {" ".join(CGP_SCAN)}; generated code builds without it', flush=True)
+
+
 PGO_INPUT = None   # the .profdata of --pgo FILE: every compile depends on it, so a new profile rebuilds them
+COLD_FLAGS = []    # --pgo FILE: the flags of the functions the profile never saw run (split_chunks)
 
 
 def set_pgo(pgo, out):
     """--pgo gen: instrument the generated code and the runtime; xcx.exe adds its counts to
     out/pgo/default_<id>.profraw every minute and at exit (runtime/platform win32.c plat_exit), across runs. --pgo FILE:
-    compile with that merged profile (tools/pgo.py merge). Functions the profile never saw run are optimised for size."""
+    compile with that merged profile (tools/pgo.py merge). Generated functions the profile never saw run compile as
+    without --pgo (split_chunks)."""
     global PGO_INPUT
+    if pgo != 'gen':
+        COLD_FLAGS[:] = GEN_FLAGS
     GEN_FLAGS[GEN_FLAGS.index('-O1')] = '-O2'
     if pgo == 'gen':
         # absolute: the instrumented exe resolves the directory against its own working directory
@@ -164,9 +178,135 @@ def set_pgo(pgo, out):
                  '-Wno-profile-instr-out-of-date', '-Wno-backend-plugin']
     GEN_FLAGS.extend(flags + PGO_NAMES)
     RT_FLAGS.extend(flags + PGO_NAMES)
+
+
+# Bytes after the counters of a profile record that has nothing more to say (LLVM 23): no bitmap, no value profile
+PROFILE_TAIL = 24
+
+
+def profile_counts(data):
+    """{function name: its highest block count} of an LLVM indexed instrumentation profile (.profdata). Raises
+    ValueError or struct.error for a layout it does not know.
+
+    The header names the offset of an on-disk hash table: bucket and entry counts, the offset of each bucket, and in a
+    bucket its entries as (hash, name length, data length, name, data). The data holds one record per control-flow hash
+    the name was seen with: hash, counter count, counters, then fields that differ between LLVM versions. The first
+    record is read whole; a name with fields left that a second record could be part of counts as run."""
+    magic, version, _, _, table = struct.unpack_from('<8s4Q', data)
+    if magic != b'\xfflprofi\x81':
+        raise ValueError('not an indexed LLVM profile')
+    buckets, entries = struct.unpack_from('<2Q', data, table)
+    if buckets > len(data) // 8:
+        raise ValueError('unknown profile layout')
+    out = {}
+    for at in struct.unpack_from(f'<{buckets}Q', data, table + 16):
+        if not at:
+            continue
+        n, = struct.unpack_from('<H', data, at)
+        at += 2
+        for _ in range(n):
+            _, klen, dlen = struct.unpack_from('<3Q', data, at)
+            at += 24
+            name = data[at:at + klen].decode('utf-8', 'replace')
+            at += klen
+            _, ncounts = struct.unpack_from('<2Q', data, at)
+            left = dlen - 16 - 8 * ncounts
+            if left < 0:
+                raise ValueError('unknown profile layout')
+            count = max(struct.unpack_from(f'<{ncounts}Q', data, at + 16), default=0)
+            out[name] = count or int(left > PROFILE_TAIL)
+            at += dlen
+    if len(out) != entries:
+        raise ValueError(f'{len(out)} of {entries} profile entries read')
+    return out
+
+
+# The head of one guest function in a chunk (recomp/gen.py Emitter.function) and a call of one, as bytes with a literal
+# start, which re finds at memory speed in the 600 MB of generated C.
+GEN_FN = re.compile(rb'\nvoid f_([0-9a-f]+)\(Cpu \*c_\) \{')
+GEN_CALL = re.compile(rb'f_([0-9a-f]+)\(c\)')
+COLD_DIR = 'cold'
+
+
+def split_text(text, name, counts):
+    """(hot, cold) C of the chunk file name, b'' for a part without functions; text is bytes. Hot: every function that
+    ran, or that the profile does not know, and all functions of the chunk it calls, directly or through others. Clang
+    inlines small callees before it matches a function with the profile, and such a callee can carry no counts of its
+    own while its inlined copies ran; with it in the other file its callers would compile to slower code."""
+    at = []
+    for m in GEN_FN.finditer(text):
+        start, proto = m.start() + 1, b'static void fb_%s(Cpu *c);\n' % m[1]
+        # a function with an unresolved computed br has a static part fb_<addr>: declared before it, defined after it
+        at.append((start - len(proto) if text.endswith(proto, 0, start) else start, m[1]))
+    if not at:
+        return text, b''
+    fns = {a: text[i:end] for (i, a), end in zip(at, [i for i, _ in at[1:]] + [len(text)])}
+    todo = [a for a in fns if counts.get(f'f_{a.decode()}', 1) or counts.get(f'{name};fb_{a.decode()}', 0)]
+    hot = set(todo)
+    while todo:
+        for a in GEN_CALL.findall(fns[todo.pop()]):
+            if a in fns and a not in hot:
+                hot.add(a)
+                todo.append(a)
+    parts = [[t for a, t in fns.items() if (a in hot) == ran] for ran in (True, False)]
+    return tuple(text[:at[0][0]] + b''.join(p) if p else b'' for p in parts)
+
+
+def split_chunks(mods, out, profile):
+    """mods with each chunk replaced by its hot and cold part (split_text) under out/split/<module>/. The profile makes
+    code that never ran expensive to compile, not only useless: with all its block counts 0, LLVM's register allocator
+    took over 170 s for one function with 4,000 labels in sdk (about 13 s without the profile), and the whole build
+    waited for it. Without the profile such code compiles as in a build without --pgo. The hot part keeps the chunk's
+    file name, which is in the profile's names of static functions. A profile this cannot read leaves mods as it is."""
+    try:
+        counts = profile_counts(profile.read_bytes())
+    except (ValueError, struct.error) as e:
+        print(f'build_game: {profile.name}: {e}; compiling every chunk whole with the profile', flush=True)
+        COLD_FLAGS.clear()
+        return mods
+    def split(job):
+        """[(part, bytes of C)] of one chunk."""
+        mod, f = job
+        if f.name == f'{mod}_table.c':
+            return [(f, 0)]
+        parts = []
+        for text, sub in zip(split_text(f.read_bytes(), f.name, counts), ('', COLD_DIR)):
+            if text:
+                dst = out / 'split' / mod / sub / f.name
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if not dst.is_file() or dst.read_bytes() != text:   # an unchanged part keeps its object
+                    dst.write_bytes(text)
+                parts.append((dst, len(text)))
+        return parts
+
+    t0 = time.monotonic()
+    jobs = [(mod, f) for mod, files in mods.items() for f in files]
+    new = {mod: [] for mod in mods}
+    size = {False: 0, True: 0}
+    with ThreadPoolExecutor(8) as pool:   # the files' reads and writes overlap
+        for (mod, _), parts in zip(jobs, pool.map(split, jobs)):
+            for f, n in parts:
+                new[mod].append(f)
+                size[is_cold(f)] += n
+    print(f'build_game: {mib(size[False])} of C ran in the profile, {mib(size[True])} compiles without it '
+          f'({time.monotonic() - t0:.1f} s)', flush=True)
+    return new
+
+
+def is_cold(f):
+    """Whether f is a cold part written by split_chunks."""
+    return f.parent.name == COLD_DIR
+
+
+def gen_object(mod, f):
+    """The object of a generated file, relative to the build directory. Both parts of a chunk go into obj/<module>/,
+    which lifted_ld_text places in .text.lifted."""
+    return Path('obj') / mod / (f.stem + ('.cold.o' if is_cold(f) else '.o'))
+
+
 if WIN:
     LINK_FLAGS = ['-fuse-ld=lld', '-Wl,--stack,16777216', '"-Wl,--Map=$builddir/xcx.map"']   # the map feeds tools/prof_report.py
-    LINK_LIBS = ['-lpsapi', '-lbcrypt', '-lwinhttp', '-lws2_32', '-lvulkan-1', '-luser32', '-lgdi32', '-ldwmapi', '-lwinmm', '-lSDL3', '-lopus', '-l:libvpx.a', '-l:libzstd.a', '-l:libstdc++.a', '-l:libwinpthread.a']   # Vulkan back end; libvpx static (movies); libzstd static (resolution.c)
+    LINK_LIBS = ['-lpsapi', '-lbcrypt', '-lwinhttp', '-lws2_32', '-lvulkan-1', '-luser32', '-lgdi32', '-ldwmapi', '-lwinmm', '-lSDL3', '-lopus', '-l:libvpx.a', '-l:libzstd.a', '-l:libstdc++.a', '-l:libwinpthread.a']   # Vulkan back end; libvpx static (movies); libzstd static (rom_archive.c, bdat_merge_serve.c, map_overlay.c, glyph_art.c)
     VMA_INCLUDE = UCRT.parent / 'include' / 'vma'   # vk_mem_alloc.h; MSYS2 package vulkan-memory-allocator
 else:
     # -no-pie: the lifted modules' function tables (hundreds of thousands of pointers) need no load-time relocation.
@@ -215,10 +355,9 @@ AR = UCRT / 'llvm-ar.exe' if WIN else on_path('llvm-ar')
 WINDRES = UCRT / 'windres.exe'   # runtime/xcx.rc: the manifest of xcx.exe
 TOOLCHAIN_BIN = None   # llvm-mingw bin directory, set by main() for --toolchain
 DEPS = None            # the deps directory of an llvm-mingw build
-# tools/data/expected-<display version>.json for each build version name.
-DISPLAY_VERSIONS = {'v0': '1.0.0', 'v112': '1.1.2', 'v121': '1.2.1', 'v143': '1.4.3'}
-# The game version the menu shows. XCX 2.0.0 (upd) keeps rt_game_version 0: the runtime's 121/143 branches are TotK's.
-GAME_NAMES = {**DISPLAY_VERSIONS, 'upd': '2.0.0'}
+# The game version the menu shows and default expected-xcx-<version>.json lookup.
+# XCX 2.0.0 (upd) emits rt_game_version = 0 while runtime references to the inherited 121/143 marker still exist.
+GAME_NAMES = {'upd': '2.0.0'}
 
 GiB = 1 << 30
 # Peak commit of one compile, 1.2.1 at -O1 (2026-10-20): 120-180 MiB per ~3 MiB chunk, 568 MiB for main_table.c
@@ -296,9 +435,8 @@ def write_if_changed(path, text):
 
 
 def copy_romfs_patches(version, out):
-    """xcx.exe loads romfs-patches beside romfs-index.bin (runtime/romfs.c overlay_init). tools/make_romfs_patches.py
-    writes them into build/<version> only, so a build in another directory ran without the 60 fps overlay (the quick
-    menus' captured background turned black). Copies them when their manifest differs."""
+    """xcx.exe loads romfs-patches beside romfs-index.bin (runtime/romfs.c overlay_init). Propagate any overlay folder
+    with a manifest from build/<version> when building into a separate --out directory."""
     src = ROOT / 'build' / version / 'romfs-patches'
     dst = out / 'romfs-patches'
     if src.resolve() == dst.resolve() or not (src / 'manifest.tsv').is_file():
@@ -369,8 +507,7 @@ def module_glue(layout, linked, hashes, paths, version):
     out += ['};', f'const int rt_exefs_sha256_count = {len(hashes)};', '']
     for name in ('exefs', 'romfs', 'profile'):
         out.append(f'const char rt_default_{name}[] = {c_string(paths[name].as_posix())};')
-    number = int(DISPLAY_VERSIONS[version].replace('.', '')) if version in DISPLAY_VERSIONS else 0   # 1.4.3 -> 143
-    out += [f'const int rt_game_version = {number};', f'const char rt_port_version[] = {c_string(port_version())};',
+    out += ['const int rt_game_version = 0;', f'const char rt_port_version[] = {c_string(port_version())};',
             f'const char rt_game_name[] = {c_string(GAME_NAMES.get(version, ""))};', '']
     return '\n'.join(out)
 
@@ -459,6 +596,9 @@ def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=False, runtime_lib=
         '  depfile = $out.d',
         '  description = CC $in',
         '',
+        *([f'coldflags = {" ".join(COLD_FLAGS)} {inc}', '', 'rule cc_cold',
+           '  command = $cc $coldflags -MD -MF $out.d -c $in -o $out', '  deps = gcc', '  depfile = $out.d',
+           '  description = CC $in (cold)', ''] if COLD_FLAGS else []),
         'rule cc_rt',
         '  command = $cc $rtflags -MD -MF $out.d -c $in -o $out',
         '  deps = gcc',
@@ -478,14 +618,20 @@ def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=False, runtime_lib=
     ]
     objs = {}
     pgo_dep = f' | {ninja_path(PGO_INPUT)}' if PGO_INPUT else ''
+    gen_edges = []
     for mod, files in mods.items():
         objs[mod] = []
         for f in files:
-            o = out / 'obj' / mod / (f.stem + '.o')
+            o = out / gen_object(mod, f)
             if not prebuilt:
-                lines.append(f'build {ninja_path(o)}: cc_gen {ninja_path(f)}{pgo_dep}')
-                lines.append('  pool = gen')
+                sz = f.stat().st_size if f.is_file() else 0
+                gen_edges.append((-sz, mod, f, o))
             objs[mod].append(o)
+    # Schedule the heaviest generated chunks first so Ninja doesn't leave a giant straggler running alone at the tail.
+    gen_edges.sort(key=lambda e: e[0])
+    for _, _, f, o in gen_edges:
+        lines.append(f'build {ninja_path(o)}: {"cc_cold" if is_cold(f) else "cc_gen"} {ninja_path(f)}{"" if is_cold(f) else pgo_dep}')
+        lines.append('  pool = gen')
     rt = []
     sources = runtime_sources(skip)
     lua_libs = {'lauxlib.c', 'lbaselib.c', 'lstrlib.c', 'ltablib.c', 'lmathlib.c'}
@@ -508,7 +654,9 @@ def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=False, runtime_lib=
             lines.append(f'build {ninja_path(o)}: cc_rt {ninja_path(src)}{pgo_dep}')
         rt.append(o)
     objs['runtime'] = rt
-    every = [o for v in objs.values() for o in v]
+    # The cold parts link after every hot one, so the code that runs is close together; the runtime stays last, outside
+    # the range of the lifted code (runtime/kernel.c ap_init).
+    every = sorted((o for m, v in objs.items() if m != 'runtime' for o in v), key=lambda o: o.name.endswith('.cold.o')) + rt
     exe = out / EXE
     if make_lib:
         exe = out / LIB_NAME
@@ -551,7 +699,7 @@ def main_objects(gen, main_out, rt_dir, mods):
     pairs = {}
     for mod, files in mods.items():
         for f in files:
-            o = Path('obj') / mod / (f.stem + '.o')
+            o = gen_object(mod, f)
             theirs = main_out / o
             if sources.get(ninja_path(theirs)) != ninja_path(f):
                 return None, f'main build has no edge for {f.name}'
@@ -610,7 +758,7 @@ def unlink_shared(out, mods):
     """Drop generated objects still hardlinked to another build, so the next compile writes a new file."""
     for mod, files in mods.items():
         for f in files:
-            o = out / 'obj' / mod / (f.stem + '.o')
+            o = out / gen_object(mod, f)
             if o.exists() and o.stat().st_nlink > 1:
                 o.unlink()
 
@@ -768,17 +916,44 @@ def run_measured(cmd, env):
     return code, dt, info.PeakProcessMemoryUsed, info.PeakJobMemoryUsed
 
 
+class MemStatus(ctypes.Structure):
+    """GlobalMemoryStatusEx's MEMORYSTATUSEX (Windows)."""
+    _fields_ = [('dwLength', wt.DWORD), ('dwMemoryLoad', wt.DWORD)] + \
+               [(n, ctypes.c_ulonglong) for n in ('total', 'avail', 'tpf', 'apf', 'tv', 'av', 'aev')]
+
+
+def mem_status():
+    """The system's MemStatus, or None when it gives none (Windows only)."""
+    s = MemStatus()
+    s.dwLength = ctypes.sizeof(s)
+    return s if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s)) else None
+
+
 def total_ram():
     if not WIN:
         return os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES')
+    return mem_status().total
 
-    class MemStatus(ctypes.Structure):
-        _fields_ = [('dwLength', wt.DWORD), ('dwMemoryLoad', wt.DWORD)] + \
-                   [(n, ctypes.c_ulonglong) for n in ('total', 'avail', 'tpf', 'apf', 'tv', 'av', 'aev')]
-    s = MemStatus()
-    s.dwLength = ctypes.sizeof(s)
-    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s))
-    return s.total
+
+def free_ram():
+    """Physical memory free for new work now (Windows: ullAvailPhys; elsewhere MemAvailable), or None when the system
+    gives no reading. Setup's build beside a running game sizes its jobs from this, as the game holds much of the RAM."""
+    if not WIN:
+        try:
+            with open('/proc/meminfo') as f:
+                info = {k: int(v.split()[0]) << 10 for k, v in (line.split(':', 1) for line in f)}
+            return info['MemAvailable']
+        except (OSError, KeyError, ValueError):
+            return None
+    s = mem_status()
+    return s.avail if s else None
+
+
+def compile_jobs(cpus, ram, max_jobs=0):
+    """Parallel compiles: one per processor, as many as JOB_MEM each fits in 80 % of ram (capped at MEM_BUDGET), at
+    most max_jobs when it is set, and never fewer than one."""
+    budget = min(MEM_BUDGET, int(ram * 0.8))
+    return max(1, min(cpus, budget // JOB_MEM, max_jobs or cpus))
 
 
 def pe_sections(path):
@@ -826,11 +1001,16 @@ def mib(n):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument('--version', default='v121', help='game version (default v121)')
+    ap.add_argument('--version', default='upd', help='game version (default upd)')
     ap.add_argument('--gen', type=Path, help='generated C directory (default generated/<version>)')
     ap.add_argument('--out', type=Path, help='build directory (default build/<version>)')
     ap.add_argument('--modules', help='comma-separated subset of the layout modules (default all)')
     ap.add_argument('--jobs', type=int, help='parallel compiles (default: by memory budget and CPU count)')
+    ap.add_argument('--max-jobs', type=int, default=0,
+                    help='at most this many parallel compiles, below the default (Setup\'s build beside the game)')
+    ap.add_argument('--free-memory', action='store_true',
+                    help='size the default parallel compiles from the memory free now, not the installed RAM '
+                         '(Setup\'s build beside the game)')
     ap.add_argument('--compile-only', action='store_true', help='compile, do not link')
     ap.add_argument('--runtime', type=Path, help='runtime source directory (default runtime)')
     ap.add_argument('--full-build', action='store_true',
@@ -842,9 +1022,8 @@ def main():
                     help="xcx.exe's default ExeFS directory (default build/extracted/<version>/exefs)")
     ap.add_argument('--romfs', type=Path, help="xcx.exe's default RomFS directory with romfs.bin and index.json "
                                                '(default build/extracted/<version>/romfs)')
-    ap.add_argument('--profile', type=Path, help="xcx.exe's default profile directory (default build/profile for v121, "
-                                                 "build/profile-<version> otherwise, so trying another version leaves "
-                                                 "the main profile alone; saves load on 1.2.1 and 1.4.3 alike)")
+    ap.add_argument('--profile', type=Path, help="xcx.exe's default profile directory (default build/profile-<version>; "
+                                                 "one profile shared across runs instead of a separate folder)")
     ap.add_argument('--toolchain', type=Path, help='llvm-mingw directory (with bin/clang.exe) to build with instead of '
                                                    'MSYS2 UCRT64 clang; on Linux an LLVM directory (bin/clang, '
                                                    'bin/llvm-ar) instead of the clang on PATH')
@@ -859,7 +1038,7 @@ def main():
     ap.add_argument('--runtime-lib', type=Path, help=f'link against this {LIB_NAME} instead of compiling runtime/ '
                                                     f'({", ".join(sorted(INSTALL_SIDE))} and modules.c still compile)')
     ap.add_argument('--expected', type=Path,
-                    help='expected hashes (default tools/data/expected-<display version>.json)')
+                    help='expected hashes (default tools/data/expected-xcx-<version>.json)')
     ap.add_argument('--pgo', metavar='gen|FILE',
                     help='profile-guided optimisation, generated code at -O2: gen builds an instrumented xcx.exe '
                          '(needs --toolchain on Windows: MSYS2 clang ships no profile runtime); FILE builds with that '
@@ -883,13 +1062,12 @@ def main():
     extracted = ROOT / 'build' / 'extracted' / args.version
     paths = {'exefs': (args.exefs or extracted / 'exefs').resolve(),
              'romfs': (args.romfs or extracted / 'romfs').resolve(),
-             'profile': (args.profile or ROOT / 'build' / ('profile' if args.version == 'v121'
-                                                           else f'profile-{args.version}')).resolve()}
+             'profile': (args.profile or ROOT / 'build' / f'profile-{args.version}').resolve()}
     expected = args.expected
     if not expected:
-        if args.version not in DISPLAY_VERSIONS:
+        if args.version not in GAME_NAMES:
             sys.exit(f'no expected hashes known for {args.version}; pass --expected')
-        expected = ROOT / 'tools' / 'data' / f'expected-v{DISPLAY_VERSIONS[args.version]}.json'
+        expected = ROOT / 'tools' / 'data' / f'expected-xcx-{GAME_NAMES[args.version]}.json'
     hashes = json.loads(Path(expected).read_text())['exefs_sha256']
     global CLANG, AR, WINDRES, NINJA, TOOLCHAIN_BIN, DEPS
     if args.ninja:
@@ -915,6 +1093,7 @@ def main():
         # Every compile and the link: the game then needs no newer glibc than the sysroot's (the Steam Runtime's)
         sysroot = ['--target=x86_64-linux-gnu', f'--sysroot={cmd_path(args.sysroot.resolve())}']
         GEN_FLAGS[:0] = sysroot
+        COLD_FLAGS[:0] = sysroot
         RT_FLAGS[:0] = sysroot
         LINK_FLAGS[:0] = sysroot
     for tool in (CLANG, NINJA):
@@ -934,9 +1113,11 @@ def main():
     linked = [m for m in names if m in wanted]
     mods = {m: chunk_files(gen, m) for m in linked}
 
-    cpus = os.cpu_count() or 1
-    budget = min(MEM_BUDGET, int(total_ram() * 0.8))
-    jobs = args.jobs or max(1, min(cpus, budget // JOB_MEM))
+    if COLD_FLAGS and PGO_INPUT:
+        mods = split_chunks(mods, out, PGO_INPUT)
+    free = free_ram() if args.free_memory else None
+    ram = free if free is not None else total_ram()   # an unreadable free memory: the installed RAM
+    jobs = args.jobs or compile_jobs(os.cpu_count() or 1, ram, args.max_jobs)
     missing = [n for n in names if n not in hashes]
     if missing:
         sys.exit(f'{expected}: no exefs_sha256 for {missing}')

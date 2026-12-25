@@ -119,8 +119,20 @@ class Production(unittest.TestCase):
         p=subprocess.run([os.environ['MOD_LIFECYCLE_EXE'],str(self.root)],capture_output=True,text=True,timeout=5)
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertNotIn('ready init',p.stdout)
+    def test_requires_past_the_32nd_mod(self):
+        # dependency sets are a bitset sized by MOD_LIMIT, no longer 32 bits: the first mod in the list requires one
+        # that requires the 7th and the 38th
+        ids=['d%02d'%i for i in range(40)]
+        for id in ids: self.add(id,script(),requires={'d39':'d38','d38':'d33,d02'}.get(id,''))
+        self.enable(*reversed(ids)); out=self.run_host()
+        for id in ids: self.assertIn(f'mods: {id} ready init',out)
+        self.assertLess(out.index('mods: d02 ready init'),out.index('mods: d38 ready init'))
+        self.assertLess(out.index('mods: d38 ready init'),out.index('mods: d39 ready init'))
     def test_id_limit_and_duplicates(self):
         self.enable('alpha','alpha','beta'); out=self.run_host(); self.assertIn('duplicate enabled ID',out); self.assertIn('beta initialized',out)
-        self.enable(*['id'+str(i) for i in range(17)]); self.assertIn('configuration rejected',self.run_host())
+        # past 64 the first 64 in the list run and the rest stay off, named in the log
+        self.enable('alpha',*['id'+str(i) for i in range(63)],'beta'); out=self.run_host()
+        self.assertIn('beta: not loaded: only 64 Lua mods can be on at once',out)
+        self.assertIn('alpha initialized',out); self.assertNotIn('beta initialized',out)
 
 if __name__=='__main__': unittest.main()

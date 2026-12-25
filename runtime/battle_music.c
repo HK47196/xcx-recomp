@@ -2,6 +2,10 @@
 // playing through an ordinary fight; Tyrants, bosses, fights with a track of their own and scripted fights inside a battle
 // lock keep theirs.
 //
+// Overdrive music (XCX_OVERDRIVE_MUSIC, the row under it): original | battle_track. Keep battle track skips the
+// director's call that plays Overdrive's theme on the music manager's third player (main+0xdc05c), so the fight's own
+// track plays on at full volume.
+//
 // The game's music manager has four layers: 0 the field, 1 the battle, 2 events, 3 the result and other special screens.
 // Bit 1 of a layer's flags says it is active, and main+0xdb914 plays the highest active one. The battle director
 // (*(main+0x1dfc978)) activates layer 1 and keeps the fight's rank at +0x260: 1 ordinary, 2 a Tyrant, 3 a boss, 4 special.
@@ -37,6 +41,7 @@ enum {
 };
 
 static int on;               // big fights only
+static int od_keep;          // Overdrive music: keep the battle track
 static uint64_t base;        // main's, set before on
 static unsigned cfg_seen = ~0u;
 static int locks;            // battle locks with an id that are on
@@ -62,9 +67,15 @@ void rt_battle_music_update(void) {
     if (v == cfg_seen) return;
     cfg_seen = v;
     int want = !strcmp(cfg_value("XCX_BATTLE_MUSIC"), "big_fights");
-    if (want == on) return;
-    rt_log("battle music: %s", want ? "big fights only" : "original");
-    __atomic_store_n(&on, want, __ATOMIC_RELEASE);
+    if (want != on) {
+        rt_log("battle music: %s", want ? "big fights only" : "original");
+        __atomic_store_n(&on, want, __ATOMIC_RELEASE);
+    }
+    int keep = !strcmp(cfg_value("XCX_OVERDRIVE_MUSIC"), "battle_track");
+    if (keep != od_keep) {
+        rt_log("overdrive music: %s", keep ? "keep battle track" : "original");
+        __atomic_store_n(&od_keep, keep, __ATOMIC_RELEASE);
+    }
 }
 
 // Before a battle lock (x0) starts or ends. The game's functions return at once when it already is that way. Every end
@@ -102,4 +113,12 @@ void rt_battle_music_pick(Cpu *c) {
     if (!__atomic_load_n(&on, __ATOMIC_ACQUIRE)) return;
     uint64_t d = *(volatile uint64_t *)(base + DIRECTOR);
     if (d && ordinary_fight(d)) *(volatile uint32_t *)(c->x[0] + BATTLE_FLAGS) &= ~(uint32_t)ACTIVE;
+}
+
+// Before the battle director plays Overdrive's theme (main+0xdc05c; x0 the music manager, w1 whose Overdrive):
+// 1 = skipped, so the battle layer goes on with the fight's own track. The director's update calls it only while the battle layer
+// plays, once for each Overdrive start it was told of (main+0xdea50), and clears the request afterwards either way.
+int rt_battle_music_overdrive(Cpu *c) {
+    (void)c;
+    return __atomic_load_n(&od_keep, __ATOMIC_ACQUIRE);
 }

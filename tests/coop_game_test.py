@@ -1,10 +1,12 @@
 """The co-op game adapter and the provider under the game's own play session (runtime/coop_game.c, coop_provider.c,
-coop_topic.c, coop_start.c, coop_guest.c) through tests/coop_game_check.c. The game's functions they call are stand-ins
+coop_topic.c, coop_start.c, coop_players.c, coop_guest.c) through tests/coop_game_check.c. The game's functions they call are stand-ins
 of the check, and the other members are its messages, up to three beside this game: a session starts once another world
 is up, or as a joiner once the host's session is; each member is shown as its station; packets keep their order and
 wait for a station that is not shown yet; what the game sends goes to the station it names; the session messages'
 value is repeated until it is answered; the session ends with the room, with a start that fails and when the game
-closes it, and gives back what it allocated. No game files.
+closes it, and gives back what it allocated. The players' part: each other player gets a party entry of its own, highest
+free one first; the member that stood there is away meanwhile, stays in the save's party list, and is back at the end;
+a character is asked for once; an online mission's own records stay here. No game files.
 
     python tests/coop_game_test.py        (needs clang: MSYS2 UCRT64, or XCX_CLANG=<path to clang>; it skips without
                                             one, unless XCX_REQUIRE_CLANG=1, as on CI, makes that a failure)
@@ -39,7 +41,9 @@ class CoopGame(unittest.TestCase):
             env['PATH'] = str(Path(cc).parent) + os.pathsep + env.get('PATH', '')
         rt = ROOT / 'runtime'
         # the check includes coop_game.c and coop_provider.c itself
-        sources = [ROOT / 'tests' / 'coop_game_check.c', rt / 'coop_topic.c', rt / 'coop_start.c', rt / 'coop_guest.c']
+        sources = [ROOT / 'tests' / 'coop_game_check.c', rt / 'coop_topic.c', rt / 'coop_start.c',
+                   rt / 'coop_players.c', rt / 'coop_guest.c', rt / 'coop_world.c',
+                   rt / 'coop_lift.c', rt / 'coop_enemies.c', rt / 'coop_bosses.c']
         for opt in ('-O0', '-O2'):
             # the layout the release build of the runtime has: an address it doesn't know fails here too
             subprocess.run([cc, opt, '-std=gnu11', '-D_GNU_SOURCE', '-Wall', '-Wno-unused-function',

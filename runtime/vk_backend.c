@@ -119,6 +119,7 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
     vk_exec_hide_ui_frame();
     vk_ao_frame();
     vk_bokeh_frame();
+    vk_water_hist_frame();
     grass_bend_frame();
     vk_mvsurvey_frame();
     vk_mvprev_frame();
@@ -165,7 +166,7 @@ typedef struct {
     int kind, n, has_crop, crop[4];
     uint64_t value, submit_no, at, queued;
     uint32_t base;      // RI_SUBMIT: the page write generation at the submit (vk_texture_submit_baseline)
-    uint32_t cow;       // RI_SUBMIT: its copy-on-write snapshot number (vk_mem_cow_submit), 0 none
+    uint32_t cow;       // RI_SUBMIT: its mirror snapshot number (vk_mem_cow_submit), 0 none
     uint64_t *h;
     const tex_t *tex;   // RI_RELEASE: a copy the item owns (the game may reuse the object's memory)
 } ReplayItem;
@@ -212,7 +213,6 @@ uint64_t gfx_replayed_submits(void) {
 
 static uint64_t submit_sync(const uint64_t *handles, int n) {
     vk_sync_start();
-    vk_present_drain();
     vk_texture_new_submit();
     return vk_sync_submit(handles, n);
 }
@@ -231,6 +231,7 @@ static void replay_main(void *arg) {
         plat_cond_broadcast(&rcv);
         plat_mutex_unlock(&rl);
         if (it.kind == RI_SUBMIT) {
+            vk_present_drain();
             vk_texture_replay_base(it.base);
             vk_mem_cow_use(it.cow);
             uint64_t f = submit_sync(it.h, it.n);
@@ -437,15 +438,21 @@ static void vk_be_program_release(const prog_t *p) {
 // Asynchronous: the handles (nvn_submit_prepare_async ran under the front end's submit lock) are copied and queued;
 // the value returned is the one the replay will signal.
 static uint64_t vk_be_submit(const uint64_t *handles, int n) {
-    if (!gfx_replay_async()) return submit_sync(handles, n);
+    if (!gfx_replay_async()) {
+        vk_sync_start();
+        vk_present_drain();
+        return submit_sync(handles, n);
+    }
     vk_sync_start();
-    ReplayItem it = {.kind = RI_SUBMIT, .n = n, .submit_no = nvn_submit_count(), .base = vk_texture_submit_baseline()};
+    ReplayItem it = {.kind = RI_SUBMIT, .n = n, .submit_no = nvn_submit_count()};
     if (n > 0) {
         it.h = malloc(sizeof *it.h * (size_t)n);
         if (!it.h) rt_fatal("vk: out of memory (replay queue)");
         memcpy(it.h, handles, sizeof *it.h * (size_t)n);
     }
-    it.cow = vk_mem_cow_submit();   // the mirrored blocks as of now: later writes save them first
+    // Capture dirty pages before taking the texture baseline so submit-time stamps are <= it.base.
+    it.cow = n > 0 ? vk_mem_cow_submit() : 0;
+    it.base = vk_texture_submit_baseline();
     return replay_enqueue(&it);
 }
 static void vk_be_finish(void) { vk_sync_start(); replay_drain(DR_FINISH); vk_present_drain(); vk_sync_finish(); }

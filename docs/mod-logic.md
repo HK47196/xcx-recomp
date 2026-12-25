@@ -179,6 +179,30 @@ A Lua handler runs on the mod thread, never the game's: a typical one (a count, 
 33-100 us after the defeat fired (mean 60 us), the queue and the wake included. These are measurements of one build,
 not promises: a handler may hear an event later (during a load, or with many mods), and a mod is written for that.
 
+### How many Lua mods
+
+64 Lua mods run at once ([lua-mods.md](lua-mods.md)); the first 64 in `enabled.txt` start and the Mods tab and XCX
+Setup refuse a 65th. Measured on the Steam Deck LCD (mod thread alone, the game not running; 3 runs each):
+
+| Mods hearing a defeat | Start-up, light mods | Start-up, 160 KiB mods | Lua memory | Per event, light handlers | Per event, every mod near its floor |
+|---|---|---|---|---|---|
+| 16 | 1.5 ms | 8.6 ms | 0.5 MiB | 17 µs | 85 µs |
+| 64 | 5.7 ms | 25 ms | 2.0 MiB (10 MiB at 160 KiB) | 89 µs | 300-370 µs |
+| 128 (measured, not shipped) | 7.6-10.8 ms | 47 ms | 3.9 MiB (18 MiB) | 185-240 µs | 570 µs |
+
+A light handler costs 1-2 µs, about 90 µs a mod at start. The game thread pays only the event's copy; the rest is the
+mod thread's. Each game event gives its mods a pool of 24,000 Lua steps plus 1,000 per listener, and the mods before a
+listener can't take its 1,000: a mod within that floor never misses an event, however many mods there are. The most
+one event can cost grows with the listeners: at 64, 88,000 steps, about 0.35 ms on the Deck (64 heavy mods measured
+250 µs). Lua memory has a cap for all mods together (32 MiB) besides each mod's 1 MiB.
+
+Why 64 and not 128: 128 measured fine on the mod thread, but each Lua mod also has a row of about 15 KiB in the Mods
+tab's views (a megabyte at 64), the worst event doubles, and the other limits a Lua mod meets (mod.json pages, status lines, the data merges) are 64 too.
+A mod.json that names a script is a game-file mod as well, and 32 game-file mods are on at once: past them its data
+half is left out, and its script then hears no game event (the log says why). Raising `MOD_LIMIT`
+(runtime/mod_settings.h) also needs XCX Setup's `LUA_ON_MAX` (installer/mods.py), the Mods tab's text and
+`MOD_GAME_OWNERS` (runtime/mod_game.h) to follow.
+
 ## Test keys
 
 - `XCX_MOD_EVENTS_TEST` (`docs/testing.md`): `log` logs every event, and how long each took to reach the Lua

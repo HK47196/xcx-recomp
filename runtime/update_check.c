@@ -1,5 +1,5 @@
 // In-game update check (update_check.h): GitHub releases feed -> newer stable releases, kept in
-// <game folder>/update/state.json. The only network access is one GET through mod_fetch on a thread of its own.
+// <game folder>/update/state.json. The only network access is one GET through mod_fetch_ex on a thread of its own.
 #include "update_check.h"
 #include <ctype.h>
 #include <math.h>
@@ -244,6 +244,7 @@ static void copy_str(char *dst, size_t cap, const char *src) {
     dst[n] = 0;
 }
 
+static bool test_feed_on(void);   // XCX_UPDATE_FEED is set (feed_override)
 static void rel_free(UpdRelease *r) { free(r->notes); free(r->assets); memset(r, 0, sizeof *r); }
 
 // The body holds <!-- xcx: critical --> (spaces inside the comment are free).
@@ -306,7 +307,9 @@ static bool rel_from_json(const JNode *j, UpdRelease *r) {
         for (int i = 0; i < as->n; i++) {
             const JNode *a = &as->kids[i];
             const char *name = j_str(a, "name"), *url = j_str(a, "browser_download_url");
-            if (!name || !url || strncmp(url, "https://", 8) || strlen(name) >= sizeof r->assets[0].name ||
+            // https only; a test feed (XCX_UPDATE_FEED) may also name local files as file:<path>, for the download's tests
+            if (!name || !url || (strncmp(url, "https://", 8) && !(!strncmp(url, "file:", 5) && test_feed_on())) ||
+                strlen(name) >= sizeof r->assets[0].name ||
                 strlen(url) >= sizeof r->assets[0].url) continue;
             UpdAsset *o = &r->assets[r->asset_count++];
             copy_str(o->name, sizeof o->name, name);
@@ -354,7 +357,10 @@ static RelList g_rel;                 // last good list
 static int64_t g_checked_at;          // last good check, unix seconds
 static int64_t g_fail_at;             // last failed check
 static bool g_failed;
+static UpdFail g_fail_kind;
 static char g_error[128];
+static int64_t g_attempt_at;          // the last check's start in this session: Check now's minute counts from it
+static int64_t g_saved_attempt;       // the last check's start as the state file has it (for the status window)
 static char g_skipped[48];            // the newest skipped tag, "" none
 static char g_card[48];               // the newest tag whose title card was shown, "" none
 static uint32_t g_gen = 1;            // bumped (gen_bump) by every change a snapshot shows; read unlocked too
@@ -381,6 +387,10 @@ static bool setting_off(void) { return !strcasecmp(cfg_value("XCX_UPDATE_CHECK")
 // local file read instead of GitHub's list. While it is set every title screen checks, and the state lives in
 // state-test.json, so a test's list, skip and card never touch the player's state.json.
 static bool feed_override(char *out, size_t cap) { return plat_getenv("XCX_UPDATE_FEED", out, cap) > 0; }
+static bool test_feed_on(void) {
+    char feed[UPD_PATH_CAP];
+    return feed_override(feed, sizeof feed);
+}
 static const char *state_name(void) {
     char feed[UPD_PATH_CAP];
     return feed_override(feed, sizeof feed) ? "state-test.json" : "state.json";
@@ -396,7 +406,72 @@ static void set_dir(void) {
     snprintf(g_dir, sizeof g_dir, "update");
 }
 
+void upd_folder(char *out, size_t n) {
+    plat_mutex_lock(&g_mu);
+    set_dir();
+    copy_str(out, n, g_dir);
+    plat_mutex_unlock(&g_mu);
+}
+bool upd_launcher(void) { return launcher(); }
+bool upd_check_off(void) { return setting_off(); }
+
+bool upd_helper_result(const char *path, UpdHelperResult *out) {
+    memset(out, 0, sizeof *out);
+    out->exit = -1;
+    uint64_t n = 0;
+    char *text = (char *)plat_file_read(path, &n);
+    if (!text) return false;
+    JNode *j = n < (1u << 20) ? j_parse(text, (size_t)n) : NULL;   // the helper writes a few hundred bytes
+    free(text);
+    if (!j) return false;
+    copy_str(out->action, sizeof out->action, j_str(j, "action"));
+    copy_str(out->to, sizeof out->to, j_str(j, "to"));
+    copy_str(out->error, sizeof out->error, j_str(j, "error"));
+    out->ok = j_bool(j, "ok");
+    const JNode *e = j_get(j, "exit");
+    if (e && e->type == J_NUM && e->num >= -1 && e->num < 256) out->exit = (int)e->num;
+    j_free(j);
+    return true;
+}
+
 static void path_of(char *out, size_t cap, const char *file) { snprintf(out, cap, "%s/%s", g_dir, file); }
+
+// XCX_UPDATE_FEED_ANSWER, with a local test feed only: the answer the test wants instead of reading the file, as a
+// server would give it: "offline", or an HTTP status ("403" and "429" with no requests left, as GitHub's rate limit
+// sends them). False when unset, "200" or no number (the file is read).
+static bool test_answer(FetchJob *ans, const char **err) {
+    char a[16];
+    if (plat_getenv("XCX_UPDATE_FEED_ANSWER", a, sizeof a) <= 0) return false;
+    *ans = (FetchJob){0};
+    ans->ratelimit_left = -1;
+    if (!strcasecmp(a, "offline")) {
+        *err = "the server could not be reached (test answer)";
+        return true;
+    }
+    ans->status = atoi(a);
+    if (ans->status <= 0 || ans->status == 200) return false;   // 200 or no number: the file is read
+    if (ans->status == 403 || ans->status == 429) ans->ratelimit_left = 0;
+    *err = "the server refused the download (test answer)";
+    return true;
+}
+
+// Why a fetch failed, from what came back: one rule for GitHub's answers and the test's stand-ins.
+static UpdFail fail_kind_of(const FetchJob *ans) {
+    if (ans->local) return UPD_FAIL_LOCAL;
+    if (ans->status == 0) return UPD_FAIL_OFFLINE;
+    if (ans->status == 429 || (ans->status == 403 && ans->ratelimit_left == 0)) return UPD_FAIL_RATE_LIMIT;
+    if (ans->status == 200) return UPD_FAIL_BAD_LIST;   // the answer came but broke off or was too large
+    return UPD_FAIL_GITHUB;
+}
+
+// The state file's names of UpdFail, in its order.
+static const char *const k_fail_names[] = {"ok", "offline", "github", "rate_limited", "bad_list", "local"};
+_Static_assert(sizeof k_fail_names / sizeof *k_fail_names == UPD_FAIL_COUNT, "a name for every UpdFail");
+static UpdFail fail_of_name(const char *s) {
+    for (int i = 1; s && i < UPD_FAIL_COUNT; i++)
+        if (!strcmp(s, k_fail_names[i])) return (UpdFail)i;
+    return UPD_FAIL_NONE;
+}
 
 // ---- JSON writing (the state file)
 typedef struct { char *p; size_t n, cap; bool bad; } Buf;   // bad: an allocation failed, the text is incomplete
@@ -436,6 +511,10 @@ static void b_num(Buf *b, long long v) { char t[32]; snprintf(t, sizeof t, "%lld
 static char *state_serialize(size_t *len) {
     Buf b = {0};
     b_str(&b, "{\"last_check\":"); b_num(&b, g_checked_at);
+    // the last attempt's outcome: a failure shows in the status window after a restart too
+    b_str(&b, ",\"last_attempt\":"); b_num(&b, g_attempt_at ? g_attempt_at : g_saved_attempt);
+    b_str(&b, ",\"last_result\":"); b_json(&b, k_fail_names[g_failed ? g_fail_kind : UPD_FAIL_NONE]);
+    b_str(&b, ",\"last_error\":"); b_json(&b, g_failed ? g_error : "");
     b_str(&b, ",\"skipped\":"); b_json(&b, g_skipped);
     b_str(&b, ",\"card_shown\":"); b_json(&b, g_card);
     b_str(&b, ",\"releases\":[");
@@ -525,15 +604,30 @@ static void state_load(void) {
     RelList l = {0};
     bool have_list = false;
     int64_t checked = 0;
-    const char *sk = NULL, *cs = NULL;
+    const char *sk = NULL, *cs = NULL, *res = NULL, *le = NULL;
+    int64_t attempt = 0;
     if (root) {
         have_list = list_from_json(j_get(root, "releases"), &l);
         if (have_list) checked = check_time_of(j_get(root, "last_check"));
         sk = j_str(root, "skipped");
         cs = j_str(root, "card_shown");
+        attempt = check_time_of(j_get(root, "last_attempt"));
+        res = j_str(root, "last_result");
+        le = j_str(root, "last_error");
     }
+    UpdFail kind = fail_of_name(res);
     plat_mutex_lock(&g_mu);
     if (have_list) { list_free(&g_rel); g_rel = l; g_list_gen++; g_checked_at = checked; }
+    g_saved_attempt = attempt;
+    // The saved check failed, after the last good one. Skipped while a check runs: that is the check thread loading
+    // the file itself (the setting was turned on in this session), and its own answer replaces the saved one. A
+    // rate-limited start then asks once more without waiting out the hour: one refused request, accepted.
+    if (kind != UPD_FAIL_NONE && attempt > 0 && attempt >= checked && !g_failed && !g_checking) {
+        g_failed = true;
+        g_fail_kind = kind;
+        g_fail_at = kind == UPD_FAIL_RATE_LIMIT ? attempt : 0;   // only GitHub's limit holds the next start's check back
+        copy_str(g_error, sizeof g_error, le ? le : "");
+    }
     if (sk && strlen(sk) < sizeof g_skipped) copy_str(g_skipped, sizeof g_skipped, sk);
     if (cs && strlen(cs) < sizeof g_card) copy_str(g_card, sizeof g_card, cs);
     g_loaded = true;
@@ -584,7 +678,8 @@ static void lazy_init(void) {
 }
 
 void upd_init(void) {
-    if (launcher() || setting_off()) return;   // under the launcher nothing under update/ is touched; Off costs nothing
+    if (launcher() || setting_off()) return;   // under the launcher the check's state is never touched; Off costs nothing
+                                               // (What's new keeps its own record there in both: upd_whats_new_init)
     dir_init();
     ensure_loaded(true);
 }
@@ -610,15 +705,43 @@ void upd_skip(const char *tag) {
     plat_mutex_unlock(&g_mu);
 }
 
-static void fail(const char *why) {
+// The check failed: kept for the status window and saved in the state file. Called on the check thread, which writes
+// the file itself before the check counts as done (as succeed does), so a "not checking" state is always on disk.
+static void fail(UpdFail kind, const char *why) {
     plat_mutex_lock(&g_mu);
     g_failed = true;
+    g_fail_kind = kind;
     g_fail_at = now_s();
     copy_str(g_error, sizeof g_error, why);
+    gen_bump();
+    g_dirty = true;
+    plat_mutex_unlock(&g_mu);
+    rt_log("update: check failed: %s", why);
+    state_flush();
+    plat_mutex_lock(&g_mu);
     g_checking = false;
     gen_bump();
     plat_mutex_unlock(&g_mu);
-    rt_log("update: check failed: %s", why);
+}
+
+// A good answer: the new list. The check thread writes the file.
+static void succeed(RelList *l) {
+    plat_mutex_lock(&g_mu);
+    list_free(&g_rel);
+    g_rel = *l;
+    g_list_gen++;
+    g_checked_at = now_s();
+    g_failed = false;
+    g_fail_kind = UPD_FAIL_NONE;
+    g_error[0] = 0;
+    gen_bump();
+    g_dirty = true;
+    plat_mutex_unlock(&g_mu);
+    state_flush();             // this thread is a background one: it writes the file itself
+    plat_mutex_lock(&g_mu);
+    g_checking = false;
+    gen_bump();
+    plat_mutex_unlock(&g_mu);
 }
 
 static void check_thread(void *arg) {
@@ -638,36 +761,47 @@ static void check_thread(void *arg) {
     const char *file = feed;
     bool remote = !test_feed || !strncmp(feed, "https://", 8);
     plat_file_mkdir_p(g_dir);
+    plat_mutex_lock(&g_mu);
+    g_attempt_at = now_s();   // a real attempt (not one the saved state found not due): Check now's minute counts from here
+    gen_bump();
+    plat_mutex_unlock(&g_mu);
+    FetchJob ans = {0};
+    ans.ratelimit_left = -1;
+    const char *err = NULL;
     if (remote) {
         path_of(tmp, sizeof tmp, "feed.tmp");
-        const char *err = mod_fetch(test_feed ? feed : UPD_FEED_URL, tmp, UPD_FEED_MAX, NULL, NULL);
-        if (err) { fail(err); return; }
+        err = mod_fetch_ex(test_feed ? feed : UPD_FEED_URL, tmp, UPD_FEED_MAX, NULL, NULL, &ans);
         file = tmp;
+    } else {
+        test_answer(&ans, &err);   // a local test feed standing in for a server's answer
+    }
+    if (err) {
+        char why[160];
+        if (ans.status) snprintf(why, sizeof why, "%s (HTTP %d)", err, ans.status);
+        else snprintf(why, sizeof why, "%s", err);
+        fail(fail_kind_of(&ans), why);
+        return;
     }
     uint64_t sz = 0;
     uint8_t *data = plat_file_read(file, &sz);
     if (remote) plat_file_delete(tmp);
-    if (!data) { fail("the release list is empty or missing"); return; }
+    if (!data) { fail(UPD_FAIL_BAD_LIST, "the release list is empty or missing"); return; }
     JNode *root = j_parse((const char *)data, (size_t)sz);
     free(data);
     RelList l;
-    if (!root || !list_from_json(root, &l)) { j_free(root); fail("the release list could not be read"); return; }
+    if (!root || !list_from_json(root, &l)) { j_free(root); fail(UPD_FAIL_BAD_LIST, "the release list could not be read"); return; }
     j_free(root);
-    plat_mutex_lock(&g_mu);
-    list_free(&g_rel);
-    g_rel = l;
-    g_list_gen++;
-    g_checked_at = now_s();
-    g_failed = false;
-    g_error[0] = 0;
-    gen_bump();
-    g_dirty = true;
-    plat_mutex_unlock(&g_mu);
-    state_flush();             // this thread is a background one: it writes the file itself
-    plat_mutex_lock(&g_mu);
-    g_checking = false;
-    gen_bump();
-    plat_mutex_unlock(&g_mu);
+    succeed(&l);
+}
+
+// From when Check now may check again (0: at once): a minute after the last check started, and an hour after GitHub's
+// rate limit (the status window says "try again in an hour"). Times ahead of the clock (it was set back) are ignored.
+static int64_t check_now_at_locked(int64_t now) {
+    int64_t at = 0;
+    if (g_attempt_at > 0 && g_attempt_at <= now) at = g_attempt_at + UPD_CHECK_NOW_GAP;
+    if (g_failed && g_fail_kind == UPD_FAIL_RATE_LIMIT && g_fail_at > 0 && g_fail_at <= now && g_fail_at + UPD_RETRY > at)
+        at = g_fail_at + UPD_RETRY;
+    return at > now ? at : 0;
 }
 
 static bool start_check(bool force) {
@@ -679,16 +813,40 @@ static bool start_check(bool force) {
     int64_t now = now_s();
     bool due = force || test_feed || g_checked_at <= 0 || g_checked_at > now || now - g_checked_at >= UPD_DAY;
     if (!force && !test_feed && g_failed && g_fail_at <= now && now - g_fail_at < UPD_RETRY) due = false;
+    if (force && check_now_at_locked(now)) due = false;
     bool go = due && !g_checking;
     if (go) { g_checking = true; gen_bump(); }
     plat_mutex_unlock(&g_mu);
     if (!go) return false;
-    if (!plat_thread_spawn(check_thread, force ? (void *)1 : NULL, "update-check", 0)) { fail("the check thread did not start"); return false; }
+    if (!plat_thread_spawn(check_thread, force ? (void *)1 : NULL, "update-check", 0)) {
+        // shown at once; it reaches the state file only with the next write (a skip, a card), as any failure would
+        plat_mutex_lock(&g_mu);
+        g_failed = true;
+        g_fail_kind = UPD_FAIL_LOCAL;
+        g_fail_at = g_attempt_at = now;
+        copy_str(g_error, sizeof g_error, "the check thread did not start");
+        g_checking = false;
+        gen_bump();
+        plat_mutex_unlock(&g_mu);
+        rt_log("update: check failed: the check thread did not start");
+        return false;
+    }
     return true;
 }
 
 void upd_title_screen(void) { start_check(false); }
-void upd_check_now(void) { start_check(true); }
+bool upd_check_now(void) {
+    bool go = start_check(true);
+    rt_log("update: check now%s", go ? "" : " refused (too soon, off, or a check runs)");
+    return go;
+}
+int64_t upd_now(void) { return now_s(); }
+int upd_check_now_wait(void) {
+    plat_mutex_lock(&g_mu);
+    int64_t now = now_s(), at = check_now_at_locked(now);
+    plat_mutex_unlock(&g_mu);
+    return at ? (int)(at - now) : 0;
+}
 
 // ---- snapshot
 static __thread struct { UpdRelease *v; int n; uint32_t gen; } t_snap;    // deep copy of the newer releases (gen: g_list_gen)
@@ -724,6 +882,9 @@ UpdStatus upd_status(void) {
     st.checked_at = g_checked_at;
     st.checking = g_checking;
     st.failed = g_failed;
+    st.fail = g_failed ? g_fail_kind : UPD_FAIL_NONE;
+    st.attempt_at = g_attempt_at ? g_attempt_at : g_saved_attempt;
+    st.check_now_at = check_now_at_locked(now_s());   // fixed times: the snapshot stays right until the state changes
     st.list_gen = g_list_gen;
     copy_str(st.error, sizeof st.error, g_error);
     const char *inst = installed_version();
@@ -734,6 +895,7 @@ UpdStatus upd_status(void) {
     if (known) {
         // What is known decides; a running or failed check does not hide it (offline, the cached list still shows).
         st.state = n > 0 && !skipped_locked(g_rel.v[0].tag) ? UPD_AVAILABLE : UPD_CURRENT;
+        if (n > 0 && st.state == UPD_CURRENT) copy_str(st.skipped, sizeof st.skipped, g_rel.v[0].version);
     } else if (g_checking) st.state = UPD_CHECKING;
     else if (g_failed) st.state = UPD_FAILED;
     else st.state = UPD_IDLE;
@@ -780,4 +942,174 @@ void upd_card_shown(const char *tag) {
     plat_mutex_lock(&g_mu);
     if (!g_card[0] || upd_version_cmp(tag, g_card) > 0) { copy_str(g_card, sizeof g_card, tag); state_dirty_async(); }
     plat_mutex_unlock(&g_mu);
+}
+
+// ---- What's new: the installed version's notes (Setup's whats-new.json), shown once at the title screen after an update
+// Read once at start on the main thread (upd_whats_new_init) and never changed after, so the render thread reads it
+// without a lock. The record of the version last started on is update/whats-new-seen.txt: a file of its own, since
+// state.json is not read while the check is off and never touched under RecompLauncher, and What's new works in both.
+static UpdWhatsNew g_wn;              // the notes; version[0] == 0: none for this version
+static bool g_wn_loaded;              // the notes matched the running version
+static int g_wn_due;                  // first start on this version, with notes (atomic; cleared by upd_whats_new_seen)
+static char g_wn_running[32];         // the running version without its build part ("0.3.0-rc1" stays as it is)
+static const char *g_wn_root;         // tests: the folder standing in for the game folder
+static bool g_wn_testing;             // XCX_WHATS_NEW_TEST was set at start: the record goes to its own file
+
+static bool wn_test_file(char *out, size_t cap) { return plat_getenv("XCX_WHATS_NEW_TEST", out, cap) > 0; }
+static const char *wn_seen_name(void) { return g_wn_testing ? "whats-new-seen-test.txt" : "whats-new-seen.txt"; }
+// The game folder: the exe's (tests set g_wn_root).
+static void wn_root(char *out, size_t cap) {
+    if (g_wn_root) { copy_str(out, cap, g_wn_root); return; }
+    char exe[UPD_PATH_CAP];
+    char *s = plat_exe_path(exe, sizeof exe) ? plat_last_sep(exe) : NULL;
+    if (s) { *s = 0; copy_str(out, cap, exe); }
+    else copy_str(out, cap, ".");
+}
+
+// A text of the notes into a field of the window: one too long is cut at a character boundary and logged, never dropped.
+static void wn_text(char *dst, size_t cap, const char *s, const char *what) {
+    if (!s) s = "";
+    copy_str(dst, cap, s);
+    if (strlen(s) >= cap) rt_log("update: what's new: %s cut to %zu bytes: %s", what, strlen(dst), dst);
+}
+
+// Fills out from the notes file's text (installer/whats_new.py: version, highlights, sections, contributors). False when it is
+// not usable. The sections become one Markdown text ("## New" then its lines as bullets) for ui/notes_md.
+static bool wn_parse(const char *text, size_t n, UpdWhatsNew *out, bool *empty) {
+    memset(out, 0, sizeof *out);
+    *empty = false;
+    JNode *root = j_parse(text, n);
+    const char *ver = root ? j_str(root, "version") : NULL;
+    if (!ver || !*ver || strlen(ver) >= sizeof out->version) { j_free(root); return false; }
+    copy_str(out->version, sizeof out->version, ver);
+    const JNode *hl = j_get(root, "highlights");
+    int titled = 0;
+    for (int i = 0; hl && hl->type == J_ARR && i < hl->n; i++) {
+        const JNode *h = &hl->kids[i];
+        const char *title = j_str(h, "title");
+        if (!title || !*title) continue;
+        if (++titled > UPD_WN_HIGHLIGHTS) continue;   // counted for the log below
+        UpdHighlight *d = &out->highlight[out->highlight_count++];
+        wn_text(d->title, sizeof d->title, title, "a highlight's title");
+        wn_text(d->text, sizeof d->text, j_str(h, "text"), "a highlight's text");   // Markdown: ui/update_ui.cpp
+        // a settings key: XCX_ and capitals, digits and _ (ui/update_ui.cpp offers Try it only for one this build has)
+        const char *set = j_str(h, "setting");
+        bool key = set && !strncmp(set, "XCX_", 4) && strlen(set) < sizeof d->setting;
+        for (const char *c = set; key && *c; c++) key = isupper((unsigned char)*c) || isdigit((unsigned char)*c) || *c == '_';
+        if (key) copy_str(d->setting, sizeof d->setting, set);
+        else if (set && *set) rt_log("update: what's new: %s names no settings key (%s): no Try it", d->title, set);
+    }
+    if (titled > UPD_WN_HIGHLIGHTS) rt_log("update: what's new has %d highlights: the first %d are shown", titled, UPD_WN_HIGHLIGHTS);
+    const JNode *people = j_get(root, "contributors");
+    for (int i = 0; people && people->type == J_ARR && i < people->n && out->people_count < UPD_WN_PEOPLE; i++) {
+        const JNode *p = &people->kids[i];
+        if (p->type == J_STR && p->s[0]) wn_text(out->people[out->people_count++], sizeof out->people[0], p->s, "a contributor's name");
+    }
+    if (people && people->type == J_ARR && people->n > UPD_WN_PEOPLE)
+        rt_log("update: what's new names %d contributors: the first %d are shown", people->n, UPD_WN_PEOPLE);
+    Buf b = {0};
+    const JNode *secs = j_get(root, "sections");
+    for (int i = 0; secs && secs->type == J_ARR && i < secs->n; i++) {
+        const JNode *s = &secs->kids[i];
+        const char *name = j_str(s, "name");
+        const JNode *lines = j_get(s, "lines");
+        if (!name || !lines || lines->type != J_ARR || !lines->n) continue;
+        b_str(&b, b.n ? "\n## " : "## "); b_str(&b, name); b_str(&b, "\n");
+        for (int k = 0; k < lines->n; k++)
+            if (lines->kids[k].type == J_STR && lines->kids[k].s[0]) { b_str(&b, "- "); b_str(&b, lines->kids[k].s); b_str(&b, "\n"); }
+    }
+    j_free(root);
+    if (b.bad) { free(b.p); b.p = NULL; rt_log("update: what's new: out of memory for the notes: only the highlights show"); }
+    out->notes = b.p;
+    if (!out->highlight_count && !out->notes) {   // only Internal changes, say: nothing a player would read; recorded
+        rt_log("update: what's new for %s has no highlights and no changes: nothing to show", out->version);
+        *empty = true;
+        return false;
+    }
+    return true;
+}
+
+static char *wn_seen_read(void) {
+    char path[UPD_PATH_CAP + 64];
+    path_of(path, sizeof path, wn_seen_name());
+    uint64_t sz = 0;
+    char *d = (char *)plat_file_read(path, &sz);
+    if (!d) return NULL;
+    char *v = calloc(1, sizeof g_wn_running);   // a longer line is no version of ours: it reads as another version
+    if (v) { size_t k = 0; for (uint64_t i = 0; i < sz && k < sizeof g_wn_running - 1 && d[i] != '\n' && d[i] != '\r'; i++) v[k++] = d[i]; }
+    free(d);
+    return v;
+}
+
+static void wn_seen_write(void *arg) {
+    (void)arg;
+    char path[UPD_PATH_CAP + 64], line[sizeof g_wn_running + 1];
+    plat_file_mkdir_p(g_dir);
+    path_of(path, sizeof path, wn_seen_name());
+    int n = snprintf(line, sizeof line, "%s\n", g_wn_running);
+    if (!plat_file_write_atomic(path, line, (size_t)n)) rt_log("update: could not write %s", path);
+}
+
+static void wn_record(bool now) {
+    if (now) wn_seen_write(NULL);
+    else if (!plat_thread_spawn(wn_seen_write, NULL, "update-seen", 0)) wn_seen_write(NULL);
+}
+
+// What's new off: only "0" (the menu's Off) turns it off.
+static bool wn_off(void) { return !strcmp(cfg_value("XCX_WHATS_NEW"), "0"); }
+
+void upd_whats_new_init(bool driven) {
+    dir_init();
+    copy_str(g_wn_running, sizeof g_wn_running, installed_version());
+    g_wn_running[strcspn(g_wn_running, "+")] = 0;   // the build part only: a release candidate is a version of its own
+    if (!installed_is_numeric()) return;   // a build with no version number has no notes and nothing to compare
+    char test[UPD_PATH_CAP], root[UPD_PATH_CAP], path[UPD_PATH_CAP + 32];
+    bool testing = g_wn_testing = wn_test_file(test, sizeof test);
+    if (driven && !testing) {   // a test's own notes file is the one way a driven start shows the window
+        rt_log("update: what's new: a driven start: not shown, nothing recorded");
+        return;
+    }
+    if (testing) {
+        copy_str(path, sizeof path, test);
+    } else {
+        wn_root(root, sizeof root);
+        snprintf(path, sizeof path, "%s/whats-new.json", root);
+    }
+    uint64_t sz = 0;
+    uint8_t *data = plat_file_read(path, &sz);
+    bool empty = false;   // valid notes with nothing to show (logged by wn_parse)
+    if (data && wn_parse((const char *)data, (size_t)sz, &g_wn, &empty)) {
+        // the notes describe this version, exactly as Setup matched them (installer/whats_new.py semver): 0.3.0-rc1's
+        // notes never show on 0.3.0 or the other way round, and an older whats-new.json left by hand is ignored. A
+        // test's own file is shown whatever version it names
+        char want[sizeof g_wn.version];
+        copy_str(want, sizeof want, g_wn.version);
+        want[strcspn(want, "+")] = 0;
+        g_wn_loaded = testing || !strcmp(want, g_wn_running);
+        if (!g_wn_loaded) rt_log("update: whats-new.json is for %s, not %s: not shown", g_wn.version, g_wn_running);
+    } else if (data && !empty) {
+        rt_log("update: %s is not valid, ignored", path);
+    }
+    free(data);
+    if (!g_wn_loaded) { free(g_wn.notes); memset(&g_wn, 0, sizeof g_wn); }
+    char *seen = wn_seen_read();
+    bool first = !seen || strcmp(seen, g_wn_running) != 0;   // nothing recorded counts as first (an install
+    free(seen);                                                         // from before this record existed)
+    if (!first) return;
+    if (g_wn_loaded && !wn_off()) {
+        __atomic_store_n(&g_wn_due, 1, __ATOMIC_RELEASE);
+        rt_log("update: first start on %s: What's new is due", g_wn_running);
+    } else {
+        wn_record(true);   // nothing to show for this version (no notes, or What's new off): remembered all the same,
+                           // so turning the setting on later never brings up an old version's notes
+    }
+}
+
+const UpdWhatsNew *upd_whats_new(void) { return g_wn_loaded ? &g_wn : NULL; }
+
+bool upd_whats_new_due(void) { return __atomic_load_n(&g_wn_due, __ATOMIC_ACQUIRE) && !wn_off(); }   // due only with notes
+
+void upd_whats_new_seen(void) {
+    if (!__atomic_exchange_n(&g_wn_due, 0, __ATOMIC_ACQ_REL)) return;
+    wn_record(false);
 }

@@ -18,9 +18,10 @@ In the F1 menu, **Game** tab, **Online** group, and in `xcx.ini`, section `[game
   other squad options (Play with Friends, the private squads) give the game's offline answers until the parts that
   fill them are in.
 - **Co-op** and **Hybrid** are for a co-op add-on that plays with real people ([coop.md](coop.md)). All four values are
-  listed; without an add-on, Co-op and Hybrid show "Coming soon" under the value and run as Simulated. Hybrid keeps the
-  Quick Assignment squad simulated while friends and private squads go to the add-on. With an add-on, both open Connect
-  to Server before the story does.
+  listed; without an add-on, Co-op and Hybrid show "Coming soon" under the value and run as Simulated. In both, the
+  options the add-on doesn't serve are simulated, so Connect to Server and Quick Assignment work. Hybrid keeps the
+  Quick Assignment squad simulated even when the add-on serves it; Co-op hands it to the add-on. With an add-on, both
+  open Connect to Server before the story does.
 - The mode is read once at start: switching mid-session would leave the game's text and its online state half one way
   and half the other.
 
@@ -31,7 +32,7 @@ In the F1 menu, **Game** tab, **Online** group, and in `xcx.ini`, section `[game
 
 How many squad mates are online, following this computer's clock: quietest overnight, busiest in the evenings and at
 weekends, weekdays at about 80% of the weekend peak and Friday evening at 90%. A busier squad finishes squad tasks
-faster. Grayed while Online mode is Off or Co-op.
+faster. Grayed while Online mode is Off, or Co-op with an add-on that serves Quick Assignment and squad tasks itself.
 
 | Value | Overnight | Weekend evening |
 |---|---|---|

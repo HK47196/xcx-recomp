@@ -18,7 +18,7 @@
 #include "platform/platform.h"
 
 #define BASE 0x340000000ull
-#define SIZE (72ull << 20)
+#define SIZE (144ull << 20)
 #define PAGES (SIZE >> 12)
 #define MIB (1ull << 20)
 static uint8_t mapped[PAGES];
@@ -110,16 +110,16 @@ int main(void) {
     holder(BASE + 36 * MIB + 0x41000, on_foot, request("myAvatar", VTBL));
     holder(BASE + 37 * MIB + 0xc81000, cockpit, request("cockpit_myAvatar", VTBL));
     holder(BASE + 37 * MIB, member, request("presetpc0011", VTBL));
-    // a holder too far from its controller to be looked at with it, a holder whose request is not one, one not mapped
-    uint64_t distant = BASE + 0x10, wrong = BASE + 50 * MIB, gone = BASE + 51 * MIB;
-    holder(BASE + 34 * MIB, distant, request("myAvatar", VTBL));
+    // a holder too far below its controller to be looked at with it, a holder whose request is not one, one not mapped
+    uint64_t distant = BASE + 115 * MIB + 0x10, wrong = BASE + 50 * MIB, gone = BASE + 51 * MIB;
+    holder(BASE + 49 * MIB, distant, request("myAvatar", VTBL));
     holder(BASE + 50 * MIB + 0x2000, wrong, request("myAvatar", VTBL + 8));
     holder(BASE + 51 * MIB + 0x3000, gone, request("myAvatar", VTBL));
     mapped[(51 * MIB + 0x3000) >> 12] = 0;
     uint64_t none = BASE + 60 * MIB;   // no holder at all
 
     // too far: not found from its own controller; found once a look near another controller finds it
-    CHECK(ask(distant) == PLAYER_MODEL_UNKNOWN, "a holder 34 MiB away was found");
+    CHECK(ask(distant) == PLAYER_MODEL_UNKNOWN, "a holder 66 MiB below was found");
     PlayerModelCounts c = player_model_counts();
     CHECK(c.questions == 1 && c.looks == 1 && c.holders == 0, "too far: %u questions, %u looks, %u holders", c.questions, c.looks, c.holders);
 
@@ -162,19 +162,19 @@ int main(void) {
     CHECK(strstr(logbuf, "too many holder records near"), "a look past its cap was not logged");
 
     // more holders over several looks than the list keeps: logged, the list starts again and still answers. Group g's
-    // 60 holders open the window of a look from its first controller, 32 MiB above them; the groups are asked last to
+    // 60 holders open the window of a look from its first controller, 64 MiB above them; the groups are asked last to
     // first, so no look has kept the controller asked for (a look keeps the first holders of the next group too).
     const uint64_t groups = 5, per = 60, at = BASE + 2 * MIB, step = 256 << 10;
     for (uint64_t g = 0; g < groups; g++)
-        for (uint64_t i = 0; i < per; i++) holder(at + g * step + i * 0x1000, at + 32 * MIB + g * step + i * 8, npc);
+        for (uint64_t i = 0; i < per; i++) holder(at + g * step + i * 0x1000, at + 64 * MIB + g * step + i * 8, npc);
     player_model_counts();
-    for (uint64_t g = groups; g-- > 0;) CHECK(ask(at + 32 * MIB + g * step) == PLAYER_MODEL_NO, "group %d: answered wrong", (int)g);
+    for (uint64_t g = groups; g-- > 0;) CHECK(ask(at + 64 * MIB + g * step) == PLAYER_MODEL_NO, "group %d: answered wrong", (int)g);
     c = player_model_counts();
     CHECK(c.looks == groups, "%u looks for %d groups", c.looks, (int)groups);
     CHECK(strstr(logbuf, "holder records kept: the list starts again"), "a full list was not logged");
     c = player_model_counts();
     CHECK(c.holders > 0 && c.holders < 256, "after the list started again: %u holders", c.holders);
-    CHECK(ask(at + 32 * MIB) == PLAYER_MODEL_NO, "group 0 after the list started again: answered wrong");
+    CHECK(ask(at + 64 * MIB) == PLAYER_MODEL_NO, "group 0 after the list started again: answered wrong");
 
     // A model freed without clearing its holder, and another model built at its controller's address: the old holder
     // stays in the list for LIST_KEEP_NS (1 s); a later question looks, finds two holders and answers not known.
@@ -197,11 +197,11 @@ int main(void) {
     // The same, met by a look for another controller that finds the new holder and not the old one: the list's entry
     // for the old one goes at once, before its second is up.
     now_ns += 10000 * MS;
-    uint64_t moved = BASE + 22 * MIB + 0x10, other = BASE + 62 * MIB + 0x10;
+    uint64_t moved = BASE + 22 * MIB + 0x10, other = BASE + 90 * MIB + 0x10;
     holder(BASE + 20 * MIB, moved, request("myAvatar", VTBL));
     CHECK(ask(moved) == PLAYER_MODEL_YES, "the player's model before it is freed: not the player's");
-    holder(BASE + 52 * MIB, moved, request("presetpc0013", VTBL));   // 30 MiB from moved; 32 MiB above the old holder
-    holder(BASE + 63 * MIB, other, request("presetpc0014", VTBL));   // a look from other reaches down to 30 MiB
+    holder(BASE + 88 * MIB, moved, request("presetpc0013", VTBL));   // 66 MiB above moved; 68 MiB above the old holder
+    holder(BASE + 91 * MIB, other, request("presetpc0014", VTBL));   // a look from other reaches down to 26 MiB
     player_model_counts();
     CHECK(ask(other) == PLAYER_MODEL_NO, "another model near the new holder: answered wrong");
     c = player_model_counts();
@@ -214,7 +214,7 @@ int main(void) {
     // A controller not known is not looked for again for 100 ms. Another controller still gets its look, a holder
     // another look finds within the 100 ms answers at once, and answers from the list are not held back.
     now_ns += 10000 * MS;
-    uint64_t lone = BASE + 66 * MIB + 0x10, lone2 = BASE + 67 * MIB + 0x10, beside = BASE + 69 * MIB + 0x10;
+    uint64_t lone = BASE + 100 * MIB + 0x10, lone2 = BASE + 101 * MIB + 0x10, beside = BASE + 104 * MIB + 0x10;
     player_model_counts();
     for (int i = 0; i < 3; i++) CHECK(ask(lone) == PLAYER_MODEL_UNKNOWN, "no holder, question %d: answered", i);
     c = player_model_counts();
@@ -228,8 +228,8 @@ int main(void) {
     CHECK(ask(lone) == PLAYER_MODEL_UNKNOWN, "no holder, 101 ms later: answered");
     c = player_model_counts();
     CHECK(c.looks == 1 && c.unknowns == 0, "101 ms later: %u looks, %u without a look", c.looks, c.unknowns);
-    holder(BASE + 68 * MIB, lone, request("myAvatar", VTBL));
-    holder(BASE + 69 * MIB + 0x1000, beside, request("presetpc0015", VTBL));
+    holder(BASE + 102 * MIB, lone, request("myAvatar", VTBL));
+    holder(BASE + 104 * MIB + 0x1000, beside, request("presetpc0015", VTBL));
     CHECK(ask(beside) == PLAYER_MODEL_NO, "a model beside it: answered wrong");
     CHECK(ask(lone) == PLAYER_MODEL_YES, "its holder found by another look within the 100 ms: still not known");
     player_model_counts();
@@ -266,16 +266,50 @@ int main(void) {
     CHECK(c.looks == 1 && c.clashes == 0, "two holders that agree in one look: %u looks, %u controllers with two that differ", c.looks, c.clashes);
 
     // An entry another controller's look found, older than LIST_KEEP_NS, does not answer after a look that does not
-    // find its holder again (here: the holder is out of reach from its own controller, 33 MiB below it). The finder's
+    // find its holder again (here: the holder is out of reach from its own controller, 66 MiB below it). The finder's
     // look starts above the crowd of 70 holders, which would fill it.
     now_ns += 10000 * MS;
-    uint64_t remote = BASE + 71 * MIB + 0x10, finder = BASE + 42 * MIB + 0x20;
-    holder(BASE + 38 * MIB, remote, request("myAvatar", VTBL));
-    holder(BASE + 42 * MIB, finder, request("presetpc0016", VTBL));
+    uint64_t remote = BASE + 141 * MIB + 0x10, finder = BASE + 76 * MIB + 0x20;
+    holder(BASE + 75 * MIB, remote, request("myAvatar", VTBL));
+    holder(BASE + 76 * MIB, finder, request("presetpc0016", VTBL));
     CHECK(ask(finder) == PLAYER_MODEL_NO, "the model whose look finds the far holder: answered wrong");
     CHECK(ask(remote) == PLAYER_MODEL_YES, "a far holder found by another look, within its second: not the player's");
     now_ns += 1001 * MS;
     CHECK(ask(remote) == PLAYER_MODEL_UNKNOWN, "a far holder found by another look more than a second ago: answered");
+
+    // The tag word's top two bytes vary in the game (0x3f7f, 0x3f80, 0x0404 were read in holders of "cockpit_myAvatar"
+    // and of the creator's preview models): such a holder is found and still holds when those bytes change. A word whose
+    // low six bytes differ is no holder.
+    now_ns += 10000 * MS;
+    uint64_t marked = BASE + 24 * MIB + 0x10, marked_page = BASE + 26 * MIB + 0x7000, other_tag = BASE + 28 * MIB + 0x10;
+    holder(marked_page, marked, request("cockpit_myAvatar", VTBL));
+    put64(marked_page + 0xb30, 0x3f7f010100000008ull);
+    holder(BASE + 29 * MIB, other_tag, request("myAvatar", VTBL));
+    put64(BASE + 29 * MIB + 0xb30, 0x3f7f010100000002ull);
+    CHECK(ask(marked) == PLAYER_MODEL_YES, "a holder with 0x3f7f in its tag word's top bytes: not the player's");
+    put64(marked_page + 0xb30, 0x0404010100000008ull);
+    player_model_counts();
+    CHECK(ask(marked) == PLAYER_MODEL_YES, "the top bytes changed within its second: not the player's");
+    c = player_model_counts();
+    CHECK(c.looks == 0, "the top bytes changed within its second: %u looks", c.looks);
+    CHECK(ask(other_tag) == PLAYER_MODEL_UNKNOWN, "a word ending in 0x0101_00000002 was taken for a holder");
+
+    // The window: from 64 MiB below a controller's page up to (not including) 128 MiB above it, where the holders were
+    // measured. Each question comes 2 s after the last, so it looks again instead of answering from an older look.
+    struct { uint64_t ctl, holder_page; int answer; const char *what; } edge[] = {
+        {BASE + 142 * MIB + 0x410, BASE + 78 * MIB - 0x1000, PLAYER_MODEL_UNKNOWN, "one page past 64 MiB below"},
+        {BASE + 141 * MIB + 0x410, BASE + 71 * MIB, PLAYER_MODEL_UNKNOWN, "70 MiB below"},
+        {BASE + 7 * MIB + 0x410, BASE + 135 * MIB, PLAYER_MODEL_UNKNOWN, "128 MiB above"},
+        {BASE + 143 * MIB + 0x410, BASE + 79 * MIB, PLAYER_MODEL_YES, "64 MiB below"},
+        {BASE + 140 * MIB + 0x410, BASE + 95 * MIB, PLAYER_MODEL_YES, "45 MiB below, as on Linux"},
+        {BASE + 5 * MIB + 0x410, BASE + 105 * MIB, PLAYER_MODEL_YES, "100 MiB above"},
+        {BASE + 6 * MIB + 0x410, BASE + 134 * MIB - 0x1000, PLAYER_MODEL_YES, "the last page below 128 MiB above"},
+    };
+    for (int i = 0; i < 7; i++) holder(edge[i].holder_page, edge[i].ctl, request("myAvatar", VTBL));
+    for (int i = 0; i < 7; i++) {
+        now_ns += 2000 * MS;
+        CHECK(ask(edge[i].ctl) == edge[i].answer, "a holder %s: answered %d", edge[i].what, ask(edge[i].ctl));
+    }
 
     printf("%s player_model: %d failures\n", failures ? "FAIL" : "ok", failures);
     return failures != 0;

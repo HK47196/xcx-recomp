@@ -66,6 +66,9 @@ jobs:
           C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed make mingw-w64-ucrt-x86_64-gcc"
       - run: python tools/build_hactool.py
       - run: python tools/build_xlate.py
+      - run: python tools/build_builder.py
+      - run: python -m pip install -r tools/requirements-installer.txt   # for the next line
+      - run: python tests/xcx_builder_test.py -v   # the xcx-builder this package ships
       - run: python tools/make_release.py --out build/release/XCX-Setup --zip build/release/${{ env.PACKAGE }}
       - uses: actions/upload-artifact@v7
         with:
@@ -101,11 +104,19 @@ jobs:
         with:
           path: ${{ steps.keys.outputs.dl-linux-paths }}
           key: dl-${{ runner.os }}-${{ steps.keys.outputs.dl-linux }}
+      - run: python tools/build_builder.py
+      - run: python -m pip install -r tools/requirements-installer.txt   # for the next line
+      - run: python tests/xcx_builder_test.py -v   # the xcx-builder this package ships
       - uses: ./.github/actions/software-vulkan
-      - run: sudo apt-get install -y make pkg-config
+      # glslang-tools compiles the shaders of libffx_fsr3_vk.so (tools/fsr3lib/build.py), spirv-tools checks each of them
+      - run: sudo apt-get install -y make pkg-config glslang-tools spirv-tools
       - run: >-
           xvfb-run -a python tools/make_release_linux.py --out build/release/XCX-Setup-linux
           --appimage build/release/${{ env.PACKAGE }} --tarball build/release/${{ env.TARBALL }}
+      # The FSR 3.1 library just built upscales known pictures on lavapipe (software-vulkan above; a runner has no GPU,
+      # so it is the one device), before anything is uploaded
+      - run: python tools/make_release_linux.py --out build/release/XCX-Setup-linux --check-fsr3-lib
+        timeout-minutes: 10
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.PACKAGE }}

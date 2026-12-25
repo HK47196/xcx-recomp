@@ -45,7 +45,8 @@ typedef enum {
     UI_MENU_ANISO, UI_MENU_ANISO_DESC, UI_MENU_ANISO_GAME, UI_MENU_ANISO_2X, UI_MENU_ANISO_4X, UI_MENU_ANISO_8X,
     UI_MENU_ANISO_16X,
     UI_MENU_UPSCALER, UI_MENU_UPSCALER_DESC, UI_MENU_UPSCALER_FSR, UI_MENU_UPSCALER_BILINEAR, UI_MENU_UPSCALER_DLSS,
-    UI_MENU_UPSCALER_FSR4, UI_MENU_UPSCALER_RCAS,
+    UI_MENU_UPSCALER_FSR4, UI_MENU_UPSCALER_FSR3, UI_MENU_UPSCALER_RCAS,
+    UI_MENU_UPSCALER_OFF_NGX, UI_MENU_UPSCALER_OFF_LIBRARY, UI_MENU_UPSCALER_OFF_FOREIGN, UI_MENU_UPSCALER_OFF_LOG,
     UI_MENU_PICTURE_FIT, UI_MENU_PICTURE_FIT_DESC, UI_MENU_PICTURE_FIT_KEEP, UI_MENU_PICTURE_FIT_STRETCH,
     UI_MENU_WORLD_GROUP,      // group heading over the world detail rows of the Graphics tab
     UI_MENU_EFFECTS_GROUP,    // group heading over the effect rows of the Graphics tab
@@ -55,11 +56,13 @@ typedef enum {
     UI_MENU_BOKEH, UI_MENU_BOKEH_DESC, UI_MENU_BOKEH_HORIZON, UI_MENU_BOKEH_VISTA, UI_MENU_BOKEH_PORTRAIT,
     UI_MENU_BOKEH_SKY, UI_MENU_BOKEH_SKY_DESC, UI_MENU_BOKEH_SKY_SHARP, UI_MENU_BOKEH_SKY_SOFT,
     UI_MENU_BOKEH_CLOUDS, UI_MENU_BOKEH_CLOUDS_DESC, UI_MENU_BOKEH_CLOUDS_SHARP, UI_MENU_BOKEH_CLOUDS_SOFT,
+    UI_MENU_WATER_REFL, UI_MENU_WATER_REFL_DESC, UI_MENU_WATER_REFL_INLAND, UI_MENU_WATER_REFL_ALL,   // Effects: Water reflections (Off / Lakes and rivers / All water)
     UI_MENU_SIM_ONLINE_GROUP,  // group heading over the Game tab's simulated online rows
     UI_MENU_SIM_ONLINE, UI_MENU_SIM_ONLINE_DESC,   // the Online mode row
     UI_MENU_ONLINE_OFF, UI_MENU_ONLINE_SIMULATED, UI_MENU_ONLINE_COOP, UI_MENU_ONLINE_HYBRID, UI_MENU_ONLINE_SOON,
     UI_MENU_SIM_ACTIVITY, UI_MENU_SIM_ACTIVITY_DESC, UI_MENU_SIM_ACTIVITY_QUIET, UI_MENU_SIM_ACTIVITY_STEADY,
     UI_MENU_SIM_ACTIVITY_LIVELY, UI_MENU_SIM_ACTIVITY_OFF, UI_MENU_SIM_COOP_NOTE,
+    UI_MENU_COOP_PLAYERS, UI_MENU_COOP_PLAYERS_DESC, UI_MENU_COOP_PLAYERS_NOTE,
     UI_MENU_GRASS, UI_MENU_GRASS_DESC, UI_MENU_GRASS_ORIGINAL, UI_MENU_GRASS_15, UI_MENU_GRASS_2, UI_MENU_GRASS_3,
     UI_MENU_GRASS_FAR, UI_MENU_GRASS_FAR_DESC, UI_MENU_GRASS_FAR_FULL, UI_MENU_GRASS_FAR_LIGHTER, UI_MENU_GRASS_FAR_ORIGINAL,
     UI_MENU_GRASS_BEND, UI_MENU_GRASS_BEND_DESC,
@@ -78,9 +81,9 @@ typedef enum {
 
     // Game
     UI_MENU_FRAME_QUEUE, UI_MENU_FRAME_QUEUE_DESC,
-    UI_MENU_FPS_LIMIT, UI_MENU_FPS_LIMIT_DESC, UI_MENU_FPS_30, UI_MENU_FPS_40, UI_MENU_FPS_45, UI_MENU_FPS_60, UI_MENU_FPS_90,
-    UI_MENU_FPS_120, UI_MENU_FPS_144,
-    UI_MENU_FPS_DISPLAY, UI_MENU_FPS_DISPLAY_HZ,
+    UI_MENU_FPS_LIMIT, UI_MENU_FPS_LIMIT_DESC, UI_MENU_FPS_30, UI_MENU_FPS_40, UI_MENU_FPS_45, UI_MENU_FPS_60,
+    UI_MENU_FPS_72, UI_MENU_FPS_80, UI_MENU_FPS_90, UI_MENU_FPS_120, UI_MENU_FPS_144,
+    UI_MENU_FPS_DISPLAY, UI_MENU_FPS_DISPLAY_HZ, UI_MENU_FPS_UNLOCK_OFF,
     UI_MENU_CUTSCENE_FPS, UI_MENU_CUTSCENE_FPS_DESC, UI_MENU_CUTSCENE_30, UI_MENU_CUTSCENE_MIXED, UI_MENU_CUTSCENE_LIMIT,
     UI_MENU_REALTIME, UI_MENU_REALTIME_DESC,
     UI_MENU_CLOTH_REALTIME, UI_MENU_CLOTH_REALTIME_DESC,
@@ -88,9 +91,10 @@ typedef enum {
     UI_MENU_GAME_LANG, UI_MENU_GAME_LANG_DESC, UI_MENU_GAME_LANG_AUTO,
     UI_MENU_VOICE_LANG, UI_MENU_VOICE_LANG_DESC, UI_MENU_VOICE_JA, UI_MENU_VOICE_EN,
     UI_MENU_BATTLE_MUSIC, UI_MENU_BATTLE_MUSIC_DESC, UI_MENU_BATTLE_MUSIC_BIG,
+    UI_MENU_OVERDRIVE_MUSIC, UI_MENU_OVERDRIVE_MUSIC_DESC, UI_MENU_OVERDRIVE_MUSIC_KEEP,
     UI_MENU_OPERATION_MODE, UI_MENU_OPERATION_MODE_DESC, UI_MENU_MODE_DOCKED, UI_MENU_MODE_HANDHELD,
     UI_MENU_DAY_NIGHT_GROUP, UI_MENU_DAY_LENGTH, UI_MENU_DAY_LENGTH_DESC, UI_MENU_DAY_ORIGINAL, UI_MENU_DAY_STOPPED, UI_MENU_DAY_STEP,
-    UI_MENU_NEEDS_GAME_200, UI_MENU_DAY_NO_CLOCK,
+    UI_MENU_NEEDS_GAME_200, UI_MENU_NEEDS_GAME_121, UI_MENU_DAY_NO_CLOCK,
     UI_MENU_DAWN_DUSK, UI_MENU_DAWN_DUSK_DESC, UI_MENU_DAWN_DUSK_SMOOTHED, UI_MENU_DAWN_DUSK_EXTENDED,
     UI_MENU_DARK_NIGHTS, UI_MENU_DARK_NIGHTS_DESC, UI_MENU_DARK_NIGHTS_DARKER, UI_MENU_DARK_NIGHTS_DARKEST,
     UI_MENU_BATTLE_GROUP, UI_MENU_BATTLE_RESULTS, UI_MENU_BATTLE_RESULTS_DESC, UI_MENU_BATTLE_RESULTS_STREAMLINED,
@@ -157,7 +161,7 @@ typedef enum {
 
     // Language names, each in its own language and the same in every row (game language and menu language lists)
     UI_MENU_LANGNAME_EN, UI_MENU_LANGNAME_JA, UI_MENU_LANGNAME_FR, UI_MENU_LANGNAME_DE, UI_MENU_LANGNAME_IT,
-    UI_MENU_LANGNAME_ES, UI_MENU_LANGNAME_NL, UI_MENU_LANGNAME_PT, UI_MENU_LANGNAME_RU, UI_MENU_LANGNAME_ZH_HANS,
+    UI_MENU_LANGNAME_ES, UI_MENU_LANGNAME_NL, UI_MENU_LANGNAME_PT, UI_MENU_LANGNAME_ZH_HANS,
     UI_MENU_LANGNAME_ZH_HANT, UI_MENU_LANGNAME_KO,
 
     // Advanced
@@ -211,6 +215,7 @@ typedef enum {
     UI_MENU_FLIGHT, UI_MENU_FLIGHT_DESC,
     UI_MENU_FLIGHT_SPIKE_MS, UI_MENU_FLIGHT_SPIKE_MS_DESC,
     UI_MENU_FREEZE_REPORT, UI_MENU_FREEZE_REPORT_DESC,
+    UI_MENU_MOD_AUTHOR, UI_MENU_MOD_AUTHOR_DESC,
     UI_MENU_INPUT_RECORD, UI_MENU_INPUT_RECORD_DESC,
     UI_MENU_OPEN_LOG, UI_MENU_OPEN_LOG_DESC,
     UI_MENU_COPY_INFO, UI_MENU_COPY_INFO_DESC, UI_MENU_COPY_INFO_DONE,
@@ -239,7 +244,7 @@ typedef enum {
     UI_MENU_OV_FMT_FSR,       // "AMD FSR 1, sharpness %d%%"
     UI_MENU_OV_FMT_RCAS,      // "Bilinear + sharpen, sharpness %d%%"
     UI_MENU_OV_SCALE_NONE, UI_MENU_OV_SCALE_BILINEAR,
-    // the Upscaler line: DLAA (DLSS at the game resolution), no temporal upscaler, and DLSS or FSR 4 waiting for a restart
+    // the Upscaler line: DLAA (DLSS at the game resolution), no temporal upscaler, and DLSS or FSR 3/4 waiting for a restart
     UI_MENU_OV_UPSCALER, UI_MENU_OV_TUP_DLAA, UI_MENU_OV_TUP_OFF,
     UI_MENU_OV_FMT_TUP_PENDING,   // "%s (%s after restart)": the one running, then the one chosen
     UI_MENU_LAST_ID = UI_MENU_OV_FMT_TUP_PENDING,
@@ -251,7 +256,7 @@ typedef enum {
     UI_MODS_STATUS_RULES_LEFT_OUT,        // a mod.json's "logic" has an error (runtime/mod_rules.c, left_out_lines)
     UI_MODS_STATUS_RULES_LEFT_OUT_RULE,   // the same, in its rule %d
     UI_MODS_LIBRARY, UI_MODS_LOADING, UI_MODS_DOWNLOADING, UI_MODS_WORKING, UI_MODS_REFRESH, UI_MODS_INSTALL,
-    UI_MODS_UPDATE, UI_MODS_REMOVE, UI_MODS_REMOVE_CONFIRM, UI_MODS_BUILTIN, UI_MODS_ON, UI_MODS_STATE_AVAILABLE, UI_MODS_STATE_ON,
+    UI_MODS_UPDATE, UI_MODS_REMOVE, UI_MODS_REMOVE_CONFIRM, UI_MODS_BUILTIN, UI_MODS_ON, UI_MODS_STATE_AVAILABLE, UI_MODS_STATE_ON, UI_MODS_STATE_LUA_LIMIT,
     UI_MODS_STATE_OFF, UI_MODS_STATE_UPDATE, UI_MODS_NEEDS, UI_MODS_NEEDS_BAD, UI_MODS_NUMBERED,
     UI_MODS_NOT_APPLIED, UI_MODS_WRONG_VERSION, UI_MODS_VERSIONS_BAD, UI_MODS_VARIANTS_BAD, UI_MODS_NOTICE_ONE, UI_MODS_NOTICE_MANY,
     UI_MODS_NOTICE_MOVED, UI_MODS_BY,
@@ -278,7 +283,7 @@ typedef enum {
     UI_MODS_MERGE_NOW, UI_MODS_MERGE_NOW_DESC, UI_MODS_MERGING, UI_MODS_MERGES_NEXT, UI_MODS_MERGES_NEXT_NONE,
     UI_MODS_MERGES_START, UI_MODS_MERGE_AUTO, UI_MODS_MERGE_AUTO_DESC,
     UI_MODS_PRIORITY_OF, UI_MODS_DETAILS_HINT, UI_MODS_DETAILS_NONE, UI_MODS_UNDO, UI_MODS_UNDO_DESC, UI_MODS_RESTART,
-    UI_MODS_RESTART_CONFIRM, UI_MODS_RESTART_YES, UI_MODS_RESTART_NO, UI_MODS_RESTART_FAILED, UI_MODS_LIST_WRITE_FAILED,
+    UI_MODS_RESTART_CONFIRM, UI_MODS_RESTART_YES, UI_MODS_RESTART_NO, UI_MODS_RESTART_FAILED, UI_MODS_LIST_WRITE_FAILED, UI_MODS_AUTHOR_MODE,
     UI_MODS_CHANGED_UPDATED, UI_MODS_CHANGED_ON,
     UI_CHEATS_LIST, UI_CHEATS_LIST_DESC, UI_CHEATS_LIST_BUILTIN, UI_CHEATS_LIST_FILES,
     UI_CHEATS_CHEST_NOTE,
@@ -296,6 +301,10 @@ typedef enum {
     UI_NATIVE_JOIN_CODE_PROMPT,
     // The in-squad details screen's timer label when the add-on sends none (it must fit the label's 13 bytes)
     UI_NATIVE_IN_SQUAD_LABEL,
+    // The co-op add-on's words on the game's squad screens (runtime/coop_addon.c), in the game's language: the failure
+    // window's text, the two toasts, the details screen's label and its field's text for a copied passcode. Each must
+    // fit the row it borrows in that language (runtime/message_text.h; tests/native_ui/message_text_test.c checks it).
+    UI_COOP_SQUAD_FULL, UI_COOP_REMOVED, UI_COOP_ENDED, UI_COOP_PLAYERS, UI_COOP_COPIED,
     UI_MENU_UI_FIT, UI_MENU_UI_FIT_DESC,
     // In-game updates (runtime/ui/update_ui.cpp). Menu text: the title strip's version plate, the update window, the
     // Game tab's row.
@@ -312,17 +321,57 @@ typedef enum {
     UI_UPD_IMPORTANT_NOTE,    // "%s fixes an important problem": %s the newest release since yours marked critical
     UI_UPD_HINT_SELECT, UI_UPD_HINT_CLOSE, UI_UPD_HINT_SCROLL,
     UI_UPD_GROUP, UI_UPD_CHECK, UI_UPD_CHECK_DESC, UI_UPD_DAILY, UI_UPD_LAUNCHER_NOTE,
+    // the update window's download and switch (runtime/update_get.c)
+    UI_UPD_GET, UI_UPD_GET_AGAIN,   // the Update button; after a failure
+    UI_UPD_DOWNLOADING,       // "Downloading: %.0f of %.0f MB"
+    UI_UPD_VERIFYING, UI_UPD_UNPACKING, UI_UPD_CANCEL,
+    UI_UPD_READY,             // "%s is ready: it installs when you quit."
+    UI_UPD_RESTART, UI_UPD_DROP, UI_UPD_SAVES_NOTE, UI_UPD_STOPPED,
+    UI_UPD_ERR_OFFLINE, UI_UPD_ERR_DOWNLOAD, UI_UPD_ERR_CHECKSUM,
+    UI_UPD_ERR_DISK,          // "%.1f GB" the room needed
+    UI_UPD_ERR_WRITE, UI_UPD_ERR_DAMAGED,
+    UI_UPD_LAST_FAILED, UI_UPD_LAST_NEEDS_FILES,   // "%s" the version the last update was for
+    // the background build and going back (runtime/update_get.c upg_stage_*, upg_rollback_*)
+    UI_UPD_BUILDING,          // "Building %s: %.0f%%": the bar while it builds
+    UI_UPD_BUILD_PAUSES, UI_UPD_BUILD_WAITING,   // at the title; "%s ... (%.0f%% done)" paused in the world
+    UI_UPD_BUILD_KEEP, UI_UPD_BUILD_KEEP_NOTE, UI_UPD_BUILD_PAUSE,
+    UI_UPD_STAGED,            // "%s is built: ..."
+    UI_UPD_BUILD_FAILED, UI_UPD_SWAP_NOTE,
+    UI_UPD_ROLLBACK,          // "Go back to %s"
+    UI_UPD_ROLLBACK_NOTE, UI_UPD_KEPT,
+    UI_UPD_PLATE_KEPT,        // "%s kept": the plate after an update that kept the old version
+    UI_UPD_TITLE_KEPT,        // the window's title when only going back is offered
+    UI_UPD_KEPT_ABOUT,        // its text: "%s" the installed version, "%s" the kept one
+    // The status window (nothing newer): its title, the status lines, the failure reasons, Check now, "5 min ago"
+    UI_UPD_ST_TITLE,
+    UI_UPD_ST_CURRENT,        // "Up to date · checked %s": %s is a UI_UPD_AGO_* text
+    UI_UPD_ST_CHECKING, UI_UPD_ST_NEVER,
+    UI_UPD_ST_FAILED,         // "The last check failed (%s)": %s when (UI_UPD_AGO_*)
+    UI_UPD_ST_LAST_GOOD,      // "Last successful check: %s"
+    UI_UPD_ST_SKIPPED,        // "You skipped %s": the newer release's version, under "Up to date"
+    UI_UPD_ST_OFF,
+    UI_UPD_ST_OFF_HINT,       // "Turn it on in the %s tab: %s.": the Game tab's name, then the row's (UI_UPD_CHECK)
+    UI_UPD_WHY_OFFLINE, UI_UPD_WHY_GITHUB, UI_UPD_WHY_RATE, UI_UPD_WHY_LIST, UI_UPD_WHY_LOCAL,
+    UI_UPD_CHECK_NOW,
+    UI_UPD_CHECK_NOW_WAIT,    // "Check now (%d s)": the seconds until it can be pressed again
+    UI_UPD_AGO_NOW, UI_UPD_AGO_MIN, UI_UPD_AGO_HOURS, UI_UPD_AGO_DAY, UI_UPD_AGO_DAYS,   // %d: minutes, hours, days
     // The title screen's card: drawn in the game, so in the game's language (ui_text), every game language.
     UI_UPD_CARD_KIND,         // the kind label at the card's top right
     UI_UPD_CARD_TITLE,        // "XCX Recomp %s is out"
     UI_UPD_CARD_PRESS,        // "Press %s to see what's new": %s is where the F1 cap (a pad: Minus and Plus) is drawn
     UI_UPD_CARD_IMPORTANT,    // the second line for a release marked critical
+    UI_UPD_CARD_READY, UI_UPD_CARD_READY_LINE, UI_UPD_CARD_READY_PRESS,   // the card when the background build is done
+    // What's new (runtime/ui/update_ui.cpp upd_ui_whats_new): menu text, the window over F1 and the Game tab's row
+    UI_WN_TITLE,              // "What's new in %s": the window's title tab
+    UI_WN_TRY,                // a highlight's button and the footer hint: opens F1 on the setting it adds
+    UI_WN_THANKS,             // "Thanks to the people who made %s": over the release's contributors
+    UI_WN_ROW, UI_WN_ROW_DESC,
     UI_TEXT_COUNT
 } UiTextId;
 
 // UTF-8 text for id in the language of ov_language(); English when the catalog has no row for that language.
 const char *ui_text(UiTextId id);
-// The same for an explicit catalog language ("en", "ja", "fr", "de", "it", "es", "nl", "pt", "ru", "zh-Hans",
+// The same for an explicit catalog language ("en", "ja", "fr", "de", "it", "es", "nl", "pt", "zh-Hans",
 // "zh-Hant", "ko"); an empty entry gives the English text.
 const char *ui_text_in(const char *lang, UiTextId id);
 // 1 when the row of lang has its own text for id (no fallback to English), for the probe.

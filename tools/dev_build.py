@@ -37,8 +37,8 @@ Linux) unless it is a dev build itself, so renaming it back restores the release
 rest. Each build writes xcx-build.json beside the exe (and --install
 into the game folder): the commit, branch, changed and new source files, build time and the exe's SHA-256.
 
-There is no FidelityFX step: the library upscaler = fsr4 loads (installer/steps.py Ffx) is only in a game folder the
-setup made, where --install leaves it; for an exe elsewhere set XCX_FFX_LIB to it (docs/building.md).
+There is no FidelityFX step: the libraries upscaler = fsr4 and fsr3 load (installer/steps.py Ffx, Fsr3) are only in a
+game folder the setup made, where --install leaves them; for an exe elsewhere set XCX_FFX_LIB to one (docs/building.md).
 
 Stdlib only. The tools run with the checkout's tools/ and recomp/ first on sys.path, so a release's Python, whose
 ._pth names the release's own copies, runs this checkout's code.

@@ -1,7 +1,8 @@
 """Package a built xcx.exe into a folder that runs from anywhere: build/<version>-portable by default.
 
-The folder holds the exe, its DLLs, the shader translator (NativeAOT: no .NET), the RomFS index and patches, the
-extracted ExeFS (the game code the exe loads), the shared fonts, the prepared shader and pipeline files. There is
+The folder holds the exe, its DLLs, the shader translator (NativeAOT: no .NET), the RomFS index (and optional
+romfs-patches), the extracted ExeFS (the game code the exe loads), the shared fonts, the prepared shader and pipeline
+files. There is
 no config file: xcx.exe finds the exefs, romfs, profile and shared-fonts folders next to itself. Without --with-romfs
 the 16 GB RomFS image stays out; copy build/extracted/<version>/romfs/romfs.bin to <folder>/romfs/ or set XCX_ROMFS
 (a path, relative ones to the exe's folder).
@@ -9,8 +10,8 @@ the 16 GB RomFS image stays out; copy build/extracted/<version>/romfs/romfs.bin 
 The folder contains game code and data derived from the game: for your own machines only, never publish or share it.
 Saves go to <folder>/profile.
 
-    .venv/Scripts/python tools/package_build.py [--version v121] [--build build/v121] [--exe PATH/xcx.exe]
-                                                [--out build/v121-portable] [--with-romfs] [--no-shader-cache]
+    .venv/Scripts/python tools/package_build.py [--version upd] [--build build/upd] [--exe PATH/xcx.exe]
+                                                [--out build/upd-portable] [--with-romfs] [--no-shader-cache]
 """
 import argparse
 import os
@@ -50,7 +51,7 @@ def size_of(path):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument('--version', default='v121', help='game version (v121 or v143): the defaults below follow it')
+    ap.add_argument('--version', default='upd', help='game version (default upd): the defaults below follow it')
     ap.add_argument('--build', type=Path, help='build dir with the prepared state (default build/<version>)')
     ap.add_argument('--exe', type=Path, help='xcx.exe to package (default: <build>/xcx.exe); its DLLs are taken from --build')
     ap.add_argument('--xlate', type=Path, default=ROOT / 'build' / 'xlate' / f'xcx_xlate{EXE}')
@@ -68,7 +69,7 @@ def main():
     fonts = a.extracted.resolve().parent / 'firmware' / 'shared-fonts'
     exefs = a.extracted.resolve() / 'exefs'
     romfs = a.extracted.resolve() / 'romfs' / 'romfs.bin'
-    need = [exe, a.xlate, exefs, fonts, build / 'romfs-patches'] + [build / d for d in DLLS] + [build / 'romfs-index.bin']
+    need = [exe, a.xlate, exefs, fonts] + [build / d for d in DLLS] + [build / 'romfs-index.bin']
     if a.with_romfs:
         need.append(romfs)
     missing = [str(p) for p in need if not p.exists()]
@@ -92,7 +93,12 @@ def main():
             copy(build / f, out / f)
         else:
             print(f'package_build: {f} not in {build}, skipped')
-    n = copy_tree(build / 'romfs-patches', out / 'romfs-patches')
+    n = 0
+    dst_patches = out / 'romfs-patches'
+    if dst_patches.exists():
+        shutil.rmtree(dst_patches)
+    if (build / 'romfs-patches').is_dir():
+        n += copy_tree(build / 'romfs-patches', dst_patches)
     n += copy_tree(exefs, out / 'exefs')
     n += copy_tree(fonts, out / 'shared-fonts')
     if not a.no_shader_cache and (build / 'shader-cache').is_dir():

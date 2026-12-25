@@ -26,6 +26,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the run of its previous one. A run on master is never canceled: the next one
+# waits, and of several quick merges only the newest is kept waiting (as in pr-checks.yml).
+concurrency:
+  group: mod-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     strategy:
@@ -37,6 +43,7 @@ jobs:
           - runner: windows-2025
             clang: C:\msys64\ucrt64\bin\clang.exe
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

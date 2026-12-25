@@ -86,15 +86,8 @@ class ModStrict(unittest.TestCase):
         b, rt = Path(cls.build.name), ROOT / 'runtime'
         plat = 'win32' if os.name == 'nt' else 'linux'
         libs = ['-lwinmm', '-lbcrypt'] if os.name == 'nt' else ['-lpthread', '-lm', '-ldl']
-        stub = []
-        if os.name != 'nt':   # linux.c's one SDL call, without an SDL3 package
-            (b / 'sdl/SDL3').mkdir(parents=True)
-            (b / 'sdl/SDL3/SDL_clipboard.h').write_text('#include <stdbool.h>\nbool SDL_SetClipboardText(const char *t);\n')
-            (b / 'sdl/stub.c').write_text('#include <SDL3/SDL_clipboard.h>\n'
-                                          'bool SDL_SetClipboardText(const char *t) { (void)t; return false; }\n')
-            stub = ['-I%s' % (b / 'sdl'), str(b / 'sdl/stub.c')]
         cls.exe = b / ('mod_strict_check' + ('.exe' if os.name == 'nt' else ''))
-        subprocess.run([clang(), '-std=gnu11', '-O1', '-Wall', '-I%s' % rt, '-I%s' % (rt / 'platform'), *stub,
+        subprocess.run([clang(), '-std=gnu11', '-O1', '-Wall', '-I%s' % rt, '-I%s' % (rt / 'platform'),
                         str(ROOT / 'tests/mod_strict_check.c'),
                         *(str(rt / f) for f in ('mod_strict.c', 'mod_state.c', 'mod_ids.c', 'bdat_merge.c', 'gimk_merge.c',
                                                 'platform/common.c', 'platform/%s.c' % plat)),

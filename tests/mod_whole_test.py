@@ -33,17 +33,10 @@ class ModWhole(unittest.TestCase):
         b, rt = Path(cls.build.name), ROOT / 'runtime'
         plat = 'win32' if os.name == 'nt' else 'linux'
         libs = ['-lwinmm', '-lbcrypt'] if os.name == 'nt' else ['-lpthread', '-lm', '-ldl']
-        stub = []
-        if os.name != 'nt':   # linux.c's one SDL call, without an SDL3 package
-            (b / 'sdl/SDL3').mkdir(parents=True)
-            (b / 'sdl/SDL3/SDL_clipboard.h').write_text('#include <stdbool.h>\nbool SDL_SetClipboardText(const char *t);\n')
-            (b / 'sdl/stub.c').write_text('#include <SDL3/SDL_clipboard.h>\n'
-                                          'bool SDL_SetClipboardText(const char *t) { (void)t; return false; }\n')
-            stub = ['-I%s' % (b / 'sdl'), str(b / 'sdl/stub.c')]
         cls.exe = b / ('mod_whole_check' + ('.exe' if os.name == 'nt' else ''))
         subprocess.run([clang(), '-std=gnu11', '-O1', '-Wall',
                         '-DFILE_PATCH_NO_SERVE', '-DXCX_MOD_PAGES_TESTING', '-I%s' % rt, '-I%s' % (rt / 'platform'),
-                        *stub, str(ROOT / 'tests/mod_whole_check.c'),
+                        str(ROOT / 'tests/mod_whole_check.c'),
                         *(str(rt / f) for f in ('mod_whole.c', 'mod_state.c', 'mod_ids.c', 'bdat_merge.c', 'gimk_merge.c',
                                                 'file_patch.c', 'mod_data_pages.c', 'mod_page.c', 'mod_settings.c',
                                                 'platform/common.c', 'platform/%s.c' % plat)),

@@ -33,7 +33,8 @@ class Folder:
     def run(self, *args):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            code = gc.main(['--dir', str(self.dir), '--changelog', str(self.changelog), *args])
+            code = gc.main(['--dir', str(self.dir), '--changelog', str(self.changelog),
+                            '--notes', str(self.changelog.with_name('release-notes.json')), *args])
         return code, out.getvalue(), err.getvalue()
 
     def __enter__(self):
@@ -46,10 +47,11 @@ class Folder:
 class GatherTest(unittest.TestCase):
     FILES = {
         '261.md': 'area: Graphics\n- A Bloom setting on the Graphics tab (#261, by TechnoOerba)\n',
-        '240.md': 'area: crashes\n\n- Crash when skipping the cutscene after the first New Game choice (#172)\n',
-        '212.md': 'area: Setup and install\n- Play from Setup (#212)\n- A Linux `.tar.gz` next to the AppImage.\n',
-        '230.md': 'area: Graphics\n- Fullscreen gets the whole monitor (#148)\n',
-        '276.md': 'area: Internal\n- A dev-only state setter (XCX_DEV_STATE)\n',
+        '240.md': 'area: crashes\n\n- Crash when skipping the cutscene after the first New Game choice (#240, #172)\n',
+        '212.md': 'area: Setup and install\n- Play from Setup (#212)\n- A Linux `.tar.gz` next to the AppImage (#212, by A, B)\n',
+        '230.md': 'area: Graphics\n- Fullscreen gets the whole monitor (#230, #148, by A and B)\n',
+        '276.md': 'area: Internal\n- A dev-only state setter (XCX_DEV_STATE) (#276)\n',
+        '280.md': 'area: Documentation\n- The Bloom page shows each amount (#280, by A)\n',
     }
 
     def test_groups_by_area_in_release_order(self):
@@ -58,19 +60,22 @@ class GatherTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(out, (
             '**Crashes**\n'
-            '- Crash when skipping the cutscene after the first New Game choice (#172)\n\n'
+            '- Crash when skipping the cutscene after the first New Game choice (#240, #172)\n\n'
             '**Graphics**\n'
-            '- Fullscreen gets the whole monitor (#148)\n'
+            '- Fullscreen gets the whole monitor (#230, #148, by A and B)\n'
             '- A Bloom setting on the Graphics tab (#261, by TechnoOerba)\n\n'
             '**Setup and install**\n'
             '- Play from Setup (#212)\n'
-            '- A Linux `.tar.gz` next to the AppImage.\n\n'
+            '- A Linux `.tar.gz` next to the AppImage (#212, by A, B)\n\n'
+            '<!-- Documentation, not for the release page:\n'
+            '- The Bloom page shows each amount (#280, by A)\n'
+            '-->\n\n'
             '<!-- Internal, not for the release page:\n'
-            '- A dev-only state setter (XCX_DEV_STATE)\n'
+            '- A dev-only state setter (XCX_DEV_STATE) (#276)\n'
             '-->\n'))
 
     def test_pr_order_is_numeric(self):
-        with Folder({'99.md': 'area: Mods\n- Ninety-nine.\n', '100.md': 'area: Mods\n- One hundred.\n'}) as f:
+        with Folder({'99.md': 'area: Mods\n- Ninety-nine (#99)\n', '100.md': 'area: Mods\n- One hundred (#100)\n'}) as f:
             _, out, _ = f.run()
         self.assertLess(out.index('Ninety-nine'), out.index('One hundred'))
 
@@ -95,8 +100,63 @@ class GatherTest(unittest.TestCase):
                        '007.md: the file name', '8.md: the brackets end the line'):
             self.assertIn(needle, err)
 
+    def test_own_number_is_first(self):
+        # the refused ending, and the one the error says to type
+        for bad, want in (('', '(#722, by <GitHub name>)'),
+                          (' (by s-ilent)', '(#722, by s-ilent)'),
+                          (' (#396, by A and B)', '(#722, #396, by A and B)'),
+                          (' (#690, #722, by A)', '(#722, #690, by A)'),
+                          (' (#7220, by A)', '(#722, #7220, by A)'),
+                          (' (#690)', '(#722, #690, by <GitHub name>)'),
+                          (' (722, by A)', '(#722, by A)'),
+                          (' (#722 by A)', '(#722, by A)'),
+                          (' (#722, by )', '(#722, by <GitHub name>)'),
+                          (' (#722, by A).', '(#722, by A)'),
+                          (' (#722, by A, #690)', '(#722, #690, by A)'),
+                          (' (by A and B, #396)', '(#722, #396, by A and B)'),
+                          (' (by #690, A)', '(#722, #690, by A)'),
+                          (' (fixes #690, by A)', '(#722, #690, by A)'),
+                          (' (#690 and #691, by A)', '(#722, #690, #691, by A)'),
+                          (' (PR #722; By A)', '(#722, by A)'),
+                          (' (#722, #722, by A)', '(#722, by A)'),
+                          (' (by A) (#722)', '(#722, by A)'),
+                          (' (by A) (#690)', '(#722, #690, by A)'),
+                          (' (#690) (#722, by A)', '(#722, #690, by A)'),
+                          (' (#690, 691, by A)', '(#722, #690, #691, by A)'),
+                          (' (XCX_DEV_STATE)', '(#722, by <GitHub name>)'),
+                          (' (sped up by 3x)', '(#722, by <GitHub name>)'),
+                          (' (#722, by A) and more', '(#722, by <GitHub name>)')):
+            with self.subTest(bad=bad), Folder({'722.md': f'area: Mods\n- A change{bad}\n'}) as f:
+                code, out, err = f.run('--check')
+                self.assertEqual((code, out), (1, ''))
+                self.assertIn('722.md: ', err)
+                self.assertIn(f': "{want}"', err)
+                self.assertEqual('never for a design issue' in err, want.count('#') > 1)
+                f.dir.joinpath('722.md').write_text(f'area: Mods\n- A change {want}\n', encoding='utf-8')
+                self.assertEqual(f.run('--check'), (0, '', ''))   # what the error says passes
+
+    def test_accepted_endings(self):
+        for good in ('(#722, by ulvvi)', '(#722, #690, by ulvvi and TechnoOerba)', '(#722, #690, #691, by A, B and C)',
+                     '(XCX_DEV_STATE) (#722, by A)', '(#722)', '(#722, #690)'):   # no "by": the maintainer's own lines
+            with self.subTest(good=good), Folder({'722.md': f'area: Mods\n- A change {good}\n'}) as f:
+                self.assertEqual(f.run('--check'), (0, '', ''))
+
+    def test_every_bad_line_of_a_file_is_named(self):
+        with Folder({'8.md': 'area: Mods\n- One (by A)\n- Two (by B)\n'}) as f:
+            err = f.run('--check')[2]
+        self.assertIn('8.md: ', err.splitlines()[1])
+        self.assertIn('"(#8, by A)"', err.splitlines()[0])
+        self.assertIn('"(#8, by B)"', err.splitlines()[1])
+
+    def test_released_sections_keep_their_older_endings(self):
+        old = '\n## 0.1.22 (2026-11-20)\n\n**Crashes**\n- No number (by A)\n- An issue (#3, by B)\n- Bare.\n'
+        with Folder({'5.md': 'area: Mods\n- Five (#5, by A)\n'}) as f:
+            f.changelog.write_text(gc.CHANGELOG_HEADER + old, encoding='utf-8')
+            self.assertEqual(f.run('--release', '0.1.23', '--date', '2026-12-01')[0], 0)
+            self.assertTrue(f.changelog.read_text(encoding='utf-8').endswith(old))
+
     def test_leading_zero_and_plain_name_cannot_count_twice(self):
-        with Folder({'7.md': 'area: Mods\n- Seven\n', '007.md': 'area: Mods\n- Seven again\n'}) as f:
+        with Folder({'7.md': 'area: Mods\n- Seven (#7)\n', '007.md': 'area: Mods\n- Seven again\n'}) as f:
             code, out, err = f.run()
         self.assertEqual((code, out), (1, ''))
         self.assertIn('007.md: the file name', err)
@@ -120,10 +180,10 @@ class GatherTest(unittest.TestCase):
     def test_check_passes_quietly(self):
         with Folder(self.FILES) as f:
             self.assertEqual(f.run('--check'), (0, '', ''))
-            self.assertEqual(len(list(f.dir.glob('*.md'))), 6)
+            self.assertEqual(len(list(f.dir.glob('*.md'))), 7)
 
     def test_bom_crlf_and_other_languages(self):
-        line = '- Русский — menu (#58)'
+        line = '- Русский — menu (#7, #58)'
         with Folder({}) as f:
             (f.dir / '7.md').write_bytes(('﻿area: Game and menus\r\n' + line + '\r\n').encode('utf-8'))
             code, out, _ = f.run()
@@ -138,23 +198,24 @@ class GatherTest(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertIn('**Graphics**', out)
             self.assertIn('<!-- Internal', out)
-            self.assertIn('deleted 5 changelog files', err)
+            self.assertIn('deleted 6 changelog files', err)
             self.assertEqual([p.name for p in f.dir.iterdir()], ['README.md'])
             text = f.changelog.read_text(encoding='utf-8')
         self.assertTrue(text.startswith(gc.CHANGELOG_HEADER))
         self.assertLess(text.index('## 0.1.23 (2026-12-01)'), text.index('## 0.1.22 (2026-11-20)'))
         self.assertIn('- Play from Setup (#212)\n', text)
-        self.assertIn('**Internal**\n- A dev-only state setter (XCX_DEV_STATE)\n', text)
+        self.assertIn('**Documentation**\n- The Bloom page shows each amount (#280, by A)\n\n'
+                      '**Internal**\n- A dev-only state setter (XCX_DEV_STATE) (#276)\n', text)
         self.assertNotIn('<!--', text)
 
     def test_release_creates_changelog(self):
-        with Folder({'5.md': 'area: Mods\n- Five.\n'}) as f:
+        with Folder({'5.md': 'area: Mods\n- Five (#5)\n'}) as f:
             f.run('--release', '0.2.0', '--date', '2027-01-02')
             text = f.changelog.read_text(encoding='utf-8')
-        self.assertEqual(text, gc.CHANGELOG_HEADER + '\n## 0.2.0 (2027-01-02)\n\n**Mods**\n- Five.\n')
+        self.assertEqual(text, gc.CHANGELOG_HEADER + '\n## 0.2.0 (2027-01-02)\n\n**Mods**\n- Five (#5)\n')
 
     def test_release_refuses_a_version_it_has(self):
-        with Folder({'5.md': 'area: Mods\n- Five.\n'}) as f:
+        with Folder({'5.md': 'area: Mods\n- Five (#5)\n'}) as f:
             f.changelog.write_text(gc.CHANGELOG_HEADER + '\n## 0.2.0 (2027-01-02)\n\n**Mods**\n- Old.\n',
                                    encoding='utf-8')
             before = f.changelog.read_text(encoding='utf-8')
@@ -165,14 +226,14 @@ class GatherTest(unittest.TestCase):
             self.assertTrue((f.dir / '5.md').exists())
 
     def test_bad_file_stops_release_before_any_change(self):
-        with Folder({'5.md': 'area: Mods\n- Five.\n', '6.md': 'area: Nope\n- Six.\n'}) as f:
+        with Folder({'5.md': 'area: Mods\n- Five (#5)\n', '6.md': 'area: Nope\n- Six.\n'}) as f:
             code, _, _ = f.run('--release', '0.2.0')
             self.assertEqual(code, 1)
             self.assertFalse(f.changelog.exists())
             self.assertTrue((f.dir / '5.md').exists())
 
     def test_bad_arguments(self):
-        with Folder({'5.md': 'area: Mods\n- Five.\n'}) as f:
+        with Folder({'5.md': 'area: Mods\n- Five (#5)\n'}) as f:
             for args in (['--date', '2027-01-02'], ['--release', 'v0.2.0']):
                 with self.assertRaises(SystemExit) as cm:
                     f.run(*args)
@@ -200,7 +261,7 @@ class SinceTest(unittest.TestCase):
 
     def test_new_since_a_tag(self):
         with Folder({'250.md': f'area: Graphics\n- {self.BLOOM} (#250)\n',
-                     '251.md': 'area: Mods\n- Older.\n'}) as f:
+                     '251.md': 'area: Mods\n- Older (#251)\n'}) as f:
             self.repo = f.dir.parent
             self.git('init', '-q')
             self.git('add', '.')
@@ -211,13 +272,13 @@ class SinceTest(unittest.TestCase):
             (f.dir / '250.md').unlink()
             (f.dir / '251.md').unlink()
             (f.dir / '280.md').write_text(f'area: Graphics\n- {self.BLOOM} (#280)\n', encoding='utf-8')
-            (f.dir / '281.md').write_text('area: Crashes\n- Committed.\n', encoding='utf-8')
+            (f.dir / '281.md').write_text('area: Crashes\n- Committed (#281)\n', encoding='utf-8')
             self.git('add', '-A')
             self.git('commit', '-q', '-m', 'two')
-            (f.dir / '282.md').write_text('area: Crashes\n- Untracked.\n', encoding='utf-8')
+            (f.dir / '282.md').write_text('area: Crashes\n- Untracked (#282)\n', encoding='utf-8')
             code, out, _ = f.run('--since', 'test-1')
             self.assertEqual(code, 0)
-            self.assertEqual(out, '**Crashes**\n- Committed.\n- Untracked.\n\n'
+            self.assertEqual(out, '**Crashes**\n- Committed (#281)\n- Untracked (#282)\n\n'
                                   f'**Graphics**\n- {self.BLOOM} (#280)\n')
             with self.assertRaises(SystemExit) as cm:
                 f.run('--since', 'no-such-tag')

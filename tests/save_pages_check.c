@@ -161,9 +161,25 @@ int main(void) {
     {
         enum { A = 0x4 };   // the game's confirm bit (main+0x666294 tests W20 for bits 2, 1 and 9)
         uint8_t *scene = calloc(1, SCENE_LOADING + 64);
+        memcpy(scene + 0xf1afc, &(uint32_t){0x36}, 4);
+        memcpy(scene + 0x121b08, (uint8_t[]){0, 0, 1, 0, 1, 0}, 6);   // a save was made, and the list is shown
+        for (int i = 0; i < 4; i++) scene[SCENE_ROWS + i * ROW_SIZE] = 4, scene[SCENE_ROWS + i * ROW_SIZE + 9] = 1;   // all loaded
         save_pages_set(0);
         uint32_t r = rt_save_pages_pad((uint64_t)(uintptr_t)scene, A | PAD_R);
         CHECK(r == 0 && save_pages_current() == 1, "R with A: the page changes and the game sees nothing: %#x page %d", r, save_pages_current());
+        CHECK(!memcmp(scene + 0x121b08, (uint8_t[]){1, 0, 1, 0, 0, 0}, 6),
+              "the page change sets the loading byte, clears the list byte and keeps the one that says a save was made");
+        // the row loader keeps its batch bit up until the last row's thumbnail is read, and the screen draws the rows only
+        // once it is down: a page change has to raise it, as the game does where it asks for rows
+        uint32_t batch;
+        memcpy(&batch, scene + 0xf1afc, 4);
+        CHECK(batch == 0x31, "the page change starts a load batch and keeps the loader's bits 3 and up: %#x", batch);
+        for (int i = 0; i < 4; i++) {
+            uint32_t state;
+            memcpy(&state, scene + SCENE_ROWS + i * ROW_SIZE, 4);
+            int valid = scene[SCENE_ROWS + i * ROW_SIZE + 9];
+            CHECK(state == (i ? 1u : 4u) && valid == !i, "row %d is %s: state %u valid %d", i, i ? "requested" : "left alone", state, valid);
+        }
         r = rt_save_pages_pad((uint64_t)(uintptr_t)scene, A);
         CHECK(r == A && save_pages_current() == 1, "A alone goes through: %#x", r);
         r = rt_save_pages_pad((uint64_t)(uintptr_t)scene, A | PAD_L | PAD_R);

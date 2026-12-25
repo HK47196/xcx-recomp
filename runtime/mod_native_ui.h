@@ -37,7 +37,7 @@ int mod_native_ui_details_status(const char *owner, const char *status); // 0 wh
 // The adapter says whether the details screen is open (details_status is accepted only then). Cleared by mod_native_ui_reset.
 void mod_native_ui_details_screen(int open);
 // What the last accepted report with details holds ("" and ONLINE_ADDON_MODE_DEFAULT for none); `version` changes whenever the status does.
-typedef struct { char passcode[ONLINE_ADDON_PASSCODE_MAX + 1], field[ONLINE_ADDON_FIELD_MAX + 1], label[ONLINE_ADDON_LABEL_MAX + 1], status[ONLINE_ADDON_STATUS_MAX + 1]; int mode; unsigned version; } ModNativeDetails;
+typedef struct { char passcode[ONLINE_ADDON_PASSCODE_MAX + 1], field[ONLINE_ADDON_FIELD_BYTES + 1], label[ONLINE_ADDON_LABEL_BYTES + 1], status[ONLINE_ADDON_STATUS_MAX + 1]; int mode; unsigned version; } ModNativeDetails;
 void mod_native_ui_details(ModNativeDetails *out);
 // A passcode: 1 to ONLINE_ADDON_PASSCODE_MAX (host.h) letters, digits or hyphens. 1 when valid.
 int mod_native_ui_passcode_valid(const char *passcode);

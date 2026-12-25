@@ -844,8 +844,8 @@ static int ui_caller(const Cpu *c) {
 // through a depth-sorted draw (main+0xa3cdc0) and have no node. An item whose elements draw as an ordinary subtree
 // (main+0xa3b878) is a node of its own, flagged in ui_list_item: the Skell fuel gauge under the minimap, which stayed at
 // its 16:9 place with no node (#250), but also the pause menu's lower panel, whose character pane goes to the right edge
-// with ui_edge_pane while its Skell box stays in the middle. So ui_shift moves an item only when all of it lies on one
-// side of the centre, and one it leaves there goes to ui_edge_pane as before.
+// with ui_edge_pane while its Skell box stays in the middle. So ui_shift moves an item only when all of it lies well
+// to one side of the centre, and one it leaves there goes to ui_edge_pane as before.
 #define UI_ROOT_LR (MOD_MAIN_BASE + 0xa434b4)
 #define UI_EDGE_SIDE 0.33f
 #define UI_EDGE_EXACT 0.002f   // an element end this close to a canvas edge is placed on the screen edge (ui_fit)
@@ -940,9 +940,15 @@ static int ui_side_for(int side, float mid, float lo, float hi) {
     return want;
 }
 
-// A run-time list item (ui_list_item) goes to a side only if none of its elements in its last whole frame crossed the
+// A run-time list item (ui_list_item) goes to a side only if none of its elements in its last whole frame came near the
 // centre: the pause menu's lower panel has its median right of the side line although its Skell box sits in the middle.
-static int ui_list_side(int want, float lo, float hi) { return (want > 0 && lo >= 0) || (want < 0 && hi <= 0) ? want : 0; }
+// While the menu opens, the box's numbers are drawn two frames before the box itself, up to 0.17 right of the centre as
+// they slide in, so an element just past the centre counts as well (#166). The panel itself begins at 0.158, so it is
+// always left to ui_edge_pane; the Skell fuel gauge (#250) lies far beyond the line.
+#define UI_LIST_NEAR 0.25f
+static int ui_list_side(int want, float lo, float hi) {
+    return (want > 0 && lo >= UI_LIST_NEAR) || (want < 0 && hi <= -UI_LIST_NEAR) ? want : 0;
+}
 
 #define UI_NODES 128
 static float ui_shift(uint64_t node, float lo, float hi, float k) {
@@ -1004,24 +1010,45 @@ static float ui_shift(uint64_t node, float lo, float hi, float k) {
 // box and the info panel of the Soul Voices page run 0.02 past the canvas, and the rows beside the cursor went to the
 // left screen edge with the box, the chart and the panel to the right one (#522). A corner shade (side -1 or 1 from
 // ui_fit) and the list's elements that lie inside it move to that screen edge together, as a node's would; the pane's
-// boxes are drawn before its border, so they go by the shade's rect from the frame before, or are moved once the shade
-// comes later in their recording (ui_edge_pane). A shade over a layer that scrolls past the canvas (the map's tiles,
-// the Affinity Chart's portraits: an element of the list lay wholly off the canvas in this frame or the last) instead
+// boxes are drawn before its border, so they are moved once the shade comes later in their recording (ui_edge_pane). A
+// shade over a layer that scrolls past the canvas (the map's tiles, the Affinity Chart's portraits: an element of the
+// list lay wholly off the canvas in this frame or the last) instead
 // keeps its inner end and reaches out to the screen edge (UI_PANE_STRETCH), as moving it would also move the tiles
 // under it. There too only a corner shade counts: zoomed in, the map's tiles are over half the clip width wide, and a
 // column of them landing on a side edge while the map scrolls was smeared out to the screen edge for that frame (#90).
 // Returns the side to move an element to.
 #define UI_PANE_STRETCH 2
 #define UI_PANE_MAX 4
-#define UI_PANE_SLACK 0.05f  // how far a sliding pane moves in a frame: its elements stay inside last frame's shade
+#define UI_PANE_SLACK 0.01f  // how far past a shade's inner end its elements may begin
 #define UI_PANE_ABOVE 0.1f   // clip-space height above a shade whose elements still belong to its pane (the name row)
 #define UI_PANE_PENDING 64   // elements of the recording not in a pane yet, kept for a shade that comes later in it
 typedef struct { int n, off; float lo[UI_PANE_MAX], hi[UI_PANE_MAX], ylo[UI_PANE_MAX], yhi[UI_PANE_MAX];
-                 int side[UI_PANE_MAX]; } ui_panes_t;
+                 int side[UI_PANE_MAX]; uint64_t group[UI_PANE_MAX]; } ui_panes_t;
 
-// Whether an element lies inside pane i: on the shade's side of its inner end (give or take a frame's slide) and
-// level with it or in the row just above.
-static int ui_in_pane(const ui_panes_t *p, int i, float lo, float hi, float ylo, float yhi) {
+// The elements whose children are being drawn, from the nearest one up: the saved register in each frame of the child
+// loop (ui_node).
+#define UI_GROUPS 6
+typedef struct { uint64_t of[UI_GROUPS]; } ui_groups_t;
+static ui_groups_t ui_groups(const Cpu *c) {
+    ui_groups_t g = {{0}};
+    uint64_t a = c->x[29];
+    for (int d = 0, n = 0; d < 24 && n < UI_GROUPS && a && !(a & 7) && ui_readable(a, 0x48); d++) {
+        const uint64_t *q = (const uint64_t *)(uintptr_t)a;
+        if (q[1] == UI_ROOT_LR) break;
+        if (q[1] == UI_CHILD_LR) g.of[n++] = q[8];
+        if (q[0] <= a) break;
+        a = q[0];
+    }
+    return g;
+}
+
+// Whether an element belongs to pane i: it hangs off the same parent as the shade, at any depth, and lies on the shade's
+// side of its inner end, level with it or in the row just above. The parent tells the pause menu's character pane from
+// the Skell box beside it, which slides in with its own timing and overlaps the pane's place for a frame or two (#166).
+static int ui_in_pane(const ui_panes_t *p, int i, const ui_groups_t *g, float lo, float hi, float ylo, float yhi) {
+    int same = !p->group[i];
+    for (int j = 0; j < UI_GROUPS && !same; j++) same = g->of[j] == p->group[i];
+    if (!same) return 0;
     int in = p->side[i] > 0 ? lo >= p->lo[i] - UI_PANE_SLACK : hi <= p->hi[i] + UI_PANE_SLACK;
     return in && ylo <= p->yhi[i] + UI_PANE_ABOVE && yhi >= p->ylo[i];
 }
@@ -1029,13 +1056,16 @@ static int ui_in_pane(const ui_panes_t *p, int i, float lo, float hi, float ylo,
 // What an element moved after the fact changes: its uniform block (the GPU reads it when the recording is submitted), or
 // the viewport or scissor record that follows it in the recording, found by offset since the recording may grow and move.
 enum { UI_LATE_NONE, UI_LATE_BLOCK, UI_LATE_VIEWPORT, UI_LATE_SCISSOR };
-typedef struct { int kind; float *f; size_t off; float step; } ui_late_t;
+typedef struct { int kind; float *f, *done; size_t off; float step; } ui_late_t;   // done: ui_fit's record of f[3]
 
 // The pane's boxes, portrait and level rings are drawn before its shade, so the first frame of a pane has no shade to go
 // by, and which frame a box counts in depends on where the present lands in the recording (ui_frames is counted at the
 // present, on another thread). Either left the pane's first frame at its 16:9 place on some openings (#166). So an
 // element of the recording that is in no pane yet is kept, and a shade later in the same recording moves the ones inside
-// it, as it would have moved them had it come first.
+// it, as it would have moved them had it come first. The shade of the frame before is only a stand-in for an element
+// there is no room to keep: while the pane slides it is not where the pane is now. The pause menu's Skell box ends just
+// short of the character pane, 0.04 from its shade, and with last frame's shade and room for a frame's slide its
+// numbers went to the screen edge without it: the insurance count for good, the frame level while the menu closed (#166).
 static int ui_edge_pane(const Cpu *c, float lo, float hi, float ylo, float yhi, int shade, int exact, ui_late_t late) {
     static _Thread_local ui_panes_t cur, last;
     static _Thread_local uint32_t frame;
@@ -1044,7 +1074,7 @@ static int ui_edge_pane(const Cpu *c, float lo, float hi, float ylo, float yhi, 
         uint64_t start;   // the recording: its command buffer and rec_start
         ui_panes_t panes;
         int n;
-        struct { ui_late_t at; float lo, hi, ylo, yhi; } el[UI_PANE_PENDING];
+        struct { ui_late_t at; ui_groups_t groups; float lo, hi, ylo, yhi; } el[UI_PANE_PENDING];
     } rec;
     uint32_t now = __atomic_load_n(&ui_frames, __ATOMIC_RELAXED);
     if (now != frame) {
@@ -1058,24 +1088,30 @@ static int ui_edge_pane(const Cpu *c, float lo, float hi, float ylo, float yhi, 
         memset(&rec.panes, 0, sizeof rec.panes);
     }
     if (hi < -1 || lo > 1) cur.off = 1;
+    ui_groups_t groups = ui_groups(c);
     if (shade && fabsf(yhi - 1) >= UI_EDGE_EXACT && fabsf(ylo + 1) >= UI_EDGE_EXACT) shade = 0;   // not in a corner
     if (shade) {
         if (cur.off || last.off) return exact ? UI_PANE_STRETCH : 0;
         if (cur.n < UI_PANE_MAX) {
             int i = cur.n++;
             cur.lo[i] = lo, cur.hi[i] = hi, cur.ylo[i] = ylo, cur.yhi[i] = yhi, cur.side[i] = shade;
+            cur.group[i] = groups.of[0];
         }
         if (rec.panes.n < UI_PANE_MAX) {
             int i = rec.panes.n++;
             rec.panes.lo[i] = lo, rec.panes.hi[i] = hi, rec.panes.ylo[i] = ylo, rec.panes.yhi[i] = yhi;
-            rec.panes.side[i] = shade;
+            rec.panes.side[i] = shade, rec.panes.group[i] = groups.of[0];
             size_t used = (size_t)(o->cur - o->seg);
             for (int j = 0; j < rec.n; j++) {
-                if (!rec.el[j].at.kind || !ui_in_pane(&rec.panes, i, rec.el[j].lo, rec.el[j].hi, rec.el[j].ylo, rec.el[j].yhi))
+                if (!rec.el[j].at.kind || !ui_in_pane(&rec.panes, i, &rec.el[j].groups, rec.el[j].lo, rec.el[j].hi, rec.el[j].ylo,
+                                                       rec.el[j].yhi))
                     continue;
                 ui_late_t *at = &rec.el[j].at;
                 float step = shade * at->step;
-                if (at->kind == UI_LATE_BLOCK) at->f[3] += step;
+                if (at->kind == UI_LATE_BLOCK) {
+                    if (*at->done == at->f[3]) *at->done += step;   // still known as narrowed when bound again
+                    at->f[3] += step;
+                }
                 else if (o->recording && at->off + 8 + (at->kind == UI_LATE_VIEWPORT ? sizeof(p_viewports) : sizeof(p_scissor)) <= used) {
                     op_hdr h;
                     memcpy(&h, o->seg + at->off, sizeof h);
@@ -1089,13 +1125,15 @@ static int ui_edge_pane(const Cpu *c, float lo, float hi, float ylo, float yhi, 
     }
     if (last.off) return 0;
     for (int i = 0; i < rec.panes.n; i++)
-        if (ui_in_pane(&rec.panes, i, lo, hi, ylo, yhi)) return rec.panes.side[i];
-    for (int i = 0; i < last.n; i++)
-        if (ui_in_pane(&last, i, lo, hi, ylo, yhi)) return last.side[i];
-    if (late.kind && rec.n < UI_PANE_PENDING) {
+        if (ui_in_pane(&rec.panes, i, &groups, lo, hi, ylo, yhi)) return rec.panes.side[i];
+    if (rec.n < UI_PANE_PENDING) {
         int j = rec.n++;
-        rec.el[j].at = late, rec.el[j].lo = lo, rec.el[j].hi = hi, rec.el[j].ylo = ylo, rec.el[j].yhi = yhi;
+        rec.el[j].at = late, rec.el[j].groups = groups;
+        rec.el[j].lo = lo, rec.el[j].hi = hi, rec.el[j].ylo = ylo, rec.el[j].yhi = yhi;
+        return 0;
     }
+    for (int i = 0; i < last.n; i++)
+        if (ui_in_pane(&last, i, &groups, lo, hi, ylo, yhi)) return last.side[i];
     return 0;
 }
 
@@ -1117,7 +1155,7 @@ static void ui_rect(const Cpu *c, float *x, float *w, float y, float h, int view
     // A list's rect inside an edge pane (the pause pane's portrait and level rings) moves with the pane.
     if (!nd || (ui_list_item && shift == 0)) {
         cmd_t *o = cmd_of(c);   // the caller records the rect next, at the end of the recording
-        ui_late_t late = {viewport ? UI_LATE_VIEWPORT : UI_LATE_SCISSOR, NULL, (size_t)(o->cur - o->seg), (1 - k) * mid};
+        ui_late_t late = {viewport ? UI_LATE_VIEWPORT : UI_LATE_SCISSOR, NULL, NULL, (size_t)(o->cur - o->seg), (1 - k) * mid};
         int side = ui_edge_pane(c, lo, hi, 1 - 2 * (y + h) / out[1], 1 - 2 * y / out[1], 0, 0, late);
         shift = side < 0 ? k - 1 : side > 0 ? 1 - k : 0;
     }
@@ -1153,8 +1191,9 @@ static void ui_fit_backdrop(const Cpu *c, uint64_t addr, float k) {
 // shade (one end on a side edge, the other on the center, its top or bottom on a canvas edge) keeps the canvas's scale
 // instead: it reaches from the screen edge to the center as at 16:9. The elements drawn under the same parent that lie
 // in its outer half (the copyright line) move to that screen edge with it. The menu row's labels lie inside the shade
-// too, but one level deeper, under their own parent, and stay; ui_edge_pane picks a pane's elements by their rect alone,
-// so it would move them. Only the title's left corner has been seen; a right one is handled the same way. A shade from
+// too, but one level deeper, under their own parent, and stay; ui_edge_pane takes elements at any depth under
+// the shade's parent, so it would move them. Only the title's left corner has been seen; a right one is handled the
+// same way. A shade from
 // the frame before also counts, for an element drawn before its shade.
 // More shades than UI_CORNER_MAX in a frame still keep their reach; only their elements stay narrowed. A frame with that
 // many exact corner shades is not one this was made for.
@@ -1268,7 +1307,7 @@ static void ui_fit(const Cpu *c, int st, uint64_t addr, uint64_t size) {
         int past = (hi >= 1 - UI_EDGE_EXACT && lo >= -UI_EDGE_EXACT && lo < 1) - (lo <= UI_EDGE_EXACT - 1 && hi <= UI_EDGE_EXACT && hi > -1);
         int side = ui_edge_pane(c, lo, hi, y0 < y1 ? y0 : y1, y0 < y1 ? y1 : y0,
                                 hi - lo >= UI_EDGE_WIDE && f[1] == 0 && f[4] == 0 ? past : 0, right || left,
-                                (ui_late_t){UI_LATE_BLOCK, f, 0, 1 - k});
+                                (ui_late_t){UI_LATE_BLOCK, f, &done[slot].x[1], 0, 1 - k});
         if (side == UI_PANE_STRETCH) {
             float p = right ? (1 - lo * k) / (hi - lo) : (hi * k + 1) / (hi - lo), q = right ? 1 - p * hi : -1 - p * lo;
             f[0] *= p, f[3] = f[3] * p + q;

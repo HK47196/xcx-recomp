@@ -184,10 +184,12 @@ class Made(unittest.TestCase):
         # every name a changelog entry credits is a collaborator or contributor; issues, several names, the README skipped
         self.entry('- A thing (#12, by alice, bob and carol)')
         (self.dir / 'changelog' / 'README.md').write_text('- like this (by nobody)\n', encoding='utf-8')
-        self.entry('- Another (by bob)', '8.md')
+        self.entry('- Another (#8, by bob)', '8.md')
         self.entry('- Fixed (by the way) in the middle, not credited', '9.md')
-        self.assertEqual(self.found(), ['changelog/7.md:2: "carol" built this but is not a collaborator or contributor '
-                                        'in runtime/credits.inc: add a CREDIT_CONTRIBUTOR line for them'])
+        self.entry('- With the report it answers (#10, #3, #4, by alice, bob, and dave)', '10.md')
+        self.assertEqual(self.found(), [f'changelog/{where}: "{name}" built this but is not a collaborator or '
+                                        'contributor in runtime/credits.inc: add a CREDIT_CONTRIBUTOR line for them'
+                                        for where, name in (('10.md:2', 'dave'), ('7.md:2', 'carol'))])
 
     def test_bad_entries(self):
         # an entry that never closes, and a string line on its own, are refused like any other stray line

@@ -26,6 +26,7 @@
 #include "nvn_api.h"
 #include "ui/menu.h"
 #include "vk.h"
+#include "update_get.h"
 #include "platform/platform.h"
 
 #define FRAMES 2
@@ -76,6 +77,7 @@ void gfx_window_closed(void) {
     avatar_beard_flush();   // the creator's Mustache and Beard picks not written yet
     vk_pipeline_save();
     prof_write();   // plat_exit runs no atexit handlers
+    upg_at_quit();  // an update made ready in the game: Setup's update mode starts now and waits for this process
     plat_exit(0);
 }
 

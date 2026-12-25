@@ -10,4 +10,5 @@
 <!-- Before and after for anything visible in the game: same spot, same time of day. A clip under 30 seconds for
 something that moves. Leave this out if there is nothing to see. -->
 
-<!-- Once the pull request has a number, add changelog/<number>.md (changelog/README.md). -->
+<!-- Once the pull request has a number, add changelog/<number>.md (changelog/README.md). Each line in it ends with
+that number, then who built the change: "(#<number>, by <GitHub name>)". -->

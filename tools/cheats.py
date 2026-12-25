@@ -334,21 +334,58 @@ class Main:
         return (False, None)
 
 
-def code_writes(main, o):
+def code_writes(main, o, caves=()):
     """{offset: word} of an opcode 0 into main's code (.text and its padding; 4 or 8 bytes, no offset register in
-    use), None for any other opcode; ValueError for a write into the code the patch cannot express."""
+    use), past main's image or into caves (own_caves), None for any other opcode; ValueError for a write into the code
+    the patch cannot express."""
     t, w = o
     if t != 0 or (w[0] >> 20) & 0xF != 0:
         return None
     width = (w[0] >> 24) & 0xF
     off = ((w[0] & 0xFF) << 32) | w[1]
-    if not (main.in_code(off - off % 4) or main.beyond(off - off % 4)):
+    if not (main.in_code(off - off % 4) or main.beyond(off - off % 4) or off - off % 4 in caves):
         return None
     if width == 4 and off % 4 == 0:
         return {off: w[2]}
     if width == 8 and off % 4 == 0:
         return {off: w[3], off + 4: w[2]}
     raise ValueError(f'a {width}-byte write into the code at main+{off:X}')
+
+
+def own_caves(main, os_):
+    """The words of main's image past its code (its read-only data, mostly) that a cheat writes as a code cave: the
+    target of a b / bl the cheat itself writes into the code, the written words that follow it up to a b, br or ret,
+    the written words a branch among them reaches and the constants its literal loads read. Most cheats keep their
+    caves past main's image (Main.beyond); a weapon editor made with a spreadsheet keeps it at main+1744DA0 (#681). The
+    game never runs those words, so the cave's words go to the branch's site like any other cave's (convert), and the
+    cheat's other writes to the data stay data."""
+    raw = {}
+    for t, w in os_:
+        if t == 0 and (w[0] >> 20) & 0xF == 0:
+            width, off = (w[0] >> 24) & 0xF, ((w[0] & 0xFF) << 32) | w[1]
+            if off % 4 == 0 and width == 4:
+                raw[off] = w[2]
+            elif off % 4 == 0 and width == 8:
+                raw.update({off: w[3], off + 4: w[2]})
+    data = {a for a in raw if a < len(main.image) and not main.in_code(a)}
+    work = [b[1] for a, x in raw.items() if main.in_code(a) for b in [branch(x, a)] if b and b[1] in data]
+    caves = set()
+    while work:
+        a = work.pop()
+        while a in data and a not in caves:
+            caves.add(a)
+            x = raw[a]
+            if x & 0x3B000000 == 0x18000000:   # a literal load: its constant, 4 or 8 bytes (ldr x / d)
+                at = a + ((((x >> 5) & 0x7FFFF) ^ 0x40000) - 0x40000) * 4
+                caves.update(k for k in (at, at + 4)[:1 + (x >> 30 == 1)] if k in data)
+            t = local_target(x, a)
+            if t is not None:
+                work.append(t)
+            # b, br, ret: no fall through, so what follows is not this cave's code
+            if x & 0xFC000000 == 0x14000000 or x & 0xFFFFFC1F in (0xD61F0000, 0xD65F0000):
+                break
+            a += 4
+    return caves
 
 
 def branch(w, off):
@@ -398,14 +435,15 @@ def fmov_imm8(bits, double):
     return None
 
 
-def literal(x, a, writes):
+def literal(x, a, writes, main):
     """The words that put a literal load's constant (ldr w / x / s / d, <label>, the label a cave word) into its
-    register without reading memory; None when x is no literal load. ValueError when the constant cannot be built."""
+    register without reading memory; None when x is no literal load. ValueError when the constant cannot be built.
+    A word the cheat does not write holds main's own (zeros past main's image)."""
     if x & 0x3B000000 != 0x18000000:
         return None
     opc, simd, rt = x >> 30, x >> 26 & 1, x & 0x1F
     at = a + ((((x >> 5) & 0x7FFFF) ^ 0x40000) - 0x40000) * 4
-    lo, hi = writes.get(at, 0), writes.get(at + 4, 0)
+    lo, hi = writes.get(at, main.word(at)), writes.get(at + 4, main.word(at + 4))
     if simd and opc in (0, 1):
         bits = lo if opc == 0 else hi << 32 | lo
         if bits == 0:
@@ -495,7 +533,7 @@ def cave_body(writes, caves, start, back, call):
                 work.append(t)
                 if w & 0xFC000000 == 0x14000000:   # b: no fall through
                     break
-            elif b and b[0] == 'b' or w == RET:   # leaves the cave elsewhere: convert() decides
+            elif b and b[0] == 'b' or w & 0xFFFFFC1F in (0xD61F0000, 0xD65F0000):   # b, br, ret elsewhere: convert()
                 break
             a += 4
     return sorted((a, writes[a]) for a in seen), exits
@@ -507,7 +545,7 @@ def convert(main, writes, shared=None):
     own = writes
     writes = dict(shared or {})
     writes.update(own)
-    caves = {a for a in writes if main.word(a) == 0}
+    caves = {a for a in writes if main.word(a) == 0 or not main.in_code(a)}   # past the code: own_caves, beyond
     sites = {}
     for a, w in sorted(own.items()):
         if a in caves or w == main.word(a):
@@ -516,6 +554,10 @@ def convert(main, writes, shared=None):
             raise ValueError(f'main+{a:X} is past the end of the code')
         b = branch(w, a)
         local = False
+        if b and b[1] not in caves and not main.in_text(b[1]):
+            # past main's code: no game function there, and the cheat writes no cave to build in there (rt_dispatch
+            # would stop)
+            raise ValueError(f'the cheat branches to main+{b[1]:X}, outside the code, which it does not write')
         if b and b[1] in caves:
             # the cave's body in place of the site; its branches inside it become <word>@<index> (recomp/patches.py),
             # one to its end (the ret of a bl cave, the b back of a b cave) goes on past the site
@@ -532,7 +574,7 @@ def convert(main, writes, shared=None):
                 if at in exits:   # on past the site
                     out.append(('to', 0x14000000, END))
                     continue
-                lit = literal(x, at, writes)
+                lit = literal(x, at, writes, main)
                 if lit is not None:
                     out += lit
                     if per_frame_add(words, i):
@@ -628,8 +670,10 @@ def classify(main, c, shared=None):
     if not os_:
         c.kind = 'heading'
         return
+    extra = own_caves(main, os_)
+    cave = lambda a: main.beyond(a) or a in extra  # noqa: E731
     try:
-        cw = [code_writes(main, o) for o in os_]
+        cw = [code_writes(main, o, extra) for o in os_]
     except ValueError as e:
         c.kind, c.note = 'unsupported', str(e)
         return
@@ -640,13 +684,13 @@ def classify(main, c, shared=None):
     try:
         if all(x is not None for x in cw):
             writes = {k: v for x in cw for k, v in x.items()}
-            if all(main.beyond(a) for a in writes):
+            if all(cave(a) for a in writes):
                 c.kind = 'cave'   # only fills a code cave: the cheats that branch there take its words
                 return
             if all(main.word(a) == w for a, w in writes.items()):
                 c.kind = 'restore'
                 return
-            stray = sorted(a for a, w in writes.items() if main.word(a) != w and not main.beyond(a))
+            stray = sorted(a for a, w in writes.items() if main.word(a) != w and not cave(a))
             if c.master and len(stray) * 10 <= len(writes):
                 # a master code that restores the original code but for a few words: those are another cheat's value or
                 # an instruction this build changed, and a master set is always on, so they are left out
@@ -671,10 +715,10 @@ def classify(main, c, shared=None):
                 and all(x is not None for x in cw[:k8] + cw[k8 + 1:-1])):
             off = {k: v for x in cw[:k8] for k, v in x.items()}
             on = {k: v for x in cw[k8 + 1:-1] for k, v in x.items()}
-            if set(off) == {a for a in on if not main.beyond(a)} and all(main.word(a) == w for a, w in off.items()):
+            if set(off) == {a for a in on if not cave(a)} and all(main.word(a) == w for a, w in off.items()):
                 c.sites, c.kind, c.buttons = convert(main, on, shared), 'key', os_[k8][1][0] & 0x0FFFFFFF
                 return
-        mixed(main, c, os_, cw, shared)
+        mixed(main, c, os_, cw, shared, cave)
     except ValueError as e:
         c.kind, c.note, c.sites = 'unsupported', str(e), {}
 
@@ -682,11 +726,13 @@ def classify(main, c, shared=None):
 MAX_STATES = 256
 
 
-def mixed(main, c, os_, cw, shared):
+def mixed(main, c, os_, cw, shared, cave=None):
     """A cheat whose instruction writes sit among other opcodes: the runtime's VM runs it, its instruction writes
     going to a shadow (runtime/cheats.c), and every state of the written words that changes the code gets a patch set.
     A word written with one value only in a code cave counts as written: a cave is filled with the branch into it, in
-    one pass of the VM, so it holds that value whenever the code reaches it."""
+    one pass of the VM, so it holds that value whenever the code reaches it. cave: whether a word is a code cave
+    (Main.beyond, or one of own_caves)."""
+    cave = cave or main.beyond
     bad = next((r for o, x in zip(os_, cw) if x is None for r in [vm_ok(o)] if r), None)
     if bad:
         raise ValueError(bad)
@@ -698,7 +744,7 @@ def mixed(main, c, os_, cw, shared):
                 values[a].append(w)
     words = sorted(values)
     init = {a: shared.get(a, main.word(a)) for a in words}
-    fixed = {a for a in words if main.beyond(a) and len(values[a]) == 1}
+    fixed = {a for a in words if cave(a) and len(values[a]) == 1}
     vary = [a for a in words if a not in fixed]
     cands = [[init[a]] + [w for w in values[a] if w != init[a]] for a in vary]
     n = 1
@@ -713,8 +759,8 @@ def mixed(main, c, os_, cw, shared):
             state[a] = x[q % len(x)]
             q //= len(x)
         writes = {a: values[a][0] for a in fixed}
-        writes.update({a: w for a, w in state.items() if not (main.beyond(a) and w == 0)})
-        if all(w == main.word(a) for a, w in writes.items() if not main.beyond(a)):
+        writes.update({a: w for a, w in state.items() if not (cave(a) and w == main.word(a))})   # not written yet
+        if all(w == main.word(a) for a, w in writes.items() if not cave(a)):
             continue   # the game's own code: no set
         try:
             sites = convert(main, writes, shared)

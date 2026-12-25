@@ -80,6 +80,9 @@ void mod_state_save_read(const char *name);
 void mod_state_set_save_dir(const char *save_dir);
 // load_menu.c: a save was loaded from the in-game menu (the world loads again for it, as after the title screen).
 void mod_state_menu_load(void);
+// load_menu.c: the in-game menu's Load screen was opened (1) or its request ended (0). In between, the game data may already
+// hold the save picked there, with its state not applied yet (mod_state_same_play).
+void mod_state_load_screen(int up);
 // Every present: loads the mod state of a slot the game loaded, follows mods switched on or off, samples the spot to
 // return to, and moves the party of a save made on a mod's land that isn't there (that mod off, or the map without it).
 void mod_state_update(void);
@@ -133,6 +136,10 @@ uint32_t mod_state_save_loads(void);
 // 1 when owner's values are read: an enabled mod with a mod.json, or a runtime owner.
 int mod_state_owner_on(const char *owner);
 int mod_state_current(void);
+// As mod_state_current, and also 1 while the game has moved its own save time in the world (a fast travel, a wipe, a jump
+// into another zone, a save) and the state is yet to follow it, two seconds later or at the save's Commit: the same play
+// goes on, with the same values. 0 for a save time that moved at the title or while the in-game Load screen is up.
+int mod_state_same_play(void);
 
 // ---- Answered and heard flags (docs/mod-flag-answers.md)
 // A runtime feature can answer flags itself and hear when the game sets them, so a mod's tables and scripts ask the

@@ -30,15 +30,15 @@ static void check_lang(const char *value, const char *want) {
 }
 
 int main(void) {
-    static const char *const codes[] = {"en", "ru", "zh-Hans", "zh-Hant", "ja", "ko", "fr", "de", "it", "es", "nl", "pt"};
+    static const char *const codes[] = {"en", "zh-Hans", "zh-Hant", "ja", "ko", "fr", "de", "it", "es", "nl", "pt"};
     for (size_t i = 0; i < sizeof codes / sizeof *codes; i++) {
         check_lang(codes[i], codes[i]);
         for (int id = 0; id < UI_TEXT_COUNT; id++)
             if (ui_text_defined("en", id) && !ui_text_defined(codes[i], id))
                 assert(ui_text_in(codes[i], id) == ui_text_in("en", id));
     }
-    check_lang("ru", "ru");
-    assert(!ui_text_defined("ru", UI_MENU_CONTINUE));
+    check_lang("zh-Hans", "zh-Hans");
+    assert(!ui_text_defined("zh-Hans", UI_MENU_CONTINUE));
     assert(menu_text(UI_MENU_CONTINUE) == ui_text_in("en", UI_MENU_CONTINUE));
     system_lang = "zh_HK.UTF-8";
     check_lang("", "zh-Hant");
@@ -50,6 +50,7 @@ int main(void) {
     check_lang("es-419", "es");
     check_lang("pt_BR.UTF-8", "pt");
     check_lang("unknown", "en");
+    check_lang("ru", "en");   // a setting from before Russian was removed
     font = 0;
     check_lang("zh-TW", "en");
     check_lang("ko", "en");

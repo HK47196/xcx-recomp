@@ -35,5 +35,8 @@ struct NotesMd {
 };
 
 void notes_md_layout(NotesMd &out, const char *md, float width, const NotesMdLook &look);
+// One line's inline Markdown as the plain text the notes draw (bold marks dropped, code and links as their text,
+// backslash escapes undone), for a line drawn on its own (What's new's highlight cards).
+void notes_md_plain(const char *line, char *out, size_t cap);
 // Paints the layout with its top left at `at`; only what falls between clip_y0 and clip_y1 (screen y) is drawn.
 void notes_md_paint(ImDrawList *dl, const NotesMd &md, ImVec2 at, float clip_y0, float clip_y1);

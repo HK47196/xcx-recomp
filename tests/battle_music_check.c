@@ -1,4 +1,4 @@
-// runtime/battle_music.c on its own, for tests/battle_music_test.py: the setting and the game's memory (the battle
+// runtime/battle_music.c on its own, for tests/battle_music_test.py: the settings and the game's memory (the battle
 // director's rank, flags and track name, the music manager's battle layer, a battle lock's byte) are the test's.
 // No game files.
 #include <stdarg.h>
@@ -7,13 +7,13 @@
 #include "../runtime/battle_music.c"
 
 const char rt_game_name[] = "2.0.0";
-static const char *setting = "original";
+static const char *setting = "original", *od_setting = "original";
 static unsigned version;
 static RtLoaded module;
 static int module_there, fails;
 static uint8_t *mem, director[0x400], manager[0x800], lock_a[0x160], lock_b[0x160], barrier[0x160];
 
-const char *cfg_value(const char *name) { (void)name; return setting; }
+const char *cfg_value(const char *name) { return !strcmp(name, "XCX_OVERDRIVE_MUSIC") ? od_setting : setting; }
 unsigned cfg_version(void) { return version; }
 const RtLoaded *ldr_module(int i) { return i == 0 && module_there ? &module : NULL; }
 int64_t frame_step_world_us(void) { return 0; }
@@ -24,6 +24,14 @@ int romfs_game_in_world(void) { return in_world; }
 #define CHECK(x, ...) do { if (!(x)) { fails++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); puts(""); } } while (0)
 
 static void set(const char *v) { setting = v; version++; rt_battle_music_update(); }
+static void set_od(const char *v) { od_setting = v; version++; rt_battle_music_update(); }
+
+// 1 when the hook skips the game's function that plays Overdrive's theme
+static int od_skipped(void) {
+    Cpu c = {0};
+    c.x[0] = (uint64_t)manager;
+    return rt_battle_music_overdrive(&c);
+}
 
 // The game's own start and end of a lock: the hook comes first, and both return at once when nothing changes.
 static void lock(uint8_t *l, int start) {
@@ -119,6 +127,20 @@ int main(void) {
     rt_battle_music_update();
     in_world = 1;
     CHECK(!plays(1, 0, "x45_00"), "a lock left over is still counted after the title");
+
+    // Overdrive music: Original lets the theme play; Keep battle track skips it; each setting leaves the other alone
+    CHECK(!od_skipped(), "Overdrive's theme skipped at Original");
+    set_od("battle_track");
+    CHECK(od_skipped(), "Overdrive's theme plays at Keep battle track");
+    CHECK(!plays(1, 0, "x45_00"), "Keep battle track changed Big fights only");
+    set("original");
+    CHECK(od_skipped(), "Battle music's change undid Keep battle track");
+    CHECK(plays(1, 0, "x45_00"), "Keep battle track held back an ordinary fight at Original");
+    set_od("nonsense");
+    CHECK(!od_skipped(), "an unknown word skips Overdrive's theme");
+    set_od("battle_track");
+    set_od("original");
+    CHECK(!od_skipped(), "Overdrive's theme skipped after going back to Original");
 
     printf(fails ? "%d failure(s)\n" : "battle music: all checks passed\n", fails);
     free(mem);

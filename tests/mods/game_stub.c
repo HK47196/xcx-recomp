@@ -57,6 +57,8 @@ int mod_game_take(ModGameEvent *out) {
     out->value[0]=script[taken].a; out->value[1]=script[taken].b; out->value[2]=script[taken].c; taken++; stamp(out);
     return 1;
 }
+// The clock of author mode's hold on events: 40 ms on at every look, so a held event is due after a few.
+uint64_t mod_game_now_ns(void) { clock_ms += 40; return (uint64_t)clock_ms * 1000000u; }   // the clock events are stamped by
 void mod_game_set_wake(void (*wake)(void)) { (void)wake; }
 void mod_game_delivered(const ModGameEvent *e) { (void)e; }
 int mod_game_flag(const char *owner,const char *name,uint32_t value) { printf("game: %s flag %s = %u\n",owner,name,value); return 1; }
@@ -64,6 +66,7 @@ int mod_game_give(const char *owner,uint32_t type,uint32_t id,uint32_t count) { 
 int mod_game_toast(const char *owner,const char *text) { if (bench_left < 0) printf("game: %s toast %s\n",owner,text); return 1; }   // quiet in the bench
 // A mod.json package named "refused" is left out as a data mod.
 int mod_game_let_in(const char *owner) { return strcmp(owner,"refused") != 0; }
+uint32_t mod_game_let_in_generation(void) { return 1; }
 // One declared flag ("badge", 7) for every package.
 int mod_game_flag_get(const char *owner,const char *name,uint32_t *value) { (void)owner; if (strcmp(name,"badge")) return 0; *value=7; return 1; }
 int mod_game_value_get(const char *owner,const char *name,uint32_t *value) { (void)owner; if (strcmp(name,"kills")) return 0; *value=3; return 1; }

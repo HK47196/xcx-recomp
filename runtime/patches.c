@@ -46,8 +46,20 @@ void rt_patches_init(void) {
     list[0] = 0;
     for (int i = 0; i < RT_PATCH_COUNT; i++) {
         const char *e = cfg_get(sets[i].env);
-        // a set with a row in the settings table takes its default from there; the generated default serves the rest
-        rt_patch_on[i] = (uint8_t)(cfg_meta(sets[i].env) ? cfg_bool(sets[i].env) : e && *e ? strcmp(e, "0") != 0 : sets[i].on);
+        // XCX 2.0.0's xcx60 set uses fps_unlock (RESTART), falling back to fps60 when unset.
+        if (!strcmp(sets[i].name, "xcx60")) {
+            const char *fp = cfg_get("XCX_FPS_UNLOCK");
+            if (fp && *fp) rt_patch_on[i] = (uint8_t)cfg_bool("XCX_FPS_UNLOCK");
+            else if (e && *e) {
+                rt_patch_on[i] = (uint8_t)(strcmp(e, "0") != 0);
+                rt_log("patches: using fps60 = %s for xcx60 (prefer fps_unlock)", e);
+            } else {
+                rt_patch_on[i] = (uint8_t)cfg_bool("XCX_FPS_UNLOCK");
+            }
+        } else {
+            // a set with a row in the settings table takes its default from there; the generated default serves the rest
+            rt_patch_on[i] = (uint8_t)(cfg_meta(sets[i].env) ? cfg_bool(sets[i].env) : e && *e ? strcmp(e, "0") != 0 : sets[i].on);
+        }
         n += (size_t)snprintf(list + n, sizeof list - n, "%s%s %s", i ? ", " : "", sets[i].name,
                               rt_patch_on[i] ? "on" : "off");
         if (n >= sizeof list) n = sizeof list - 1;

@@ -26,6 +26,7 @@ enum { PENALTIES = 64, PENALTY_MS = 250, PENALTY_DOUBLINGS = 7 };
 
 typedef struct {
     uint8_t type, peer, creator, reason;
+    uint8_t capacity;
     uint16_t generation;
     uint16_t size;
     uint8_t bytes[COOP_TP_DATAGRAM];
@@ -85,6 +86,7 @@ struct CoopTp {
         int state;                  // OPENING, WAITING, MEMBER, ENDED
         uint8_t self, creator, roster, seating[COOP_MAX_PEERS];
         uint8_t told;               // of the roster, the members the game was told of: on dtls once the link is up
+        uint8_t capacity;           // the room's seats, from the WELCOME
         uint16_t generation;
         uint64_t token, nonce, cookie;
         // Times, ms. `opened`: the join began. `heard`: the hub last sent something this game took. `hello` and
@@ -293,7 +295,7 @@ static Entry *push(CoopTp *tp, unsigned type) {
         }
     }
     Entry *e = &tp->queue[(tp->first + tp->count++) % COOP_TP_QUEUE];
-    e->type = (uint8_t)type, e->peer = e->creator = e->reason = 0, e->generation = 0, e->size = 0;
+    e->type = (uint8_t)type, e->peer = e->creator = e->reason = e->capacity = 0, e->generation = 0, e->size = 0;
     return e;
 }
 
@@ -340,7 +342,7 @@ static void event(CoopTp *tp, unsigned type, unsigned peer, unsigned reason) {
     Entry *e = push(tp, type);
     if (e) {
         e->peer = (uint8_t)peer, e->reason = (uint8_t)reason;
-        e->creator = tp->net.creator, e->generation = tp->net.generation;
+        e->creator = tp->net.creator, e->generation = tp->net.generation, e->capacity = tp->net.capacity;
     }
     plat_mutex_unlock(&tp->lock);
     if (!e) ended(tp, COOP_TP_OVERRUN);
@@ -454,6 +456,7 @@ static int control(CoopTp *tp, const CoopWireHeader *h, const uint8_t *body, siz
             tp->net.self = h->dst, tp->net.creator = body[COOP_HUB_WELCOME_CREATOR];
             tp->net.generation = h->generation;     // a joiner learns the room's generation here
             tp->net.token = get64(body + COOP_HUB_WELCOME_TOKEN);
+            tp->net.capacity = body[COOP_HUB_WELCOME_CAPACITY];
             if (!encrypted(tp) || tp->config.create) {
                 seat_taken(tp, body[COOP_HUB_WELCOME_ROSTER], body + COOP_HUB_WELCOME_SEATINGS, now);
             } else if (tp->net.self == tp->net.creator) {
@@ -858,7 +861,8 @@ void coop_tp_poll(CoopTp *tp, CoopTpPoll callback, void *context) {
             callback(context, &last);
             return;                                 // nothing follows it, and nothing here reads tp after it
         }
-        CoopTpEvent out = {.type = e.type, .peer = e.peer, .creator = e.creator, .reason = e.reason};
+        CoopTpEvent out = {.type = e.type, .peer = e.peer, .creator = e.creator, .reason = e.reason,
+                           .capacity = e.capacity};
         if (e.type == DATAGRAM) {
             CoopWireHeader h;
             const uint8_t *body;

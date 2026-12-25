@@ -30,10 +30,7 @@ class ThreadStack(unittest.TestCase):
                 self.fail('no clang (XCX_CLANG)')
             self.skipTest('no clang')
         work = ROOT / 'build' / 'test' / 'thread_stack'
-        (work / 'sdl' / 'SDL3').mkdir(parents=True, exist_ok=True)
-        # linux.c's one SDL call gets a declaration of its own, as in the bdat-merge workflow: no SDL package needed
-        (work / 'sdl' / 'SDL3' / 'SDL_clipboard.h').write_text(
-            '#include <stdbool.h>\nbool SDL_SetClipboardText(const char *text);\n')
+        work.mkdir(parents=True, exist_ok=True)
         exe = work / ('thread_stack_check.exe' if os.name == 'nt' else 'thread_stack_check')
         env = dict(os.environ)
         if os.name == 'nt':
@@ -46,7 +43,7 @@ class ThreadStack(unittest.TestCase):
         # the rest of the game is left out: thread_stack_check.c stubs the two calls the platform file makes into it
         for opt in ('-O0', '-O2'):
             subprocess.run([cc, opt, '-std=gnu11', '-Wall', '-Wno-unused-function', '-I', str(ROOT / 'runtime'),
-                            '-I', str(work / 'sdl'), str(ROOT / 'tests' / 'thread_stack_check.c'),
+                            str(ROOT / 'tests' / 'thread_stack_check.c'),
                             *[str(ROOT / p) for p in plat], '-o', str(exe),
                             *libs], check=True, env=env, cwd=ROOT)
             r = subprocess.run([str(exe)], capture_output=True, text=True, env=env)

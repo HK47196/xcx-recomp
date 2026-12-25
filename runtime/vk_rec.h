@@ -13,6 +13,9 @@
 //
 // The design follows Savage Wind Recomp's and LAS Recomp's recorder threads (LAS Recomp runtime/nvn/vulkan/record.c,
 // MIT, Copyright (c) 2026 Peiikai): the driver's work behind the commands depends on nothing the replay decides next.
+// To measure batching, set XCX_REC_PUB to the number of 64-bit words to collect before handing packets to the
+// recorder (at most 262144). Unset or 0 publishes each packet. With XCX_REC_PUB=ab and XCX_AB=5 the threshold
+// is 64 words in A and 8192 in B. Use XCX_TRACE=perf and tools/ab_summary.py on a run in the field.
 #pragma once
 
 void rec_begin(VkCommandBuffer cb);   // the submitting thread, sub_lock held

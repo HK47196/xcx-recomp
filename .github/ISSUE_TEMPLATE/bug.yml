@@ -6,6 +6,11 @@ body:
       value: |
         Do not attach or link game files, keys, firmware or builds. Issues that do are closed. Your own save file is
         fine; the bug report zip below can carry it.
+
+        Anyone can comment here. We never ask you in a comment to run a command that downloads something, and a build
+        with a fix comes only from the [Releases](https://github.com/jmars125/xcx-recomp/releases) page or from a link
+        posted by someone with the Owner or Collaborator label next to their name. Don't follow a comment that tells you
+        otherwise.
   - type: input
     id: version
     attributes:

@@ -358,7 +358,7 @@ static void heapdef_overlay(void) {
 }
 
 static void overlay_init(void) {
-    // XCX_ROMFS_PATCHES unset: romfs-patches next to romfs-index.bin if it has a manifest (tools/make_romfs_patches.py)
+    // XCX_ROMFS_PATCHES unset: romfs-patches next to romfs-index.bin if it has a manifest
     char def[2100];
     const char *patches = cfg_get("XCX_ROMFS_PATCHES");
     if (!patches && snprintf(def, sizeof def, "%s/romfs-patches/manifest.tsv", index_dir) < (int)sizeof def &&

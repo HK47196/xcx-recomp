@@ -1,6 +1,6 @@
-// Temporal upscaling: the shared layer under every temporal upscaler (upscaler = dlss: vk_dlss.c; upscaler = fsr4:
-// vk_ffx.c). Ported from TotK Recomp's runtime/vk_dlaa.c, which this fork shares its Vulkan back end with; the frame
-// analysis below is XCX's own.
+// Temporal upscaling: the shared layer under every temporal upscaler (upscaler = dlss: vk_dlss.c; upscaler = fsr4 and
+// fsr3: vk_ffx.c). Ported from TotK Recomp's runtime/vk_dlaa.c, which this fork shares its Vulkan back end with; the
+// frame analysis below is XCX's own.
 //
 // This file finds the scene in XCX's frame, jitters its draws, builds the camera and per-object motion vectors and the
 // bias mask, keeps the work images per scene and output size, and puts the upscaler's picture in place of the game's
@@ -22,7 +22,7 @@
 #include "dlss_rgb_spv.h"
 #include "dlss_mv_spv.h"
 
-static const VkUpscaler *const backends[] = {&vk_upscaler_dlss, &vk_upscaler_fsr4};
+static const VkUpscaler *const backends[] = {&vk_upscaler_dlss, &vk_upscaler_fsr4, &vk_upscaler_fsr3};
 
 static const VkUpscaler *backend_named(const char *v) {
     for (size_t i = 0; i < sizeof backends / sizeof *backends; i++)
@@ -135,6 +135,12 @@ static struct {
 static int dl_active(void) { return avail && !D.failed && D.on; }
 
 int vk_upscale_on(void) { return dl_active(); }
+
+UiTextId vk_upscale_why(const char *chosen) {
+    if (!backend_named(chosen)) return UI_TEXT_COUNT;
+    if (!started() || strcmp(chosen, B->name)) return UI_MENU_AFTER_RESTART;
+    return avail && !D.failed ? UI_TEXT_COUNT : B->why_off();
+}
 
 static int depth32(VkFormat f);
 int vk_upscale_scene_draw(const VkExec *ex) {
@@ -282,7 +288,7 @@ fail:
 }
 
 // ---------------------------------------------------------------- bias mask
-// XCX_DLSS_MASK (default 1): the per-object pass's vectors only mark where something moved on its own
+// XCX_DLSS_MASK (default 0). 1: the per-object pass's vectors only mark where something moved on its own
 // (shaders/dlss_mask.comp), the upscaler keeps the camera's vectors and takes the current frame's colour at the marked
 // pixels and where they were last frame, so a walking character leaves no trail. 2: the mask and the per-object
 // vectors. 0: no mask, the per-object vectors as they come.

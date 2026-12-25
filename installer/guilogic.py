@@ -21,21 +21,23 @@ from pathlib import Path
 
 from . import extracted
 from . import ini
+from . import nup
 from . import state as statefile
-from .events import render
+from .events import load_catalog, render
+from .layout import ffx_windows
 from .shaders import has_shaders  # noqa: F401  (the window's Rebuild box)
 
 TEXT = Path(__file__).resolve().parent / 'text'
-UI_LANGUAGES = ('en', 'ru')
-STEP_ORDER = ('check', 'extract', 'lift', 'compile', 'prepare', 'dlss', 'ffx', 'cleanup')
+UI_LANGUAGES = ('en',)
+STEP_ORDER = ('check', 'extract', 'lift', 'compile', 'prepare', 'dlss', 'ffx', *(() if ffx_windows() else ('fsr3',)),
+              'cleanup')   # until the run's own list arrives (steps.py all_steps)
 # message parameter -> catalog id prefix of the names that replace its raw values
 PARAM_NAMES = {'lang': 'lang.', 'known': 'lang.', 'step': 'step.', 'input': 'param.input.'}
-LANG_RU = 0x19   # primary language id of Russian in a Windows LANGID
 
 
 def load_texts(lang):
     path = TEXT / f'{lang}.json'
-    return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+    return load_catalog(path) if path.is_file() else {}
 
 
 class Catalog:
@@ -78,19 +80,12 @@ def flat(value):
 
 
 def windows_ui_language():
-    """'ru' when the display language (Windows; elsewhere LC_ALL, LC_MESSAGES or LANG) is Russian, else 'en'."""
-    if os.name != 'nt':
-        loc = os.environ.get('LC_ALL') or os.environ.get('LC_MESSAGES') or os.environ.get('LANG') or ''
-        return 'ru' if loc.lower().startswith('ru') else 'en'
-    try:
-        langid = ctypes.windll.kernel32.GetUserDefaultUILanguage()
-    except (AttributeError, OSError):
-        return 'en'
-    return 'ru' if langid & 0x3ff == LANG_RU else 'en'
+    """The installer window is English-only."""
+    return 'en'
 
 
 def default_game_language(ui):
-    """en-US for every window language: the game cannot start in Russian (ini.PLAYABLE), the one other window language."""
+    """The game language chosen at first: en-US, as the window is in English."""
     return 'en-US'
 
 
@@ -108,6 +103,8 @@ def time_left(cat, seconds):
 
 def amount(cat, done, total, unit):
     """'6.0 / 16.0 GB', '120 / 4000 files'..., the progress of a phase whose size is known."""
+    if unit == 'bytes' and total < 1e9:
+        return cat('ui.amount_megabytes', done=round((done or 0) / 1e6), total=max(1, round(total / 1e6)))
     if unit == 'bytes':
         return cat('ui.amount_bytes', done=gib(done or 0), total=gib(total))
     id = f'ui.amount_{unit}'
@@ -125,7 +122,7 @@ class Form:
     lang: str = ''
     dest: str = ''
     dlss: bool = False     # download nvngx_dlss.dll (installer/steps.py, Dlss)
-    fsr4: bool = False     # the FidelityFX library for upscaler = fsr4 (installer/steps.py, Ffx)
+    fsr4: bool = False     # the FidelityFX libraries, FSR 4 and on Windows 3.1 (installer/steps.py, Ffx)
     prepare_shaders: str = 'now'   # now, background or off (installer/steps.py, Prepare); the window's default too
     prepare_again: bool = False           # --prepare-again (not with off)
 
@@ -151,13 +148,18 @@ class Form:
         Such a folder needs neither the update nor the keys; the keys only for add-on content."""
         return extracted.find(self.base.strip()) if self.base_folder() else None
 
+    def nup_game(self):
+        """True when the base entry names a .nup (installer/nup.py): it holds the update and add-on content itself
+        and needs no keys, as an extracted game; the keys only for an add-on content file given beside it."""
+        return nup.is_nup(self.base.strip()) if self.base.strip() else False
+
     def problems(self):
         """Ids of the entries that are missing or wrong, in screen order. A folder with xcx-install.json needs only
         itself; the CLI asks for the game files when it must extract again. An extracted game as the base game needs
         no update and the keys only with add-on content."""
         found = []
         update = self.update_mode()
-        game = self.extracted_game()
+        game = self.extracted_game() or self.nup_game()
         if not self.dest.strip():
             found.append('ui.need_dest')
         needed = () if update else ('base',) if game else ('base', 'update', 'keys')
@@ -184,8 +186,8 @@ class Form:
     def command(self, python, root=None, temp=None, verify=False):
         cmd = [str(python), '-m', 'installer']
         # an extracted game goes as --base FOLDER (the CLI reads it as --game); an update file next to it would make
-        # the CLI look for game files in that folder instead
-        update = '' if self.extracted_game() else self.update
+        # the CLI look for game files in that folder instead. A .nup goes the same way and holds its own update.
+        update = '' if self.extracted_game() or self.nup_game() else self.update
         for flag, value in (('--base', self.base), ('--update', update), ('--dlc', self.dlc),
                             ('--keys', self.keys), ('--lang', self.lang), ('--dest', self.dest)):
             if value.strip():
@@ -234,6 +236,7 @@ class Model:
         self.release = ''
         self.log_path = ''
         self.dest = ''
+        self.reasons = {}            # step id -> why it was skipped
         self.current = None          # step id running
         self.phase = None
         self.done = self.total = None
@@ -257,7 +260,7 @@ class Model:
         elif kind == 'plan':
             for s, reason in (e.get('skip') or {}).items():
                 if s in self.states and self.states[s] == PENDING:
-                    self.states[s] = SKIPPED
+                    self.states[s], self.reasons[s] = SKIPPED, reason
         elif kind == 'step':
             s, state = e.get('step'), e.get('state')
             if s not in self.states:
@@ -271,6 +274,8 @@ class Model:
                 self.current = None if self.current == s else self.current
             elif state == 'skipped':
                 self.states[s] = SKIPPED
+                self.reasons[s] = e.get('reason') or self.reasons.get(s, '')
+                self.current = None if self.current == s else self.current
         elif kind == 'progress':
             if e.get('step') in self.states and self.states[e['step']] == PENDING:
                 self.states[e['step']] = RUNNING
@@ -318,15 +323,24 @@ class Model:
                    temp_free=gib(sp.get('temp_free', 0)))
 
 
+def skip_text(cat, reason):
+    """Why a step was skipped, in the window language; the reason itself when the catalog lacks it."""
+    id = f'ui.skip_{reason}'
+    text = cat(id)
+    return reason if text == id else text
+
+
 def describe_event(cat, e):
     """One log line for an event, in the window language."""
     kind = e['type']
     if kind == 'step':
+        if e.get('reason') == 'failed':   # it ran and only warned: not "skipped"
+            return f'{cat("step." + e["step"])}: {skip_text(cat, "failed")}'
         text = f'{cat("step." + e["step"])}: {cat("ui.state_" + e["state"])}'
         if 'seconds' in e:
             text += f' ({cat("ui.seconds", n=format(e["seconds"], ".1f"))})'
         elif e.get('reason'):
-            text += f' ({e["reason"]})'
+            text += f' ({skip_text(cat, e["reason"])})'
         return text
     if kind == 'progress':
         text = cat(f'phase.{e["step"]}.{e["phase"]}')
@@ -418,5 +432,32 @@ class Process:
         return None
 
     def kill(self):
+        """Ends the process and everything it started, without a chance to clean up."""
+        if self.proc.poll() is not None:
+            return
+        if os.name == 'nt':
+            subprocess.run(['taskkill', '/T', '/F', '/PID', str(self.proc.pid)], capture_output=True,
+                           creationflags=CREATE_NO_WINDOW)
+        else:   # the tools run in sessions of their own (installer/steps.py run_tool), so no process group has them all
+            for pid in descendants(self.proc.pid):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
         if self.proc.poll() is None:
             self.proc.kill()
+
+
+def descendants(pid):
+    """Linux: the processes pid started, and those they started."""
+    children = {}
+    for stat in Path('/proc').glob('[0-9]*/stat'):
+        try:
+            parent = int(stat.read_bytes().rpartition(b')')[2].split()[1])   # after the command name: state, parent
+        except (OSError, IndexError, ValueError):
+            continue
+        children.setdefault(parent, []).append(int(stat.parent.name))
+    found = [pid]
+    for p in found:   # grows while it goes
+        found += children.get(p, [])
+    return found[1:]

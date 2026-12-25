@@ -7,6 +7,7 @@ These tests need no game files: a stand-in module answers each listed word, and 
 is asked for hook code; each address that gets some must be in the module's WORDS (for an entry hook: the function's
 first instruction).
 """
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -19,6 +20,7 @@ import avatar_beard  # noqa: E402
 import avatar_hair  # noqa: E402
 import battle_results  # noqa: E402
 import battle_spoils  # noqa: E402
+import dev_warp  # noqa: E402
 import field  # noqa: E402
 import battle_music  # noqa: E402
 import file_cancel  # noqa: E402
@@ -155,6 +157,31 @@ class HookSites(unittest.TestCase):
         self.check(field)
         self.mismatch(field)
 
+    def test_dev_warp(self):
+        self.check(dev_warp)
+        self.mismatch(dev_warp)
+        self.refuses(dev_warp, dev_warp.HOOKS)
+        mod = FakeModule(dev_warp)
+        self.assertEqual(dev_warp.entry(mod, BASE + dev_warp.FRAME), 'rt_dev_warp_frame(c);')
+        self.assertEqual(dev_warp.entry(mod, BASE + dev_warp.CONSOLE), 'rt_dev_console_command(c);')
+        self.assertEqual(dev_warp.entry(mod, BASE + dev_warp.LOAD_STEP), 'rt_dev_state_load(c);')
+        self.assertEqual(dev_warp.entry(mod, BASE + dev_warp.CONSOLE + 4), '')
+
+    def test_dev_warp_hooks_are_defined_and_the_console_line_is_a_test_line(self):
+        """Each function the hooks call is defined in runtime/ (a typo would only fail at link time, in a full build), and
+        the console's log line sits behind TEST_HOOKS_ON(), says the same thing a plan waits on, and has no game text."""
+        text = (ROOT / 'runtime' / 'dev_warp.c').read_text(encoding='utf-8')
+        state = (ROOT / 'runtime' / 'dev_state.c').read_text(encoding='utf-8')   # the load step's hook
+        header = (ROOT / 'runtime' / 'cpu.h').read_text(encoding='utf-8')
+        for hook in dev_warp.HOOKS.values():
+            name = re.match(r'(\w+)\(c\);', hook).group(1)
+            self.assertRegex(text + state, rf'(?m)^void {name}\(Cpu \*c\) \{{', name)
+            self.assertIn(f'void {name}(Cpu *c);', header, name)
+        body = text.split('void rt_dev_console_command(Cpu *c) {')[1].split('\n}\n')[0]
+        self.assertRegex(body, r'^\s*if \(!TEST_HOOKS_ON\(\)\) return;')   # first: nothing else runs while the hooks are off
+        self.assertEqual(re.findall(r'rt_log\("([^"]*)"', body), ['screen: barracks console opened'])
+        self.assertIn('LD16(c->x[0] + 0x66) != 0) return;', body)   # one line per open: the command's first call only
+
     def test_battle_music(self):
         self.check(battle_music)
         self.mismatch(battle_music)
@@ -188,6 +215,11 @@ class HookSites(unittest.TestCase):
             session_test.validate_patches(table)
         self.assertIsNotNone(hook_checks.refusal([session_test.SESSION_TEST]))
         session_test.validate_patches(SimpleNamespace(sites={'main': {session_test.SESSION_TEST + 4: None}}))
+        # the same for "connected?"
+        with self.assertRaises(ValueError):
+            session_test.validate_patches(SimpleNamespace(sites={'main': {session_test.CONNECTED: None}}))
+        self.assertIn(f'{session_test.CONNECTED:#x}', hook_checks.refusal([session_test.CONNECTED]))
+        session_test.validate_patches(SimpleNamespace(sites={'main': {session_test.CONNECTED + 4: None}}))
 
     def test_coop_hooks(self):
         self.check(coop_hooks)

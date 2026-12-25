@@ -5,7 +5,8 @@
 // The way in is the version at the top right of the F1 title strip: while a newer release is out it becomes a small
 // plate, "0.2.0 · 0.2.1 available" with a mint dot (amber and "important fix" for a release marked critical), and Y on a
 // pad, U on the keyboard or a click opens the update window. Under RecompLauncher it reads the full version text, then
-// "· RecompLauncher", and opens nothing (the launcher does the updating, and its rules forbid a check of ours).
+// "· RecompLauncher" (the launcher does the updating, and its rules forbid a check of ours) and opens What's new, the
+// installed version's notes, when the install has them.
 // version: the F1 menu's full version text (menu.cpp menu_version, with the build hash and the game version), which the
 // plate would otherwise hide: the window's "You have" row shows it.
 #pragma once
@@ -25,18 +26,33 @@ bool upd_ui_live(void);
 void upd_ui_card(ImDrawList *dl, float X, float Y, float H, bool pad);
 
 // The title strip's plate, in the Game look: right-aligned to right, centered on cy, text of size fs (today's version
-// text's), scale the menu's; pad: the last input was a pad (the Y cap, else U). False when there is no plate (nothing
-// newer, the check off, not checked yet): the caller draws its version text as before.
-bool upd_ui_plate_game(const char *version, float right, float cy, float fs, float scale, bool pad);
+// text's), scale the menu's; pad: the last input was a pad (the Y cap, else U). With nothing newer (or the check off) it
+// draws the version text as the menu always had it, which a click turns into the status window; while the version the
+// last update replaced is kept, "0.2.1 · 0.2.0 kept", which opens the update window with Go back.
+void upd_ui_plate_game(const char *version, float right, float cy, float fs, float scale, bool pad);
 // The same in the Classic look, on the title line, right-aligned in the window.
-bool upd_ui_plate_classic(const char *version, bool pad);
+void upd_ui_plate_classic(const char *version, bool pad);
 // "See 0.2.1" for the footer's hints (the Game look's hint line) while a newer release is out; false otherwise.
 bool upd_ui_see(char *out, size_t n);
-// Y (or U while no text field has the keyboard) opens the window while a newer release is out. The menu calls it only
-// while nothing else (a prompt, a popup, a list) has the input.
+// Y (or U while no text field has the keyboard) opens the update window while a newer release is out or an older version
+// is kept (Go back, the check's status and Check now), else the status window (how the check stands, with Check now);
+// under RecompLauncher What's new, when the install has its notes. The menu calls it only while nothing else (a prompt, a
+// popup, a list) has the input.
 void upd_ui_keys(bool typing);
 
-// The update window over F1, in the menu's style (look::on). Up from the plate or the card until B, Esc or a choice.
+// The update window, the status window or What's new over F1, in the menu's style (look::on): one at a time, up until B,
+// Esc or a choice.
 bool upd_ui_window_up(void);
 void upd_ui_window(const char *version, uint32_t w, uint32_t h, float scale, bool pad);
 bool upd_ui_launcher(void);       // RecompLauncher started the game: the Game tab's row is greyed (its rules)
+
+// What's new: the installed version's highlights, contributors and changes (update_check.h upd_whats_new),
+// over F1 in the update window's frame. It opens once, at the title screen, on the first start of a version: the title
+// screen asks for F1 (upd_ui_take_open), and closing the window closes F1 again (upd_ui_take_close). Under RecompLauncher
+// the plate opens it too. A highlight that adds a setting is a button: Try it closes the window and F1 goes to that row
+// (upd_ui_take_try, the setting's key). The contributors' strip links to the Credits tab (upd_ui_take_credits).
+void upd_ui_whats_new(uint32_t w, uint32_t h, float scale, bool pad);
+bool upd_ui_take_open(void);          // F1 should open for What's new (polled while F1 is closed)
+bool upd_ui_take_close(void);         // What's new closed and had opened F1 itself: close F1 (once)
+const char *upd_ui_take_try(void);    // a setting's key once after Try it, else NULL
+bool upd_ui_take_credits(void);       // once after the contributors' Credits link: F1 shows its Credits tab

@@ -37,6 +37,9 @@ each with its own pages.
 | [session.md](session.md) | co-op authors, reviewers | the co-op session and roster: members, peer ids and game stations, the owner, generations, what is told and in what order |
 | [addon.md](addon.md) | co-op authors, reviewers | the built-in co-op add-on: its settings, a room from the Create and Join cards or from the settings, what the screens and the log are told |
 | [provider.md](provider.md) | co-op authors, reviewers | the game's own play session in a co-op room: its network backend, start and end, session messages, hook sites |
+| [players.md](players.md) | co-op authors, reviewers | the members' characters in each other's world: party entries, the story members meanwhile, what stays out of the save |
+| [world.md](world.md) | co-op authors, reviewers | the room's creator's clock and weather on the other games, travelling with the creator, and lifts |
+| [enemies.md](enemies.md) | co-op authors, reviewers | the room's creator's enemies on the other games: the spawn, the objects, the copies |
 | [design.md](design.md) | everyone | how simulated online hooks the game, who owns each Online option, what is code |
 | [hooks.md](hooks.md) | reviewers, contributors | every patch site, what it replaces and why |
 | [saves.md](saves.md) | everyone | what is written where, and why a save stays safe |

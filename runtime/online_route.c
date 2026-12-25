@@ -1,7 +1,8 @@
 // Who serves each Online option (docs/sim-online/coop.md): the routing table simulated online and a co-op add-on share.
 // The Online row (xcx.ini online_mode) picks a mode at start: Off (the default: the game's online as shipped), Simulated (the
-// options simulated online answers), Co-op (the add-on serves what it registered) or Hybrid (the add-on serves what it
-// registered except Connect to Server and Quick Assignment, which stay simulated, as does the rest). The mode fills a
+// options simulated online answers), Co-op (the add-on serves what it registered, simulated online the rest it answers)
+// or Hybrid (the add-on serves what it registered except Connect to Server and Quick Assignment, which stay simulated,
+// as does the rest). The mode fills a
 // table of owners once, at start; simulated online's host functions ask it first (sim_online.c sim_owns), and an option
 // that isn't theirs gets the game's offline answer, so the add-on's own hooks of those screens can take it.
 //
@@ -108,6 +109,11 @@ void online_route_close(void) {
 
 const OnlineAddon *online_addon(void) { return addon_on ? &addon : NULL; }
 int online_coop_available(void) { return addon_on; }
+// The add-on serves Quick Assignment and squad tasks itself: in Co-op no squad of simulated online's runs then.
+int online_addon_serves_squad(void) {
+    const unsigned squad = 1u << OPT_QUICK | 1u << OPT_TASKS;
+    return addon_on && (addon.options & squad) == squad;
+}
 
 // The Online mode setting as written (ONLINE_*), before the add-on check: online_mode, Off when it is unset or
 // not one of the four values. The F1 menu's row reads it here too, so it shows what a start would run.
@@ -130,15 +136,16 @@ int online_route_apply(void) {
     }
     mode_now = mode;
     plat_mutex_unlock(&route_lock);
-    // Co-op: the add-on's options are its own, the rest the game's (the add-on's hooks show the offline note on a card
-    // it hasn't built). Hybrid: the add-on's options are its own, the rest simulated online's.
+    // Co-op: the add-on's options are its own, the rest simulated online's, so Connect to Server and the cards can be
+    // reached before the add-on serves them; each moves to the add-on once it registers it. Hybrid: the same, except
+    // that Quick Assignment's squad stays simulated whatever the add-on registers.
     for (int o = 0; o < OPT_COUNT; o++) {
         // Hybrid keeps Quick Assignment's squad simulated: Connect to Server, that card and the squad's records in the
         // Player List stay ours.
         const unsigned squad = 1u << OPT_CONNECT | 1u << OPT_QUICK | 1u << OPT_MEMBERS;
         unsigned theirs = mode == ONLINE_COOP ? addon.options : mode == ONLINE_HYBRID ? addon.options & ~squad : 0;
         int ext = addon_on && (theirs & 1u << o);
-        owners[o] = ext ? OWN_EXT : mode == ONLINE_SIMULATED || mode == ONLINE_HYBRID ? OWN_SIM : OWN_GAME;
+        owners[o] = ext ? OWN_EXT : mode == ONLINE_OFF ? OWN_GAME : OWN_SIM;
     }
 #ifndef XCX_NO_TEST_HOOKS
     const char *k = test_key("XCX_ONLINE_OWNERS");   // test key (environment only): "friends:game,create:ext"

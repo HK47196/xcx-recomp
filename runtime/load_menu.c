@@ -143,6 +143,7 @@ int rt_load_menu_handler(Cpu *c) {
         if (manager) {
             rt_call(c, F_REQUEST_SAVE_LOAD, 4, manager, 0ull, 1ull, 0ull);   // rt_call reads every argument as 64 bits
             load_pending = 1;
+            mod_state_load_screen(1);   // from here the game data may take the picked save's
         } else {
             rt_log("load menu: scene manager not found, Load ignored");
         }
@@ -158,6 +159,7 @@ int rt_load_menu_handler(Cpu *c) {
                 rt_call(c, F_RUN_FIELD_SCRIPT, 1, CONTINUE_SCRIPT);
                 rt_log("load menu: started fld_continue");
             }
+            mod_state_load_screen(0);   // after mod_state_menu_load, which counts as the title from there on
         }
     }
     memcpy(c->x, saved, sizeof saved);

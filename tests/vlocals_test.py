@@ -1,6 +1,7 @@
 """recomp/vlocals.py's rewrite of one emitted function, on made-up functions: which registers go local, where the
 syncs land (calls, rt_dispatch, rt_svc, returns, musttail returns, early returns inside a block), and which functions
-keep every register in the Cpu (a call that passes the Cpu to a generator hook, a form the rewrite does not know)."""
+keep every register in the Cpu (a call that passes the Cpu to a generator hook, inline asm, a form the rewrite does not
+know)."""
 import re
 import sys
 import unittest
@@ -105,6 +106,19 @@ class Rewrite(unittest.TestCase):
         out, stats = rw('\n    c->v[1] = c->v[2];\n    some_hook(c->x[0], c->x[1]);\n    return;')
         self.assertEqual(stats['v_hook_functions'], 0)
         self.assertEqual(mask(out), (1 << 1) | (1 << 2))
+
+    def test_inline_asm_keeps_registers_in_cpu(self):
+        # recomp/lifter.py emit_asm_batch loads and stores the V registers it names in c->v itself (the first form);
+        # foreign() sees no call in an asm operand ("r"(c)), so only the asm rule keeps these registers in the Cpu
+        for asm in ('__asm__ volatile("ldr q3, [%0, #560]\\n\\t.inst 0x4e231c62\\n\\tstr q2, [%0, #544]" :: "r"(c)'
+                    ' : "v2", "v3", "cc", "memory");',
+                    '__asm__ volatile("ldr q3, [%0, #560]" :: "r"(c->v) : "v3", "memory");'):
+            with self.subTest(asm=asm):
+                out, stats = rw(f'\n    c->v[1] = c->v[2];\n    {asm}\n    return;')
+                self.assertEqual(mask(out), 0)
+                self.assertNotIn('VSYNC', out)
+                self.assertEqual(stats['v_asm_functions'], 1)
+                self.assertEqual(stats['v_hook_functions'], 0)
 
     def test_unknown_forms_keep_registers_in_cpu(self):
         for body in ('\n    ((struct q *)&c->v[3])[0] = 0;', '\n    uint8_t *p = (uint8_t *)&c->v[3]; (void)p;',

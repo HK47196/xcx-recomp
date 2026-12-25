@@ -21,7 +21,7 @@ from .events import GAME_EXE
 
 # Set by Setup's own start (AppRun, the AppImage runtime, Python): not the game's business
 SETUP_ENV = ('TCL_LIBRARY', 'TK_LIBRARY', 'PYTHONDONTWRITEBYTECODE', 'PYTHONIOENCODING', 'PYTHONUTF8',
-             'PYTHONUNBUFFERED', 'PYTHONHOME', 'PYTHONPATH', 'APPDIR', 'APPIMAGE', 'ARGV0', 'OWD')
+             'PYTHONNOUSERSITE', 'PYTHONUNBUFFERED', 'PYTHONHOME', 'PYTHONPATH', 'APPDIR', 'APPIMAGE', 'ARGV0', 'OWD')
 
 
 def playable(dest, release):

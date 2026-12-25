@@ -47,6 +47,14 @@ uint64_t coop_call(Cpu *c, uint64_t fn, uint64_t a, uint64_t b, uint64_t d, uint
     return result;
 }
 
+uint64_t coop_actor(uint32_t handle) {
+    uint32_t generation = handle & 0x7ffff;
+    uint64_t row = COOP_MAIN(0x1dc1868) + (uint64_t)(handle >> 19 & 0xfff) * 0x18 + (handle >> 31 ? 0x1a028 : 0);
+    if (!generation || coop_u32(row, 0x20) != generation) return 0;
+    uint64_t actor = coop_u64(row, 0x10);
+    return coop_u32(actor, 0x130) == handle ? actor : 0;
+}
+
 static Block *block_of(uint64_t control) { return (Block *)(uintptr_t)(control - offsetof(Block, control)); }
 
 // The control block's two functions, called by the game's release: the last owner went, and the last weak owner went.

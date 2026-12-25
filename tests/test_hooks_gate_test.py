@@ -27,6 +27,7 @@ HOOK_API = re.compile(r'^(test_hooks_\w+|test_plan_\w+|test_world_loaded|input_f
                       r'|opt_row_arrow|test_time_init|test_weather_init|test_world_probe_init|world_probe_\w+|test_draw_\w+'
                       r'|vk_dump_poll|test_perf_init|rt_perf_step_\w+'
                       r'|test_traces_init|test_fnrec_hit|test_romfs_trace|rt_watch_arm'
+                      r'|test_avatar_init|test_avatar_frame|avatar_beard_test_\w+'
                       r'|test_dev_grant_init|dev_grant_frame|test_save_meta_init|save_meta_committed|save_meta_flush)$')
 HOOK_LOCAL = {
     'input.c': re.compile(r'^fake_\w+$'),                                    # XCX_FAKE_PAD
@@ -36,6 +37,8 @@ HOOK_LOCAL = {
     'time_of_day.c': re.compile(r'^\w+$'),                                      # all of it: XCX_TIME_OF_DAY
     'weather.c': re.compile(r'^\w+$'),                                          # all of it: XCX_WEATHER
     'world_probe.c': re.compile(r'^\w+$'),                                      # all of it: the world probe
+    'test_avatar.c': re.compile(r'^\w+$'),                                      # all of it: the plan lines face and facialhair
+    'avatar_beard.c': re.compile(r'^(test_note_ctl|avatar_beard_test_\w+)$'),        # the plan line facialhair
     'perf_step.c': re.compile(r'^\w+$'),                                        # all of it: the perf stepper
     'test_draw.c': re.compile(r'^\w+$'),                                        # all of it: what a draw is
     'nvn_api_cmd.c': re.compile(r'^draw_caller$'),                              # XCX_DRAW_CALLERS's stack walk
@@ -147,6 +150,7 @@ class TestHooksGate(unittest.TestCase):
             ('ui/menu.cpp', 'plan_frame'),                # per menu frame
             ('ui/option_rows.cpp', 'geom_page'),          # per menu page drawn
             ('dev_warp.c', 'dev_grant_frame'),            # per game frame update
+            ('dev_warp.c', 'test_avatar_frame'),          # per game frame update: the plan line "face"
             ('fs_host.c', 'save_meta_committed'),         # per save the game writes
         ]
         for rel, name in sites:

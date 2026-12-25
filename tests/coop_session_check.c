@@ -321,6 +321,7 @@ static void test_idle(void) {
     CHECK(coop_session_state(s) == COOP_SESSION_IDLE && !coop_roster_count(s) && !coop_roster_mask(s), "idle: empty");
     CHECK(!coop_session_self(s) && !coop_session_creator(s) && !coop_session_generation(s), "idle: no ids");
     CHECK(!coop_peer(s, 1) && !coop_peer_at_station(s, 1), "idle: no peers");
+    CHECK(!coop_session_capacity(s), "idle: no seats");
     CHECK(!coop_auth_owner(s, COOP_DOMAIN_WORLD) && !coop_auth_is_mine(s, COOP_DOMAIN_ENEMY), "idle: nobody owns");
     CHECK(!coop_session_send(s, 1, COOP_WIRE_STATE, "x", 1) && !coop_session_budget(s, 1), "idle: nothing is sent");
     coop_session_leave(s);
@@ -351,6 +352,7 @@ static void test_join(void) {
     CoopSession *a = game[0].s;
     STORY(&game[0], "S");
     CHECK(coop_session_state(a) == COOP_SESSION_ACTIVE && coop_roster_count(a) == 1, "a room of one is a session");
+    CHECK(coop_session_capacity(a) == COOP_MAX_PEERS, "a transport that names no seats gives the largest room");
     CHECK(coop_session_self(a) == 1 && coop_session_creator(a) == 1 && coop_session_generation(a) == 0x4000,
           "the creator knows itself and the generation");
     CHECK(game[0].log[0].roster_then == 1, "at the start the roster is this game alone");
@@ -765,10 +767,6 @@ static void test_contract(void) {
 // ---- the same layer on the real transport
 
 #include "platform/platform.h"
-#ifndef _WIN32
-#include <stdbool.h>
-bool SDL_SetClipboardText(const char *text) { (void)text; return true; }   // the one SDL call linux.c makes
-#endif
 void rt_mods_shutdown(void) {}      // the rest of the game's one call into the platform file's exit path
 
 static int wait_for(int (*done)(void)) {

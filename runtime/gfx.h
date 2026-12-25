@@ -105,6 +105,10 @@ typedef struct {
 typedef struct { uint8_t type, comps, packed; } GfxShaderIo;   // GFX_TYPE_*, components, 1 with a Component decoration
 int gfx_shader_stage(const GfxShader *s);                   // GFX_STAGE_VS, GFX_STAGE_FS or GFX_STAGE_CS
 int gfx_shader_resources(const GfxShader *s, int kind, const GfxShaderRes **res);   // count of GFX_RES_* kind; array in *res
+#define GFX_SLOT_WATER_HIST (-2)   // GfxShaderRes.slot of the texture vk_water_hist.c supplies
+// The version of a fragment shader with water reflections (water.c), made on the first call; NULL when it draws no water, or
+// the open sea and sea is 0. Render thread only. It has no input id, so no recorded pipeline key names it.
+const GfxShader *gfx_shader_water(const GfxShader *s, int sea);
 uint32_t gfx_shader_slot_mask(const GfxShader *s);                    // texture/image slots whose type its translation read
 uint32_t gfx_shader_inputs(const GfxShader *s, GfxShaderIo io[32]);    // Input Locations (VS attributes, FS varyings) as a mask
 uint32_t gfx_shader_outputs(const GfxShader *s, GfxShaderIo io[32]);

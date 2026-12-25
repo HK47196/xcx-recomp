@@ -2,6 +2,7 @@
 its script. The game side is tests/mods/game_stub.c: with MOD_TEST_GAME set it hands over two enemy.defeated and one
 zone.entered event and prints the actions it gets."""
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -22,8 +23,9 @@ class GameEvents(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name)/'mods'; self.root.mkdir()
-    def run_host(self,game=True):
+    def run_host(self,game=True,author=None):
         env=dict(os.environ)
+        if author: env['MOD_TEST_AUTHOR']=str(author)
         if game: env['MOD_TEST_GAME']=game if isinstance(game,str) else '1'
         p=subprocess.run([str(EXE),str(self.root)],capture_output=True,text=True,timeout=5,env=env)
         self.assertEqual(p.returncode,0,p.stdout+p.stderr); self.assertEqual(p.stderr,'')
@@ -78,16 +80,16 @@ class GameEvents(unittest.TestCase):
         for id in ('aalight','ddlight','eelight','fflight'):
             self.assertIn(f'{id} log game: light row 2021',out); self.assertIn(f'{id} log game: light row 2022',out)
         self.assertNotIn('missed',out)
-    def test_16_mods_each_get_their_floor(self):
-        # the most Lua mods that run (MOD_LIMIT): a heavy one first and 15 that use most of their 1000-step floor;
+    def test_64_mods_each_get_their_floor(self):
+        # the most Lua mods that run (MOD_LIMIT): a heavy one first and 63 that use most of their 1000-step floor;
         # every one hears every defeat
         self.heavy('aaheavy',9000)
-        ids=['m%02d'%i for i in range(15)]
+        ids=['m%02d'%i for i in range(63)]
         for id in ids: self.heavy(id,200)
         self.enable('aaheavy',*ids)
         out=self.run_host('bench:4')
         self.assertNotIn('missed',out); self.assertNotIn(' error',out)
-        self.assertEqual(out.count(' ready '),16)
+        self.assertEqual(out.count(' ready '),64)
     def test_a_burst_of_events_reaches_every_mod(self):
         # each event has its own shared budget: 24 defeats in a row, three mods using about two thirds of it together
         for id in ('one','two','three'): self.heavy(id,2500)
@@ -116,7 +118,7 @@ class GameEvents(unittest.TestCase):
                             "..' steps '..host.limits.steps_per_call..' mods '..host.limits.mods..' toast '..host.limits.toast_bytes) end,"
                             " shutdown=function() end, events={['host.started']=function() end}}")
         self.enable('asks'); out=self.run_host()
-        self.assertIn('has true true false false true steps 20000 mods 16 toast 95',out)
+        self.assertIn('has true true false false true steps 20000 mods 64 toast 95',out)
     def test_an_event_from_a_newer_build_is_a_note(self):
         # an api=2 mod listening for an event this build lacks still runs; the Mods tab and the log say what it needs
         self.package('ahead',"return {init=function() end, shutdown=function() end, events={['host.started']=function() end,\n"
@@ -211,5 +213,74 @@ class GameEvents(unittest.TestCase):
         self.assertIn('game: inifile toast kills 2',self.run_host())
         ini.write_text(ini.read_text(encoding='utf-8').replace('coop=local','coop=yes'),encoding='utf-8')
         self.assertIn('Invalid coop',self.run_host())
+
+    # Author mode (docs/lua-mods.md, "Author mode"): what the rules leave open, done on purpose.
+    def logger(self,id,extra=''):
+        self.package(id,"return {init=function() host.log('init') "+extra+" end, shutdown=function() end, events={['host.started']=function() host.log('started') end,\n"
+                        " ['game.save.loaded']=function(e) host.log('loaded') end,\n"
+                        " ['game.enemy.defeated']=function(e) host.log('row '..e.row..' seq '..e.seq) end}}\n")
+    def test_author_mode_shuffles_between_mods_and_holds_events_in_order(self):
+        ids=['m1','m2','m3','m4']
+        for id in ids: self.logger(id)
+        self.enable(*ids)
+        orders=set()
+        for seed in (1,2,3,4,5):
+            out=self.run_host(author=seed)
+            self.assertIn('author mode on (seed %d)'%seed,out)
+            for id in ids:   # each mod hears its own events in order
+                self.assertLess(out.index(id+' log game: row 2021'),out.index(id+' log game: row 2022'))
+            orders.add(tuple(sorted(ids,key=lambda i:out.index(i+' log game: row 2021'))))
+            self.assertRegex(out,r'author mode: [1-9]\d* events shuffled between mods, [1-9]\d* held back')
+        self.assertGreater(len(orders),1)   # the order between mods differs from seed to seed
+        self.assertNotIn('author mode',self.run_host())   # off unless asked for
+
+    def test_author_mode_starts_each_script_again_at_a_save_load(self):
+        # rows 1 and 2, a save load, row 3: a count kept in a Lua variable starts over, and what init registered the
+        # first time (a settings page here) stands without a second declaration or an error
+        self.package('counter',"local kills=0\nreturn {init=function() host.log('init'); host.settings.register{version=1,id='page',title='T',fields={{id='on',label='On',type='bool',default=false}}} end,"
+                               " shutdown=function() end, events={['host.started']=function() host.log('started') end,"
+                               " ['game.save.loaded']=function(e) host.log('loaded') end,"
+                               " ['game.enemy.defeated']=function(e) kills=kills+1; host.log('row '..e.row..' kills '..kills) end}}")
+        self.enable('counter')
+        out=self.run_host('fault',author=7)
+        self.assertIn('counter log game: row 2 kills 2',out)
+        self.assertIn('counter started again at the save load (author mode)',out)
+        self.assertIn('counter log game: row 3 kills 1',out)
+        self.assertEqual(out.count('counter log init: init'),2); self.assertEqual(out.count('counter log event: started'),1)   # host.started once
+        self.assertNotIn(' error',out)
+        self.assertLess(out.index('started again'),out.index('counter log game: loaded'))
+        self.assertIn('counter log game: row 3 kills 3',self.run_host('fault'))   # without it the state lives on
+
+    def test_author_mode_gives_only_the_floor(self):
+        # big needs about 1200 steps: past its own floor, within it plus what a light mod ahead of it leaves; it
+        # faults wherever the shuffle puts it, so steps one mod leaves never pass to the next
+        self.heavy('big',600)
+        self.package('small',"return {init=function() end, shutdown=function() end, events={['host.started']=function() end,\n"
+                             " ['game.enemy.defeated']=function(e) host.log('small row '..e.row) end}}\n")
+        self.package('limits',"return {init=function() host.log('per event '..host.limits.steps_per_event..' floor '..host.limits.steps_floor) end,"
+                              " shutdown=function() end, events={['host.started']=function() end}}")
+        self.enable('big','small','limits')
+        orders=set()
+        for seed in range(1,17):
+            out=self.run_host(author=seed)
+            self.assertIn('big error game',out,seed); self.assertNotIn('small error',out,seed)
+            self.assertIn('small row',out,seed); orders.add(out.index('small row')<out.index('big error game'))   # big faults at the first row, then hears no more
+        self.assertEqual(orders,{True,False})   # small ran ahead of big at least once: its leftover steps didn't help
+        self.assertIn('per event 1000 floor 1000',out)
+        out=self.run_host()
+        self.assertNotIn('big error',out); self.assertIn('per event 25000 floor 1000',out)
+
+    def test_author_mode_skips_seq_numbers(self):
+        # host.log keeps only a mod's first lines, so the mod checks the order itself and says so at shutdown
+        self.package('gaps',"local n,last,ordered=0,0,true\nreturn {init=function() end, events={['host.started']=function() end,\n"
+                            " ['game.enemy.defeated']=function(e) n=n+1; if e.seq<=last then ordered=false end; last=e.seq end},\n"
+                            " shutdown=function() host.log('heard '..n..' last seq '..last..' ordered '..tostring(ordered)) end}\n")
+        self.enable('gaps')
+        out=self.run_host('bench:40',author=9)
+        m=re.search(r'heard (\d+) last seq (\d+) ordered (\w+)',out); self.assertTrue(m,out)
+        self.assertEqual(m.group(1),'40'); self.assertEqual(m.group(3),'true')   # every event, in order
+        self.assertGreater(int(m.group(2)),40)   # with numbers skipped
+        self.assertRegex(out,r'[1-9]\d* seq numbers skipped')
+        self.assertIn('heard 40 last seq 40 ordered true',self.run_host('bench:40'))
 
 if __name__=='__main__': unittest.main()

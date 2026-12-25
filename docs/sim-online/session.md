@@ -19,6 +19,7 @@ member it came from.
 | `coop_session_leave` | `coop_session_leave(s)` | leaves; the creator's leaving ends the room for everyone |
 | | `coop_session_poll(s)` | once per frame: takes what the transport has, updates the roster, runs the callbacks |
 | `coop_roster_count` | `coop_roster_count(s)` | members, this game included; `coop_roster_mask` gives them as bits |
+| | `coop_session_capacity(s)` | the room's seats, 2 to 4, as its creator set them |
 | `coop_peer` | `coop_peer(s, id)` | the member with that peer id, or NULL; `coop_peer_at_station` finds it by station |
 | `coop_on_peer` | `coop_on_peer(s, callback, context)` | another member joined or left |
 | | `coop_on_session`, `coop_on_message` | the session started or ended; a whole message from a member |
@@ -140,7 +141,7 @@ member that is there, a leave or a message of one that is not, an id that is no 
 - The game does not call it. The add-on registration creates and joins a room from the Online cards or from
   configuration; the adapter maps stations to the game's provider and party entries.
 - Re-creating a room after its creator left (stage 2).
-- A kick, and a room's capacity as the members see it. The hub has both; they come with their first user.
+- A kick. The hub has it; it comes with its first user.
 
 ## Test
 

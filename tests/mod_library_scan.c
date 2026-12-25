@@ -1,6 +1,7 @@
 // The game's reading of the mods folder (runtime/mod_library.c: normalise and rescan) on its own, for
 // tests/mods_manager_test.py, which compares it with XCX Setup's (installer/mods.py). Prints one line per note
-// ("note <error> <text>") and per mod row ("row <id> <kind> <name>"). With an id and a game path, it also turns that
+// ("note <error> <text>") and per mod row ("row <id> <kind> <name>"). With XCX_MOD_SCAN_ON=<id> it turns that mod on as
+// the Mods tab does and prints the outcome ("message <error> <text>"). With an id and a game path, it also turns that
 // mod on and asks runtime/romfs_mods.c for the path ("lookup <found> <host path>"). With XCX_MOD_INDEX, it reads that
 // index as modlib_authors does and prints the Credits tab's mod authors ("authors <state>", then "author <author>|<mod name>").
 //
@@ -96,7 +97,7 @@ int mod_strict_refused(const char *folder, char *why, size_t cap, int *later) {
     return 0;
 }
 // nor any mod all or nothing (runtime/mod_whole.c)
-const char *mod_whole_game_version(void) { return "1.4.3"; }
+const char *mod_whole_game_version(void) { return "2.0.0"; }
 int mod_whole_reason(int unmet, const char *why, char *out, size_t cap) {
     (void)unmet, (void)why, (void)out, (void)cap;
     return 0;
@@ -152,12 +153,17 @@ int main(int argc, char **argv) {
     rescan();
     for (int i = 0; i < view.nnotes; i++) printf("note %d %s\n", view.notes[i].error, view.notes[i].text);
     for (int i = 0; i < view.count; i++) printf("row %s %s %s\n", view.rows[i].id, view.rows[i].kind, view.rows[i].name);
+    for (int i = 0; i < view.count; i++) if (view.rows[i].over_limit) printf("over %s\n", view.rows[i].id);
     printf("hidden %d\n", view.hidden);
     if (getenv("XCX_MOD_INDEX")) {
         authors_thread(NULL);
         printf("authors %d\n", authors_view.state);
         for (int i = 0; i < authors_view.count; i++)
             printf("author %s|%s\n", authors_view.rows[i].author, authors_view.rows[i].name);
+    }
+    if (getenv("XCX_MOD_SCAN_ON")) {   // turns that mod on as the Mods tab does: the outcome line, and enabled.txt after
+        set_enabled_now(getenv("XCX_MOD_SCAN_ON"), 1);
+        printf("message %d %s\n", view.message_error, view.message);
     }
     if (argc > 2) {
         char out[4200] = "";

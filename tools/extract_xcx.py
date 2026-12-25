@@ -4,8 +4,9 @@
         [--hactool <hactool.exe>] [--work build]
 
 Writes build/extracted/upd/{exefs,romfs}. The RomFS merge is tools/extract.py merge_update_romfs (hactool merges the
-base Program NCA with the update's BKTR section and checks all six IVFC levels). XCX has no reference hashes yet, so
-nothing is compared against known dumps. Key values are read by the tools from the keys file and never printed.
+base Program NCA with the update's BKTR section and checks all six IVFC levels). Unlike tools/extract.py, this helper
+does not compare against tools/data/expected-xcx-*.json. Key values are read by the tools from the keys file and never
+printed.
 """
 import argparse
 import sys

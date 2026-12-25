@@ -29,7 +29,7 @@ import cfg_rows  # noqa: E402
 # The settings functions (runtime/cfg.h), by what the key needs. A helper whose first parameter is a const char * that it
 # passes on to one of these (opt_toggle, flight.c env_u, menu.cpp row_sizes, ...) is found from its definition and
 # needs what the function it passes the name to needs (wrappers()).
-NEEDS_ROW = {'cfg_value', 'cfg_int', 'cfg_double', 'cfg_bool', 'cfg_meta'}
+NEEDS_ROW = {'cfg_value', 'cfg_int', 'cfg_double', 'cfg_bool', 'cfg_meta', 'opt_focus_key'}   # opt_focus_key: the menu's cursor on a row
 NEEDS_KEY = {'cfg_get', 'cfg_is_set', 'cfg_from_env', 'cfg_set', 'test_key_set', 'test_key'}   # test keys: the gate's list is their rows (test_hooks.c)
 # Functions that take an XCX_ name but bypass the settings: the process environment only (child processes, probes).
 ENV_ONLY = {'getenv', 'plat_getenv', 'plat_setenv', 'setenv', 'putenv', '_putenv'}

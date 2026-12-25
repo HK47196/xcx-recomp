@@ -25,10 +25,10 @@ def groups():
 
 
 def tables():
-    """The bodies of runtime/ui_text.c's full tables, by name: English, Russian and Simplified Chinese."""
+    """The bodies of runtime/ui_text.c's full tables, by name: English and Simplified Chinese."""
     src = TEXT.read_text(encoding='utf-8')
     out = {}
-    for name in ('text_en', 'text_ru', 'text_zh_hans'):
+    for name in ('text_en', 'text_zh_hans'):
         m = re.search(r'static const char \*const ' + name + r'\[UI_TEXT_COUNT\] = \{(.*?)\n\};', src, re.S)
         assert m, f'{name} not found in {TEXT}'
         out[name] = m.group(1)

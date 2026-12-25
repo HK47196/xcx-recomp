@@ -84,10 +84,10 @@ int main(void) {
     b.name = "second";
     CHECK(online_addon_register(&b) == 0 && !strcmp(online_addon()->name, "test add-on"));
 
-    // Co-op: what it registered is its own, the rest the game's; nothing of ours runs.
-    CHECK(online_route_apply() == 0);
+    // Co-op: what it registered is its own, the rest ours where simulated online answers it, else the game's.
+    CHECK(online_route_apply() == 1);
     CHECK(online_mode() == ONLINE_COOP);
-    for (int o = 0; o < OPT_COUNT; o++) CHECK(online_owner(o) == (PRIVATE & 1u << o ? OWN_EXT : OWN_GAME));
+    for (int o = 0; o < OPT_COUNT; o++) CHECK(online_owner(o) == (PRIVATE & 1u << o ? OWN_EXT : SIMV(o)));
 
     // Late: once the table is filled, a registration is logged and ignored.
     reset("coop");
@@ -117,8 +117,19 @@ int main(void) {
     a = fake();
     a.options = PRIVATE | 1u << OPT_CONNECT | 1u << OPT_QUICK | 1u << OPT_MEMBERS;
     CHECK(online_addon_register(&a) == 1);
-    CHECK(online_route_apply() == 0 && online_owner(OPT_CONNECT) == OWN_EXT && online_owner(OPT_QUICK) == OWN_EXT &&
-          online_owner(OPT_MEMBERS) == OWN_EXT);
+    CHECK(online_route_apply() == 1 && online_owner(OPT_CONNECT) == OWN_EXT && online_owner(OPT_QUICK) == OWN_EXT &&
+          online_owner(OPT_MEMBERS) == OWN_EXT && online_owner(OPT_TASKS) == OWN_SIM);
+    // ... and one that serves all four of simulated online's options leaves its patch set off in Co-op.
+    reset("coop");
+    a = fake();
+    a.options = PRIVATE | 1u << OPT_CONNECT | 1u << OPT_QUICK | 1u << OPT_MEMBERS | 1u << OPT_TASKS;
+    CHECK(online_addon_register(&a) == 1);
+    CHECK(online_route_apply() == 0 && online_owner(OPT_TASKS) == OWN_EXT);
+    CHECK(online_addon_serves_squad());
+    reset("coop");
+    a = fake();
+    a.options = PRIVATE | 1u << OPT_QUICK;
+    CHECK(online_addon_register(&a) == 1 && !online_addon_serves_squad());
 
     // Simulated and Off: a registered add-on serves nothing.
     reset("simulated");
@@ -140,8 +151,8 @@ int main(void) {
     got = online_addon();
     CHECK(got && got->options == 1u << OPT_QUICK && !got->create && !got->join && !got->friends && !got->leave);
     CHECK(got && got->size == sizeof(OnlineAddon));
-    CHECK(online_route_apply() == 0);
-    for (int o = 0; o < OPT_COUNT; o++) CHECK(online_owner(o) == (o == OPT_QUICK ? OWN_EXT : OWN_GAME));
+    CHECK(online_route_apply() == 1);
+    for (int o = 0; o < OPT_COUNT; o++) CHECK(online_owner(o) == (o == OPT_QUICK ? OWN_EXT : SIMV(o)));
 
     // flags and start come after leave: an add-on built without them reads as no details screen, one built with them keeps both, a start
     // handler without the flag is dropped and a flag this build doesn't have is left out.
@@ -195,13 +206,13 @@ int main(void) {
     a.create = NULL, a.join = NULL;
     drop_log[0] = 0;
     CHECK(online_addon_register(&a) == 1 && online_addon()->options == 1u << OPT_FRIENDS && !drop_log[0]);
-    // ... and an add-on left with nothing still counts as present: Co-op applies, every option the game's.
+    // ... and an add-on left with nothing still counts as present: Co-op applies, every option as in Simulated.
     reset("coop");
     a = fake();
     a.create = NULL, a.join = NULL, a.friends = NULL;
     CHECK(online_addon_register(&a) == 1 && online_addon()->options == 0 && strstr(last_log, "nothing"));
-    CHECK(online_route_apply() == 0 && online_mode() == ONLINE_COOP);
-    for (int o = 0; o < OPT_COUNT; o++) CHECK(online_owner(o) == OWN_GAME);
+    CHECK(online_route_apply() == 1 && online_mode() == ONLINE_COOP);
+    for (int o = 0; o < OPT_COUNT; o++) CHECK(online_owner(o) == SIMV(o));
 
     // The add-on's credit becomes Online mode Co-op's; an add-on built before the field, or without one, gives none.
     reset("coop");

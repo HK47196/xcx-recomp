@@ -1,0 +1,59 @@
+# Posts new issues and releases to the Discord server's GitHub channel as they come, and once a day a list of what was
+# merged here and in xcx-recomp-mods (tools/discord_feed.py; tests/discord_feed_test.py tests it and this file).
+# Needs the secret DISCORD_WEBHOOK, the address of the channel's webhook; without it, nothing is posted.
+#
+# An issue's title is hostile input: no step takes any part of an issue or a release from an expression, the script
+# reads the event file. GitHub runs these events from the default branch or the release's tag, never from a pull request.
+#
+# No concurrency group: GitHub keeps one waiting run per group and cancels the others, so of several issues opened
+# together some would never be posted. In a wave of spam issues, disable this workflow on the Actions tab.
+name: Discord feed
+
+on:
+  issues:
+    types: [opened]
+  release:
+    types: [published]
+  schedule:
+    - cron: "17 12 * * *"   # the digest's day ends at 12:00 UTC
+  workflow_dispatch:
+    inputs:
+      day:
+        description: "Digest of the 24 hours up to 12:00 UTC on this day (YYYY-MM-DD); empty: the last one"
+        default: ""
+      dry_run:
+        description: "Print the digest in the log instead of posting it"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  post:
+    if: github.repository == 'jmars125/xcx-recomp'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/discord_feed.py
+          sparse-checkout-cone-mode: false
+      - name: New issue or release
+        if: github.event_name == 'issues' || github.event_name == 'release'
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+        run: |
+          python3 --version
+          python3 -I tools/discord_feed.py live
+      - name: Daily digest
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          GH_TOKEN: ${{ github.token }}
+          DAY: ${{ inputs.day }}
+          DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: |
+          python3 --version
+          python3 -I tools/discord_feed.py digest --day "$DAY" $DRY_RUN

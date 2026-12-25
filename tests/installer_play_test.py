@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
 from installer import cli, gui, play, recent, state  # noqa: E402
-from installer_test import Bed  # noqa: E402
+from installer_test import Bed, fake_steps  # noqa: E402
 
 FAKE_GAME = 'fake-game.cmd' if os.name == 'nt' else 'fake-game'
 
@@ -76,6 +76,53 @@ class MarkerTest(unittest.TestCase):
     def test_update_marks_the_new_release(self):
         self.bed.run()
         self.assertEqual(self.bed.run(release='1.1').state['complete'], '1.1')
+
+    def done(self):
+        """recomplauncher.json's prepare.done file is in the install folder."""
+        return (self.bed.dest / state.DONE).is_file()
+
+    def test_done_file_follows_the_runs(self):
+        self.bed.run(fail={'compile': 'error'})
+        self.assertFalse(self.done())
+        self.bed.run()
+        self.assertTrue(self.done())
+        self.bed.run()   # nothing to build
+        self.assertTrue(self.done())
+        for how in ('error', 'cancel'):
+            (self.bed.dest / 'compile.out').unlink(missing_ok=True)
+            self.bed.run(fail={'compile': how})
+            self.assertFalse(self.done(), how)
+            self.bed.run()
+            self.assertTrue(self.done(), how)
+
+    def test_done_file_is_gone_while_a_step_changes_the_folder(self):
+        # so a run that is killed, with no chance to clean up, leaves none
+        self.bed.run()
+        (self.bed.dest / 'compile.out').unlink()
+        seen = []
+
+        def watched():
+            steps = fake_steps()
+            for s in steps:
+                if s.id == 'compile':
+                    s.run = lambda ctx, run=s.run: seen.append(self.done()) or run(ctx)
+            return steps
+
+        self.assertEqual(self.bed.run(steps=watched).result, 'ok')
+        self.assertEqual(seen, [False])
+        self.assertTrue(self.done())
+
+    def test_a_folder_built_before_the_done_file_gets_one(self):
+        self.bed.run()
+        (self.bed.dest / state.DONE).unlink()
+        self.bed.run()
+        self.assertTrue(self.done())
+
+    def test_a_done_file_left_over_is_removed_before_a_step_runs(self):
+        self.bed.run(fail={'compile': 'error'})
+        (self.bed.dest / state.DONE).write_text('1.0')   # no `complete` in the record beside it
+        self.bed.run(fail={'compile': 'error'})
+        self.assertFalse(self.done())
 
 
 @mock.patch.object(play, 'GAME_EXE', FAKE_GAME)
@@ -182,6 +229,7 @@ class ArgsTest(unittest.TestCase):
         self.assertEqual(game, ['--fullscreen', '--set', 'FPS_LIMIT=30'])
 
     def test_after_double_dash_all_go_to_the_game(self):
+        self.assertEqual(gui.parse(['--lang', 'ru', '--play'])[1], [])   # an older shortcut still starts
         args, game = gui.parse(['--dest', 'D', '--', '--lang', 'ru', '--set=A=1'])
         self.assertEqual((args.dest, args.lang), (Path('D'), None))
         self.assertEqual(game, ['--lang', 'ru', '--set=A=1'])
@@ -213,10 +261,12 @@ class StartTest(unittest.TestCase):
             self.assertEqual(play.run(Path(self.tmp.name) / 'none'), 127)
 
     def test_setup_environment_stays_out(self):
-        with mock.patch.dict(os.environ, {'TCL_LIBRARY': 'x', 'APPDIR': 'y', 'XCX_KEEP': '1'}):
+        with mock.patch.dict(os.environ, {'TCL_LIBRARY': 'x', 'APPDIR': 'y', 'PYTHONNOUSERSITE': '1',
+                                          'XCX_KEEP': '1'}):
             env = play.game_env()
         self.assertNotIn('TCL_LIBRARY', env)
         self.assertNotIn('APPDIR', env)
+        self.assertNotIn('PYTHONNOUSERSITE', env)
         self.assertEqual(env['XCX_KEEP'], '1')
 
     def test_cli_play_on_a_finished_folder_starts_at_once(self):

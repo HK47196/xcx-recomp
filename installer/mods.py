@@ -180,6 +180,19 @@ def script_mod(folder):
 
 
 LISTS = {'romfs': 'romfs-enabled.txt', 'lua': 'enabled.txt'}
+# The Lua mods the game runs at once (runtime/mod_settings.h, MOD_LIMIT): runtime/mod_package.c runs the first 64 in
+# enabled.txt and leaves the rest off. set_enabled refuses one more, as the game's Mods tab does
+# (runtime/mod_library.c, set_enabled_now), and installed() notes the ones a list edited by hand leaves off.
+LUA_ON_MAX = 64
+
+
+def lua_on(root):
+    """The Lua mods enabled.txt turns on, each once, in its order (the game counts them so)."""
+    out = []
+    for i in read_list(root / 'enabled.txt'):
+        if valid_id(i) and i not in out:
+            out.append(i)
+    return out
 
 
 # ---- mods put in mods/ by hand ---------------------------------------------------------------------------------------
@@ -555,6 +568,9 @@ def installed(dest, notes=None):
     found = normalise(root)
     if notes is not None:
         notes.extend(found)
+        lua = lua_on(root)
+        if len(lua) > LUA_ON_MAX:
+            notes.append(('mods.lua_over_limit', {'mods': ', '.join(lua[LUA_ON_MAX:]), 'max': LUA_ON_MAX}))
     record = load_record(root)
     on = {k: set(read_list(root / f)) for k, f in LISTS.items()}
     caps = read_capabilities(root, Path(dest) / GAME_EXE if (Path(dest) / GAME_EXE).is_file() else None)
@@ -579,10 +595,10 @@ def installed(dest, notes=None):
 
 
 def local_descriptions(info):
-    """A mod's own description from its library.ini, by language ({'en': .., 'ru': ..}; only the ones it has):
-    description, description.ru, description.zh-Hans. Built-in mods carry them; the library's text wins otherwise."""
+    """A mod's own description from its library.ini, by language ({'en': .., 'zh-Hans': ..}; only the ones it has):
+    description, description.zh-Hans. Built-in mods carry them; the library's text wins otherwise."""
     out = {}
-    for lang, key in (('en', 'description'), ('ru', 'description.ru'), ('zh-Hans', 'description.zh-Hans')):
+    for lang, key in (('en', 'description'), ('zh-Hans', 'description.zh-Hans')):
         if info.get(key):
             out[lang] = info[key]
     return out
@@ -1046,6 +1062,10 @@ def set_enabled(dest, mid, on):
     kind = kind_of(root, mid)
     if not kind or not (root / mid).is_dir():
         raise ModError('mods.not_installed', id=mid)
+    if on and (kind == 'lua' or script_mod(root / mid)):
+        lua = lua_on(root)
+        if mid not in lua and len(lua) >= LUA_ON_MAX:
+            raise ModError('mods.lua_limit', mod=mid, max=LUA_ON_MAX)
     path = root / LISTS[kind]
     # read once: the game's Mods tab writes the same list, and the later of two writers wins (each writes it whole)
     listed = read_list(path)
@@ -1111,7 +1131,7 @@ def status(dest, index, notes=None):
 
 
 def state_text(cat, row):
-    """A row's State column in the Mods window (installer/gui_mods.py); cat looks a text up by its key."""
+    """A row's state on the Mods page (installer/gui_mods.py); cat looks a text up by its key."""
     if not row['installed']:
         return cat('mods.state_available')
     state = cat('mods.state_update' if row.get('update') else 'mods.state_on' if row['enabled'] else 'mods.state_off')

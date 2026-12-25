@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MODLIB_ROWS 64
+#define MODLIB_ROWS 128   // the 64 Lua mods that may run (MOD_LIMIT), the game-file mods and the library's others
 #define MODLIB_NOTES 16
 
 // A line on a folder of the mods folder put there by hand: moved to the layout the game reads, or not read and why.
@@ -32,10 +32,11 @@ typedef struct {
     // Shipped with this build (builtin_mods_ships, runtime/builtin_mods.c): it can't be downloaded again, so it can
     // be turned off but not removed.
     int builtin;
-    // The mod's own description from its library.ini, in the other menu languages (description.ru,
-    // description.zh-Hans); description above holds the library's text, else library.ini's description.
-    char description_ru[800];     // wider: Cyrillic and CJK take two and three bytes a letter
-    char description_zh_hans[800];
+    // A Lua mod turned on past the MOD_LIMIT the game runs (mod_library.c, mark_over_limit_locked): it stays off.
+    int over_limit;
+    // The mod's own description from its library.ini, in Simplified Chinese (description.zh-Hans);
+    // description above holds the library's text, else library.ini's description.
+    char description_zh_hans[800];   // wider: CJK takes three bytes a letter
 } ModLibRow;
 
 enum { MODLIB_IDLE, MODLIB_LOADING, MODLIB_WORKING };

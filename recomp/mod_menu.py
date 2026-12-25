@@ -10,6 +10,7 @@ INSTALL=BASE+0x83938c
 LABEL_ENTRY=BASE+0x66bee8
 LABEL_TAIL=BASE+0x66bf44
 RAW_SETTER=BASE+0x91720c
+ROW_HANDLER = BASE + 0x838fcc   # the plain parent handler: also the runtime's own Online row (rt_mod_menu_row)
 LIFETIME = {BASE + 0x8392a0, BASE + 0x8394a0}
 WORDS = {0x83a46c:0x97f8c69f,0x83938c:0x52823309,0x839340:0x91026260,0x66bee8:0xa9bd7bfd,0x66bf44:0x140aac87,0x91720c:0xa9bd7bfd,0x83abbc: 0xf948ce61, 0x83abc0: 0xaa1303e0, 0x83abc4: 0x94000375,
          0x83abc8: 0x3607f7c0, 0x83abcc: 0xb000a8e8, 0x83aac0: 0x52800034,
@@ -29,5 +30,5 @@ def validate(mod, raw):
 
 def validate_patches(table):
     for off in table.sites.get('main', {}):
-        if 0x83aa70 <= off < 0x83ad20 or 0x8392a0 <= off < 0x83959c or 0x83a180 <= off < 0x83a540 or 0x66bee8 <= off < 0x66bf80 or 0x91720c <= off < 0x917288:
+        if 0x83aa70 <= off < 0x83ad20 or 0x8392a0 <= off < 0x83959c or 0x83a180 <= off < 0x83a540 or 0x66bee8 <= off < 0x66bf80 or 0x91720c <= off < 0x917288 or off == 0x838fcc:
             raise ValueError('Mod menu: overlapping instruction patch')

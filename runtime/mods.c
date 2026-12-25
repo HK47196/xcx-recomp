@@ -43,6 +43,8 @@ static void wake_worker(void) {plat_mutex_lock(&lock);plat_cond_broadcast(&condi
 // From the game's threads (mod_game.c): a wake that never waits. When the lock is busy the worker is awake or about to
 // look again within its idle wait.
 static void wake_worker_try(void) {if(plat_mutex_trylock(&lock)){plat_cond_broadcast(&condition);plat_mutex_unlock(&lock);}}
+void rt_mods_author(unsigned seed) { mod_runtime_author(seed); }
+int rt_mods_author_on(void) { return mod_runtime_author_on(); }
 void rt_mods_start(void) {
     if (started) return;
     started=1;

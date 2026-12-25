@@ -8,6 +8,7 @@
 // come back zeroed, so no stale-page bookkeeping is needed. The stack and heap block and the alias region are
 // reserved write-watched (platform.h plat_mem_reserve): mem_written_pages reports the pages the CPU wrote, which
 // the Vulkan back end uploads again.
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -561,6 +562,22 @@ void mem_init(void) {
     // depends on XCX_APP_POOL and on the resolution settings (resolution.c decides them once, on this first call).
     cfg_init();
     const char *pool = cfg_get("XCX_APP_POOL");
+    uint64_t app_pool;
+    if (pool) {
+        const char *p = pool;
+        while (*p == ' ' || *p == '\t') p++;
+        char *end = NULL;
+        errno = 0;
+        app_pool = (*p && *p != '-') ? strtoull(p, &end, 0) : 0;
+        if (!*p || *p == '-' || end == p || *end || errno || !app_pool) {
+            app_pool = DEFAULT_POOL + res_heap_extra_bytes();
+            res_pool_bad(pool);
+        } else {
+            res_pool_check(app_pool, DEFAULT_POOL);
+        }
+    } else {
+        app_pool = DEFAULT_POOL + res_heap_extra_bytes();
+    }
     L = (RtGuestLayout){
         .aslr = {low, RT_ADDRESS_LIMIT - low},
         .stack = {low + STACK_OFF, STACK_SIZE},
@@ -568,9 +585,8 @@ void mem_init(void) {
         .alias = {alias, ALIAS_SIZE},
         .kernel = {RT_KERNEL_BASE, RT_KERNEL_SIZE},
         .hostfn = {RT_HOSTFN_BASE, RT_HOSTFN_SIZE},
-        .pool = pool ? strtoull(pool, NULL, 0) : DEFAULT_POOL + res_heap_extra_bytes(),   // resolution.c
+        .pool = app_pool,
     };
-    if (!L.pool) rt_fatal("memory: XCX_APP_POOL is 0");
 }
 
 const RtGuestLayout *mem_layout(void) { return &L; }

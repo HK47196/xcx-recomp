@@ -97,7 +97,7 @@ static int manifest(ModPackage *m,char *s,size_t size) {
                 field=16;
                 while (*value) {
                     char *comma=strchr(value,','); if (comma) *comma=0;
-                    if (!identifier(value) || m->require_count==MOD_LIMIT) return 0;
+                    if (!identifier(value) || m->require_count==MOD_REQUIRES_MAX) return 0;
                     for (int j=0;j<m->require_count;++j) if (!strcmp(m->requires[j],value)) return 0;
                     strcpy(m->requires[m->require_count++],value);
                     if (!comma) break;
@@ -133,7 +133,7 @@ static int json_manifest(ModPackage *m,const char *s,size_t size,char *script,si
 }
 ModPlan *mod_packages_read(const char *root,ModLog log) {
     size_t length=0;
-    char *enabled=snapshot(root,NULL,"enabled.txt",2048,&length);
+    char *enabled=snapshot(root,NULL,"enabled.txt",MOD_LIST_BYTES,&length);
     if (!enabled) { if (length) {diagnostic(log,"enabled.txt","unsafe, unreadable or oversized configuration; no packages loaded");return NULL;} enabled=calloc(1,1);length=0;if(!enabled)return NULL; }
     if (memchr(enabled,0,length)) { diagnostic(log,"enabled.txt","embedded NUL; no packages loaded"); free(enabled); return NULL; }
     ModPlan *plan=calloc(1,sizeof *plan); if (!plan) { free(enabled); return NULL; }
@@ -148,7 +148,10 @@ ModPlan *mod_packages_read(const char *root,ModLog log) {
                 int found=-1;
                 for (int i=0;i<plan->count;++i) if (!strcmp(plan->mods[i].id,line)) found=i;
                 if (found>=0) { plan->mods[found].rejected=1; diagnostic(log,line,"duplicate enabled ID rejected"); }
-                else if (plan->count==MOD_LIMIT) { diagnostic(log,"enabled.txt","more than 16 IDs; configuration rejected"); free(enabled); mod_packages_free(plan); return NULL; }
+                // Past MOD_LIMIT: the first MOD_LIMIT in the list run, the rest stay off. The Mods tab (mod_library.c,
+                // lua_over_limit) and XCX Setup (installer/mods.py, set_enabled) refuse to turn on one more, and the
+                // tab names any a hand-edited list leaves off.
+                else if (plan->count==MOD_LIMIT) {char t[96];snprintf(t,sizeof t,"not loaded: only %d Lua mods can be on at once, and enabled.txt lists more",MOD_LIMIT);diagnostic(log,line,t);}
                 else strcpy(plan->mods[plan->count++].id,line);
             }
         }
@@ -156,7 +159,7 @@ ModPlan *mod_packages_read(const char *root,ModLog log) {
     }
     free(enabled);
     // Optional bounded inventory: absent IDs are displayed as disabled, never executed.
-    char *catalog=snapshot(root,NULL,"catalog.txt",2048,&length);
+    char *catalog=snapshot(root,NULL,"catalog.txt",MOD_LIST_BYTES,&length);
     if (catalog && !memchr(catalog,0,length)) {
         for (char *line=catalog;line;) {
             char *next=strchr(line,'\n'); if(next)*next++=0;
@@ -197,13 +200,13 @@ ModPlan *mod_packages_read(const char *root,ModLog log) {
             int found=-1;
             for (int j=0;j<plan->count;++j) if (!strcmp(m->requires[d],plan->mods[j].id) && !plan->mods[j].rejected) found=j;
             if (found<0) { m->rejected=1; strcpy(m->diagnostic,"required package absent/disabled/rejected");diagnostic(log,m->id,m->diagnostic); break; }
-            m->dependencies|=1u<<found;
+            mod_set_add(&m->dependencies,found);
         }
     }
     // Preserve original indexes for dependency masks; core uses this topological order.
-    unsigned ready=0;
-    for (int pass=0;pass<plan->count;++pass) for (int i=0;i<plan->count;++i) if (!plan->mods[i].rejected && (plan->mods[i].dependencies&ready)==plan->mods[i].dependencies) ready|=1u<<i;
-    for (int i=0;i<plan->count;++i) if (!plan->mods[i].rejected && !(ready&(1u<<i))) { plan->mods[i].rejected=1; strcpy(plan->mods[i].diagnostic,"dependency cycle or blocked by cycle");diagnostic(log,plan->mods[i].id,plan->mods[i].diagnostic); }
+    ModSet ready={0};int any=0;
+    for (int pass=0;pass<plan->count;++pass) for (int i=0;i<plan->count;++i) if (!plan->mods[i].rejected && mod_set_within(&plan->mods[i].dependencies,&ready)) {mod_set_add(&ready,i);any=1;}
+    for (int i=0;i<plan->count;++i) if (!plan->mods[i].rejected && !mod_set_has(&ready,i)) { plan->mods[i].rejected=1; strcpy(plan->mods[i].diagnostic,"dependency cycle or blocked by cycle");diagnostic(log,plan->mods[i].id,plan->mods[i].diagnostic); }
     for(int i=0;i<plan->count;++i) {
         ModPackage *m=&plan->mods[i];ModView view={0};strcpy(view.id,m->id);snprintf(view.name,sizeof view.name,"%s",m->name[0]?m->name:m->id);strcpy(view.version,m->version);
         view.status=!m->enabled?MOD_DISABLED:m->rejected?MOD_INCOMPATIBLE:MOD_STARTING;
@@ -211,7 +214,7 @@ ModPlan *mod_packages_read(const char *root,ModLog log) {
         if(view.status==MOD_INCOMPATIBLE) snprintf(view.diagnostic,sizeof view.diagnostic,"%s",m->diagnostic[0]?m->diagnostic:"Package rejected; see log.");
         mod_ui_publish(&view);
     }
-    if (!ready) { mod_packages_free(plan); return NULL; }
+    if (!any) { mod_packages_free(plan); return NULL; }
     return plan;
 }
 void mod_packages_free(ModPlan *plan) { if (plan) { for (int i=0;i<plan->count;++i) free(plan->mods[i].source); free(plan); } }

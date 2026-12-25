@@ -296,7 +296,18 @@ class FfxTest(unittest.TestCase):
         warnings = [e['id'] for e in events if e['type'] == 'warning']
         errors = [e['id'] for e in events if e['type'] == 'error']
         ran = any(e['type'] == 'step' and e['step'] == 'ffx' and e['state'] == 'started' for e in events)
-        return SimpleNamespace(result=result, rec=rec, warnings=warnings, errors=errors, ran=ran)
+        end = ([{'state': ''}] + [e for e in events if e['type'] == 'step' and e['step'] == 'ffx'])[-1]
+        return SimpleNamespace(result=result, rec=rec, warnings=warnings, errors=errors, ran=ran,
+                               end=(end['state'], end.get('reason')))
+
+    def test_the_step_ends_as_what_happened(self):
+        """Done only when the library is there: an unticked, unfit or failed one says so (the window shows it)."""
+        self.assertEqual(self.run_ffx(fsr4=False).end, ('skipped', 'off'))
+        self.assertEqual(self.run_ffx(fsr4=False).end, ('skipped', 'off'))   # current, and still off
+        self.assertEqual(self.run_ffx(windows=False, devices=('NVIDIA GeForce RTX 4090',)).end,
+                         ('skipped', 'no_amd'))
+        self.assertEqual(self.run_ffx().end, ('done', None))
+        self.assertEqual(self.run_ffx().end, ('skipped', 'current'))
 
     def test_no_amd_gpu_is_current_and_lets_a_run_go_on_while_the_game_runs(self):
         nvidia = ('NVIDIA GeForce RTX 4090',)
@@ -323,16 +334,55 @@ class FfxTest(unittest.TestCase):
         (self.dest / self.upscaler).unlink()   # a library gone: fetched again
         r = self.run_ffx()
         self.assertTrue(r.ran)
-        self.assertEqual(sorted(self.fetched), ['license.md', 'upscaler.dll'])
+        self.assertEqual(self.fetched, ['upscaler.dll'])   # the licence is there
 
-    def test_off_and_no_amd_gpu_fetch_nothing(self):
-        r = self.run_ffx(fsr4=False)
-        self.assertEqual((r.result, self.fetched), ('ok', []))
-        r = self.run_ffx(devices=('NVIDIA GeForce RTX 4090',))
-        self.assertEqual((r.rec.get('skipped'), r.warnings, self.fetched), ('no_amd', [], []))
-        self.assertFalse((self.dest / self.loader).exists())
-        r = self.run_ffx()   # an AMD GPU added since: the skipped run is not current
+    def test_an_update_with_everything_in_place_needs_no_network(self):
+        self.run_ffx()
+        st = state.load(self.dest)
+        st['steps']['ffx']['key'] = self.old_windows_key()
+        state.save(self.dest, st)
+        self.served.clear()
+        r = self.run_ffx()
+        self.assertEqual((r.ran, r.warnings, self.fetched), (True, [], []))
+        (self.dest / 'licenses' / 'AMD-license.md').write_bytes(b'changed')   # not the pinned one: fetched again
+        self.served[self.license[0]] = b'MIT'
+        (self.dest / self.loader).unlink()
+        self.served['https://example.invalid/loader.dll'] = b'loader'
+        self.run_ffx()
+        self.assertEqual(sorted(self.fetched), ['license.md', 'loader.dll'])
+
+    def old_windows_key(self):
+        """The step's key in 0.2.0, which ran only with an AMD GPU."""
+        s = self.steps
+        return s.fingerprint('ffx-2', 'windows', 'amd', s.FFX_VERSION, *(sha for _, _, sha in s.FFX_PINS.values()),
+                             s.FFX_LICENSE[3])
+
+    def test_off_fetches_nothing(self):
+        for windows in (True, False):
+            r = self.run_ffx(windows=windows, fsr4=False)
+            self.assertEqual((r.result, r.warnings, self.fetched), ('ok', [], []))
+
+    def test_windows_runs_on_every_gpu(self):   # FSR 3.1, in the same DLLs, needs no AMD GPU
+        for i, gpu in enumerate(('NVIDIA GeForce RTX 4090', 'Intel(R) Arc(TM) A770 Graphics')):
+            self.dest = Path(self.tmp.name) / f'dest{i}'
+            r = self.run_ffx(devices=(gpu,))
+            self.assertEqual((r.rec['installed'], r.warnings), (self.steps.FFX_VERSION, []))
+            self.assertTrue((self.dest / self.upscaler).is_file())
+            self.assertFalse(self.run_ffx(devices=(gpu,), fsr4_any_gpu=True).ran)   # --fsr4-any-gpu adds nothing here
+
+    def test_linux_without_an_amd_gpu_builds_nothing(self):
+        r = self.run_ffx(windows=False, devices=('NVIDIA GeForce RTX 4090',))
+        self.assertEqual((r.rec.get('skipped'), r.warnings, self.fetched, self.built), ('no_amd', [], [], []))
+        r = self.run_ffx(windows=False)   # an AMD GPU added since: the skipped run is not current
         self.assertEqual(r.rec['installed'], self.steps.FFX_VERSION)
+
+    def test_windows_fetches_where_the_amd_only_step_skipped(self):   # the setup before FSR 3.1 left this record
+        nvidia = ('NVIDIA GeForce RTX 4090',)
+        self.run_ffx(devices=nvidia, fsr4=False)
+        st = state.load(self.dest)
+        st['steps']['ffx'] = {'key': self.old_windows_key(), 'release': '0.2.0', 'skipped': 'no_amd', 'files': {}}
+        state.save(self.dest, st)
+        self.assertEqual(self.run_ffx(devices=nvidia).rec['installed'], self.steps.FFX_VERSION)
 
     def test_linux_source_without_licence_builds_nothing(self):
         (self.src / 'THIRD_PARTY_NOTICES.md').unlink()
@@ -347,9 +397,9 @@ class FfxTest(unittest.TestCase):
         self.assertEqual((self.fetched, self.built), (['license.md'], []))
 
     def test_any_gpu_forces_it(self):
-        r = self.run_ffx(fsr4=False, fsr4_any_gpu=True, devices=('NVIDIA GeForce RTX 4090',))
+        r = self.run_ffx(windows=False, fsr4=False, fsr4_any_gpu=True, devices=('NVIDIA GeForce RTX 4090',))
         self.assertEqual(r.rec['installed'], self.steps.FFX_VERSION)
-        self.assertTrue((self.dest / self.loader).is_file())
+        self.assertTrue((self.dest / 'libfsr4.so').is_file())
 
     def test_an_amd_igpu_counts_only_without_a_discrete_gpu(self):
         def host(*devices):   # (name, VkPhysicalDeviceType): 1 integrated, 2 discrete, 4 CPU
@@ -440,7 +490,7 @@ class FfxTest(unittest.TestCase):
 
     def test_libraries_deleted_after_an_untick_or_a_skip_let_a_run_go_on(self):
         for windows in (True, False):
-            for i, between in enumerate(({'fsr4': False}, {'devices': ('NVIDIA GeForce RTX 4090',)})):
+            for i, between in enumerate(({'fsr4': False}, {'devices': ('NVIDIA GeForce RTX 4090',)})[:1 if windows else 2]):
                 with self.subTest(windows=windows, between=between):
                     self.dest = Path(self.tmp.name) / f'removed-{windows}-{i}'
                     self.run_ffx(windows=windows)
@@ -470,6 +520,7 @@ class FfxTest(unittest.TestCase):
         self.run_ffx(windows=False)
         self.assertTrue(self.run_ffx(windows=False, fsr4=False).ran)
         self.assertFalse(self.run_ffx(windows=False, fsr4=False).ran)   # unticked is current
+        self.assertEqual(self.run_ffx(windows=False, fsr4=False).end, ('skipped', 'off'))
         r = self.run_ffx(windows=False)
         self.assertEqual((r.warnings, r.rec['installed']), ([], self.steps.FFX_VERSION))
         self.assertFalse(self.run_ffx(windows=False).ran)
@@ -496,7 +547,7 @@ class FfxTest(unittest.TestCase):
         self.assertFalse(self.run_ffx().ran)
         (self.dest / self.loader).unlink()
         r = self.run_ffx()
-        self.assertEqual(sorted(self.fetched), ['license.md', 'loader.dll'])
+        self.assertEqual(self.fetched, ['loader.dll'])
         self.assertEqual((self.dest / self.loader).read_bytes(), b'loader')
         self.assertEqual((self.dest / self.upscaler).read_bytes(), b'mine')
 
@@ -628,6 +679,115 @@ class FfxTest(unittest.TestCase):
         self.assertFalse(part.exists())
 
 
+class Fsr3Test(unittest.TestCase):
+    """The step that copies the Linux release's FSR 3.1 library (installer/steps.py Fsr3), with small fake files."""
+
+    def setUp(self):
+        from installer import steps
+        self.steps = steps
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        self.dest, self.temp = base / 'dest', base / 'temp'
+        self.temp.mkdir()
+        self.lib, self.lic = base / 'bin' / 'libffx_fsr3_vk.so', base / 'licenses' / 'AMD-license.md'
+        for p, data in ((self.lib, b'fsr3'), (self.lic, b'MIT')):
+            p.parent.mkdir()
+            p.write_bytes(data)
+        self.target = self.dest / self.lib.name
+
+    def run_fsr3(self, release=True):
+        paths = {'fsr3_lib': self.lib, 'ffx_license': self.lic} if release else {}
+        layout = Layout(root=Path('.'), dev=True, release='1.0', python=Path('python'), tools=Path('tools'),
+                        recomp=Path('recomp'), llvm=Path('llvm'), deps=Path('deps'), runtime=Path('rt'),
+                        runtime_lib=Path('lib'), ninja=Path('ninja'), hactool=Path('hactool'), xlate=Path('xlate'),
+                        **paths)
+        out = io.StringIO()
+        ctx = runner.Context(layout, self.dest, self.temp, Reporter(out=out), SimpleNamespace(),
+                             state=state.load(self.dest))
+        self.assertEqual(runner.run_steps([self.steps.Fsr3()], ctx), 'ok')
+        events = [json.loads(line) for line in out.getvalue().splitlines()]
+        return SimpleNamespace(warnings=[e['id'] for e in events if e['type'] == 'warning'],
+                               ran=any(e['type'] == 'step' and e['state'] == 'started' for e in events))
+
+    def test_copies_the_library_and_the_licence_once(self):   # no option and no GPU: every player gets it
+        self.assertEqual(self.run_fsr3().warnings, [])
+        self.assertEqual(self.target.read_bytes(), b'fsr3')
+        self.assertEqual((self.dest / 'licenses' / 'AMD-license.md').read_bytes(), b'MIT')
+        self.assertFalse(self.run_fsr3().ran)
+        self.target.unlink()   # deleted: it comes back
+        self.run_fsr3()
+        self.assertTrue(self.target.is_file())
+
+    def test_a_new_release_replaces_the_old_library(self):
+        self.run_fsr3()
+        self.lib.write_bytes(b'fsr3 rebuilt')
+        self.assertEqual(self.run_fsr3().warnings, [])
+        self.assertEqual(self.target.read_bytes(), b'fsr3 rebuilt')
+
+    def test_the_players_library_is_kept_until_deleted(self):
+        self.dest.mkdir()
+        self.target.write_bytes(b'mine')
+        self.assertEqual(self.run_fsr3().warnings, ['warn.ffx_kept'])
+        self.assertEqual(self.target.read_bytes(), b'mine')
+        self.target.unlink()
+        self.assertEqual(self.run_fsr3().warnings, [])
+        self.assertEqual(self.target.read_bytes(), b'fsr3')
+
+    def test_a_failed_copy_warns_and_retries_as_our_own_library(self):
+        from unittest import mock
+        self.run_fsr3()
+        self.lib.write_bytes(b'fsr3 rebuilt')
+        with mock.patch.object(self.steps, 'replace_file', side_effect=OSError('disk full')):
+            self.assertEqual(self.run_fsr3().warnings, ['warn.fsr3_failed'])
+        self.assertEqual(self.target.read_bytes(), b'fsr3')
+        self.assertEqual(self.run_fsr3().warnings, [])   # the old copy is still known as ours, not the player's
+        self.assertEqual(self.target.read_bytes(), b'fsr3 rebuilt')
+
+    def test_a_layout_without_it_copies_nothing(self):   # Windows, a dev checkout
+        self.run_fsr3(release=False)
+        self.assertFalse(self.target.exists())
+        self.assertFalse(self.run_fsr3(release=False).ran)
+
+    def test_an_unreadable_library_warns_and_stays_ours(self):
+        from unittest import mock
+        self.run_fsr3()
+        self.lib.write_bytes(b'fsr3 rebuilt')
+        sha256 = self.steps.file_sha256
+
+        def unreadable(path, *a):
+            if path == self.target:
+                raise PermissionError('denied')
+            return sha256(path, *a)
+        with mock.patch.object(self.steps, 'file_sha256', unreadable):
+            self.assertEqual(self.run_fsr3().warnings, ['warn.fsr3_failed'])
+        self.assertEqual(self.run_fsr3().warnings, [])
+        self.assertEqual(self.target.read_bytes(), b'fsr3 rebuilt')
+
+
+class FfxTextTest(unittest.TestCase):
+    def test_the_step_names_what_it_gets(self):   # Windows: both; Linux: FSR 4, since FSR 3 comes with the release
+        from unittest import mock
+        from installer import events, guilogic
+        for windows in (True, False):
+            with mock.patch.object(events, 'ffx_windows', lambda: windows):
+                for texts in (events.load_catalog(), guilogic.load_texts('en')):
+                    for i in ('step.ffx', 'warn.ffx_failed'):
+                        self.assertIn('AMD FSR 4', texts[i])
+                        self.assertEqual('FSR 3' in texts[i], windows, texts[i])
+
+
+class Fsr3LayoutTest(unittest.TestCase):
+    def test_linux_release_names_the_fsr3_library_and_its_licence(self):
+        from unittest import mock
+        from installer import layout, steps
+        with mock.patch.object(layout, 'WIN', False):
+            lay = layout.release_layout(Path('rel'))
+        self.assertEqual(lay.fsr3_lib, Path('rel/bin/libffx_fsr3_vk.so'))
+        self.assertEqual(lay.ffx_license.name, steps.FFX_LICENSE[0])   # one name in licenses/, whichever step wrote it
+        self.assertIn(str(lay.fsr3_lib), lay.missing())
+
+
 class LayoutTest(unittest.TestCase):
     def test_linux_dev_layout_builds(self):
         # Built on every system, so a field Layout drops is caught on Windows too; it only reads VERSION and git.
@@ -751,6 +911,43 @@ class KeysTest(unittest.TestCase):
         self.assertEqual(self.inputs_error(''), 'check.keys_no_header_key')
 
 
+class IdleTest(unittest.TestCase):
+    """Why a step ends as skipped (Step.idle)."""
+
+    def ctx(self, **options):
+        return SimpleNamespace(options=SimpleNamespace(**options))
+
+    def test_prepare(self):
+        from installer.steps import Prepare
+        now = self.ctx(prepare_shaders='now')
+        self.assertEqual(Prepare().idle(self.ctx(prepare_shaders='off'), {}), 'off')
+        self.assertEqual(Prepare().idle(now, {'seed_sha256': 'x', 'prepared': True}), '')
+        self.assertEqual(Prepare().idle(now, {'seed_sha256': 'x', 'prepared': False}), 'failed')
+        self.assertEqual(Prepare().idle(now, {}), 'failed')
+
+    def test_dlss(self):
+        from installer.steps import Dlss
+        self.assertEqual(Dlss().idle(self.ctx(dlss=False), {'installed': True}), 'off')
+        self.assertEqual(Dlss().idle(self.ctx(dlss=True), {'installed': True}), '')
+        self.assertEqual(Dlss().idle(self.ctx(dlss=True), {'failed': True}), 'failed')
+
+    def test_add_on_content(self):
+        from installer.steps import Dlc
+        self.assertEqual(Dlc().idle(self.ctx(), {'indices': []}), 'not_needed')
+        self.assertEqual(Dlc().idle(self.ctx(), {'indices': [1]}), '')
+
+    def test_a_kept_failure_is_up_to_date_on_the_next_run(self):
+        class Once(runner.Step):
+            id = 'prepare'
+
+            def run(self, ctx):
+                return {'failed': True}
+        with tempfile.TemporaryDirectory() as tmp:
+            bed = Bed(Path(tmp))
+            self.assertEqual(bed.skipped(bed.run(steps=lambda: [Once()])), {'prepare': 'failed'})
+            self.assertEqual(bed.skipped(bed.run(steps=lambda: [Once()])), {'prepare': 'current'})
+
+
 class PrepareTest(unittest.TestCase):
     """#223: a new release's translator, rebuilt from the same sources, keeps the shader cache; another one clears it."""
 
@@ -841,6 +1038,12 @@ class CliTest(unittest.TestCase):
         options = [a.split('=')[0] for a in args if a.startswith('--')]
         self.assertEqual([o for o in options if o not in known], [])
         self.assertIn('--fsr4', options)
+
+    def test_launcher_waits_for_the_file_a_finished_setup_leaves(self):
+        root = Path(__file__).resolve().parent.parent
+        prepare = json.loads((root / 'recomplauncher.json').read_text(encoding='utf-8'))['prepare']
+        self.assertEqual(prepare['done'], ['{install}/game/' + state.DONE])
+        self.assertIn('{install}/game', prepare['args'])
 
     def test_launcher_upscaler_choices_are_values_the_game_takes(self):
         # recomplauncher.json's Upscaling setting writes display/upscaler; each value must be one of the UPSCALER row's
@@ -1258,6 +1461,31 @@ class RecentTest(unittest.TestCase):
         errors = [e for e in r.events if e['type'] == 'error']
         self.assertEqual([(e['id'], e['step']) for e in errors], [('compile.exe_in_use', 'check')])
         self.assertEqual({p.name: p.read_bytes() for p in bed.dest.iterdir()}, before)   # still complete, as it was
+
+    def test_the_extraction_copies_nothing_when_xcx_builder_is_there(self):
+        """The space check asks for both Program NCAs only for hactool; a merge that falls back to it shows its phases."""
+        from unittest import mock
+        from installer import steps
+        files = {n: self.tmp / n for n in ('base', 'update', 'keys')}
+        for f in files.values():
+            f.write_bytes(b'')
+        seen = []
+        reporter = SimpleNamespace(progress=lambda step, phase, done=None, total=None, unit=None, force=False:
+                                   seen.append((phase, total)))
+        ctx = SimpleNamespace(options=SimpleNamespace(**files), layout=SimpleNamespace(hactool='hactool'),
+                              dest=self.tmp, temp=self.tmp, reporter=reporter)
+        with mock.patch.object(steps, 'load_keys', return_value={'header_key': b''}), \
+                mock.patch.object(steps.Check, 'open_input', return_value=7), \
+                mock.patch.object(steps.extract, 'find_builder', side_effect=['xcx-builder', None]):
+            self.assertEqual([steps.Check().inputs(ctx), steps.Check().inputs(ctx)], [0, 14])
+
+        def merge(*_args, phase, progress):
+            for name in ('builder', 'copy', 'merge', 'index'):
+                phase(name)
+        with mock.patch.object(steps.extract, 'merge_update_romfs', merge), \
+                mock.patch.object(steps.extract, 'merge_space', return_value=14):
+            steps.Extract().merge(ctx, 'base', 'update', 'keys', self.tmp / 'romfs', {'romfs': {'size': 9}})
+        self.assertEqual(seen, [('merge', None), ('copy', 14), ('merge', 9), ('index', None)])
 
     def test_game_check_lets_a_run_with_nothing_to_change_go_on(self):
         from unittest import mock

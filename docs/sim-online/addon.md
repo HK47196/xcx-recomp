@@ -22,15 +22,19 @@ It is off unless asked for, and the game runs as before without it.
 | `coop_address` | `XCX_COOP_ADDRESS` | `a.b.c.d` or `a.b.c.d:port`, up to three | unset | addresses for the invite besides this computer's own: the router's, or one on a private network |
 | `coop_secret` | `XCX_COOP_SECRET` | 8 letters and digits (no `U`) | unset | the room's secret; unset: a new one for each room. With `coop_port` set too, the invite is the same every time |
 | `coop_start` | `XCX_COOP_START` | `create`, or a passcode | unset | makes or joins a room at start, with no card |
+| `coop_players` | `XCX_COOP_PLAYERS` | `2`, `3`, `4` | `2` | the seats of a room this game creates, this game included. A join takes the room's |
 
-They are read at start, but for `coop_address` and `coop_secret`, read when a room is made. They have rows in the settings table (`runtime/cfg_rows/coop.inc`) and no row in the F1
-menu and no line in `xcx.ini.example` yet: until a room shares the world there is nothing for a player in them.
+They are read at start, but for `coop_address`, `coop_secret` and `coop_players`, read when a room is made. They have
+rows in the settings table (`runtime/cfg_rows/coop.inc`). `coop_players` alone has a line in `xcx.ini.example` and a row
+in the F1 menu, **Co-op players** on the Game tab under Online mode: the game's own create window has no choice of room
+size. The row shows only with the add-on registered, and is grayed in Online mode Off and Simulated. A room keeps its
+seats until it ends; a join past them is turned away as a full room.
 
 With `coop_addon = 1` and `online_mode = coop` (or `hybrid`), the log at start shows:
 
 ```text
 online: add-on co-op registered, serving create passcode
-sim online: online mode coop: connect=game quick=game friends=game create=ext passcode=ext ...
+sim online: online mode coop: connect=sim quick=sim friends=game create=ext passcode=ext members=sim ...
 ```
 
 An add-on a mod registered (`host.online.register_addon`) keeps the place: mods load first, one add-on registers at a
@@ -46,14 +50,14 @@ owner.
 | The player | The add-on | The screens and the log |
 |---|---|---|
 | confirms Create Private Squad | opens a room (`coop_session_create`) and answers 2, pending | the game's busy window |
-| | the session reports its start | the details screen opens with the passcode and `Players: 1 / 4`; `online_ext_session(1)`; `coop: session started: ...` |
+| | the session reports its start | the details screen opens with the passcode and `Players: 1 / 2` (the second number is the room's seats); `online_ext_session(1)`; `coop: session started: ...`; `coop: the details screen shows 1 / 2` |
 | confirms Play in Private Squad and types a passcode | joins the room it names (`coop_session_join`) and answers 2 | the busy window |
-| | the seat comes | the details screen, as above; the members already there follow as joins |
+| | the seat comes | the details screen, as above; the members already there follow as joins, and the count they make reaches the screen once it is open |
 | | the room does not answer, or is full | the game's failure window: its own "squad not found" message for no answer, "The squad is full." for a full room; no session |
-| | another game joins or leaves | the count on the details screen changes; `coop: peer 2 joined at station 2 ...` |
+| | another game joins or leaves | the count on the details screen changes; `coop: peer 2 joined at station 2 ...`; `coop: the details screen shows 2 / 2` |
 | presses Leave on the details screen | leaves the room (`coop_session_leave`); the creator's leaving ends it for everyone | `online_ext_session(0)`; `coop: session ended: left (reason 1) ...` |
 | presses Start | nothing yet: a room has nothing to start | `coop: Start pressed with 2 in the room (members 0x3)`; the screen closes as the game's own does |
-| | the room ends from the other side | a toast ("The squad has ended."), `online_ext_session(0)`, the end and its reason in the log |
+| | the room ends from the other side | a toast ("The squad has ended."), `online_ext_session(0)`, the end and its reason in the log. If the details screen is up, the game also shows its own window for a squad that ended and closes the screen |
 
 A passcode that names no room (neither a port, 1 to 65535, nor an invite) is refused at once with a log line and the
 game's own failure window. While this game is in a room a second create or join is refused; the join card then asks
@@ -77,9 +81,16 @@ until someone joins; the game's screens see a squad from the start.
 `runtime/sim_online.c` where it notices the title), with the toast of a room that ended.
 
 **The words.** A room that does not answer, or a create or join that fails any other way, reports no text, so the
-failure window shows the game's own message in the game's language. Five texts are the add-on's and English only so
-far: "The squad is full.", the two toasts ("The squad has ended.", "You were removed from the squad."), the details
-screen's label "Players:" and its "Copied".
+failure window shows the game's own message in the game's language. Five texts are the add-on's: "The squad is full.",
+the two toasts ("The squad has ended.", "You were removed from the squad."), the details screen's label "Players:" and
+its "Copied". They are in the text catalog (`UI_COOP_*` in `runtime/ui_text.c` and `runtime/i18n/`) and follow the
+game's language like the menu's own texts, with the game's own word for a squad in each (machine-assisted, as the README
+says of the menu's translations). The label, the toasts and "The squad is full." are written into rows of the game's
+tables, which hold the text of the language the game runs in ([05-native-ui-hooks.md](../mods/05-native-ui-hooks.md),
+"The details screen"); `tests/coop_addon_text_test.py` checks that every language's text fits its rows. "Copied" goes
+into the passcode field, whose numeral font has ASCII and Latin-1 only, so it stays English in Japanese, Korean and both
+Chinese scripts. A modified table is not touched: the details screen then shows the player count with no label beside
+it, a toast is not shown, and a full room gets the game's own message for a squad that was not found.
 
 ## A room from the settings
 
@@ -95,12 +106,14 @@ copy 1: online_mode = coop, coop_addon = 1, coop_start = create, coop_port = 248
 copy 2: online_mode = coop, coop_addon = 1, coop_start = 24872
 ```
 
+For a third or fourth copy, copy 1 also sets `coop_players` to 3 or 4.
+
 ```text
 copy 1: coop: coop_start: creating a room on port 24872
-        coop: session started: room on port 24872, generation 40218, this game is peer 1 at station 1, the owner is peer 1
+        coop: session started: room on port 24872, generation 40218, this game is peer 1 at station 1, the owner is peer 1, 2 seats
         coop: peer 2 joined at station 2 (arrival 2): 2 in the room
 copy 2: coop: coop_start: joining the room on port 24872
-        coop: session started: room on port 24872, generation 40218, this game is peer 2 at station 2, the owner is peer 1
+        coop: session started: room on port 24872, generation 40218, this game is peer 2 at station 2, the owner is peer 1, 2 seats
         coop: peer 1 joined at station 1 (arrival 2): 2 in the room
 ```
 
@@ -140,6 +153,8 @@ a room are sessions the test opens beside the add-on's. No game files.
 - `coop_port`: the room's port, a taken port fails at once, a value that is no port means any free port;
 - the join card: into another game's room; the room's end reaches the screens; a second session in the same process;
 - passcodes that name no room, a room that does not answer (the game's own message) and a full room (its words);
+- `coop_players`: the default of two seats turns a third game away, a joiner shows the seats of the room it joined, a
+  value that is no room size means two;
 - a room by invite: its addresses, the card's answer, another game joining by it, another secret refused, the join card
   with an invite typed small and without hyphens whose first two addresses do not answer, the settings' own secret, the
   clipboard, and no invite in the log;

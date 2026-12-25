@@ -38,9 +38,10 @@ int save_pages_has_name(int page);
 void save_pages_names_parse(const char *text);                // the file's content
 size_t save_pages_names_format(char *out, size_t cap);        // the file's content for the names that are set
 
-// The Save/Load screen's object (main+0x6654a0 builds it) loads its rows at start: it sets a loading flag, marks every
-// row "requested" and walks them one at a time until each is loaded, then raises a ready bit. Calling this on the
-// screen's own update thread starts that sequence again, so the rows show the files of the page that is now current.
+// The Save/Load screen's object (main+0x6654a0 builds it) loads its rows at start: it sets a loading flag and the row
+// loader's batch bit, marks every row "requested" and walks them one at a time. A row is loaded once its save file is
+// read, its thumbnail follows, and the batch bit drops after the last one: only then are the rows drawn. Calling this on
+// the screen's own update thread starts that sequence again, so the rows show the files of the page that is now current.
 void save_pages_reload(uint64_t scene);
 
 // Called from the Save/Load screen's update (recomp/save_pages.py) while its rows are loaded and no message is open;

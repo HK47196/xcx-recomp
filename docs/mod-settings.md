@@ -28,7 +28,7 @@ with "Turn <mod> on to change these"; its values are kept.
       ]}
     ],
     "text": {
-      "ru": {"title": "Классическая концовка", "al": "Ал", "al.desc": "Присоединится ли Ал к сюжету."},
+      "fr": {"title": "Fin classique", "al": "Al", "al.desc": "Si Al rejoint l'histoire."},
       "zh-Hans": {"al": "阿尔"}
     }
   }
@@ -64,7 +64,7 @@ from the section ids. Labels and titles are one line of UTF-8 text of at most 96
 
 ### Translations
 
-`text` maps a language code (as the menu's: `ru`, `zh-Hans`, ...) to that language's texts, by key:
+`text` maps a language code (as the menu's: `fr`, `zh-Hans`, ...) to that language's texts, by key:
 
 | Key | Text |
 |---|---|
@@ -74,7 +74,7 @@ from the section ids. Labels and titles are one line of UTF-8 text of at most 96
 | `<section>`, `<section>.desc` | a section's title and description |
 
 A text missing in the menu's language shows in English. Translated labels may be 192 bytes, descriptions 800 bytes
-(Cyrillic and Chinese letters take two or three bytes each). English is the page itself, never a `text` entry.
+(Chinese, Japanese and Korean letters take three bytes each). English is the page itself, never a `text` entry.
 
 ### Version 2 refuses what it doesn't know
 

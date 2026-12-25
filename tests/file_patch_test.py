@@ -231,17 +231,8 @@ class Serve(unittest.TestCase):
             plat = 'win32' if os.name == 'nt' else 'linux'
             libs = ['-lwinmm', '-lbcrypt'] if os.name == 'nt' else ['-lpthread', '-lm', '-ldl']
             rt = ROOT / 'runtime'
-            stub = []
-            if os.name != 'nt':   # linux.c's one SDL call, without an SDL3 package (as tests/romfs_mods_test.py)
-                sdl = tmp / 'sdl'
-                (sdl / 'SDL3').mkdir(parents=True)
-                (sdl / 'SDL3' / 'SDL_clipboard.h').write_text(
-                    '#include <stdbool.h>\nbool SDL_SetClipboardText(const char *text);\n')
-                (sdl / 'sdl_stub.c').write_text(
-                    '#include <stdbool.h>\nbool SDL_SetClipboardText(const char *text) { (void)text; return 0; }\n')
-                stub = [f'-I{sdl}', str(sdl / 'sdl_stub.c')]
             # no -Werror: the platform files' headers warn on some clang versions (as tests/romfs_mods_test.py)
-            subprocess.run([clang(), '-std=gnu11', '-O1', '-Wall', f'-I{rt}', f'-I{rt / "platform"}', *stub,
+            subprocess.run([clang(), '-std=gnu11', '-O1', '-Wall', f'-I{rt}', f'-I{rt / "platform"}',
                             str(ROOT / 'tests/file_patch_serve_check.c'), str(rt / f'platform/{plat}.c'),
                             str(rt / 'platform/common.c'), *libs, '-o', str(exe)], check=True)
             patches = tmp / 'patches'

@@ -41,14 +41,6 @@ class RomfsModsTest(unittest.TestCase):
         libs = ['-lwinmm', '-lbcrypt'] if os.name == 'nt' else ['-lpthread', '-lm', '-ldl']
         rt = ROOT / 'runtime'
         stub = []
-        if os.name != 'nt':   # linux.c's one SDL call, without an SDL3 package (as the workflow's compile step)
-            sdl = tmp / 'sdl'
-            (sdl / 'SDL3').mkdir(parents=True)
-            (sdl / 'SDL3' / 'SDL_clipboard.h').write_text(
-                '#include <stdbool.h>\nbool SDL_SetClipboardText(const char *text);\n')
-            (sdl / 'sdl_stub.c').write_text(
-                '#include <stdbool.h>\nbool SDL_SetClipboardText(const char *text) { (void)text; return 0; }\n')
-            stub = [f'-I{sdl}', str(sdl / 'sdl_stub.c')]
         if hooks:   # the part of main_table.c that gen.py writes for a build with the Mustache and Beard hooks
             table = tmp / 'main_table.c'
             table.write_text('// main_table.c of a build lifted with --avatar-hair-hook, as gen.py writes it\n' +

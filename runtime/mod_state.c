@@ -2444,6 +2444,9 @@ void mod_state_menu_load(void) {
     if (cleared) rt_log("mods: %s loaded from the in-game menu without a mod state file: the mod state starts empty", slot);
 }
 
+static int load_screen;   // the in-game menu's Load screen is up (set on the game thread)
+void mod_state_load_screen(int up) { __atomic_store_n(&load_screen, up, __ATOMIC_RELEASE); }
+
 void mod_state_update(void) {
     if (!enabled()) return;
     uint64_t now_ms = plat_now_ms();
@@ -3122,4 +3125,20 @@ int mod_state_current(void) {
     int cur = gd && held && LD32(gd + GD_SAVE_TIME) == stamp && !(pending[0] && pending_title) && !differ_since;
     plat_mutex_unlock(&lock);
     return cur;
+}
+
+int mod_state_same_play(void) {
+    if (!enabled()) return 0;
+    uint64_t gd = LD64(GAMEDATA_PTR);
+    plat_mutex_lock(&lock);
+    uint32_t now = gd ? LD32(gd + GD_SAVE_TIME) : 0;
+    int same = gd && held && !(pending[0] && pending_title);
+    // A save time that moved: what mod_state_update asks before the state follows it (same_world is 0 at the title). With
+    // the in-game Load screen up it is the picked save's, the last save's state still in place. Once that save's state is
+    // applied, with the screen still up, the times are equal again: save.loaded fires then, and rules hear it. (So they are
+    // for a save with no usable state file once the state has followed its time, until mod_state_menu_load clears it.)
+    if (same && (now != stamp || differ_since))
+        same = !was_title && !differ_title && same_world() && !__atomic_load_n(&load_screen, __ATOMIC_ACQUIRE);
+    plat_mutex_unlock(&lock);
+    return same;
 }

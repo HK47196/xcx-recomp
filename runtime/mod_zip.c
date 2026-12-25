@@ -443,53 +443,111 @@ static int has_twice(char **paths, int n) {
     return 0;
 }
 
-const char *mod_zip_unpack_romfs(const uint8_t *zip, size_t size, const char *folder) {
+// ---- reading a zip (both unpackers below)
+
+typedef struct {
+    uint32_t flags, method, crc, csize, usize, attr, loff;
+    char name[1024];
+} ZipEntry;
+
+// Finds the end record of the zip: the entry count and where the central directory starts. NULL, else an English reason.
+static const char *zip_open(const uint8_t *zip, size_t size, size_t *eocd, uint32_t *entries, size_t *cd_off) {
     if (size < 22) return "the download is not a zip";
-    size_t eocd = 0;
     int found = 0;
     for (size_t back = 22; back <= size && back <= 22 + 65535; back++)
         if (rd32(zip + size - back) == 0x06054b50) {
-            eocd = size - back;
+            *eocd = size - back;
             found = 1;
             break;
         }
     if (!found) return "the download is not a zip";
-    uint32_t entries = rd16(zip + eocd + 10), cd_size = rd32(zip + eocd + 12), cd_off = rd32(zip + eocd + 16);
-    if (entries == 0xffff || cd_off == 0xffffffffu) return "the zip is a Zip64 archive, which is not supported in game";
-    if ((uint64_t)cd_off + cd_size > eocd) return "the zip is damaged";
+    uint32_t cd_size = rd32(zip + *eocd + 12), off = rd32(zip + *eocd + 16);
+    *entries = rd16(zip + *eocd + 10);
+    if (*entries == 0xffff || off == 0xffffffffu) return "the zip is a Zip64 archive, which is not supported in game";
+    if ((uint64_t)off + cd_size > *eocd) return "the zip is damaged";
+    *cd_off = off;
+    return NULL;
+}
+
+// The central directory entry at *p, which moves past it; its name split into s and *kind as split_name returns it
+// (0: a folder entry). NULL, else an English reason: a damaged header, a path too long, or an unsafe entry (a ".." or
+// absolute path, a symbolic link, a NUL in the name).
+static const char *zip_entry(const uint8_t *zip, size_t eocd, size_t *p, ZipEntry *e, Parts *s, int *kind) {
+    const uint8_t *h = zip + *p;
+    if (*p + 46 > eocd || rd32(h) != 0x02014b50) return "the zip is damaged";
+    uint32_t nlen = rd16(h + 28), xlen = rd16(h + 30), clen = rd16(h + 32);
+    e->flags = rd16(h + 8), e->method = rd16(h + 10), e->crc = rd32(h + 16), e->csize = rd32(h + 20);
+    e->usize = rd32(h + 24), e->attr = rd32(h + 38), e->loff = rd32(h + 42);
+    if (*p + 46 + nlen > eocd) return "the zip is damaged";
+    if (nlen >= sizeof e->name) return "the zip has a path that is too long";
+    memcpy(e->name, h + 46, nlen);
+    e->name[nlen] = 0;
+    *p += 46 + nlen + xlen + clen;
+    *kind = split_name(e->name, s);
+    if (*kind == -2) return "the zip has a path that is too long";
+    if (*kind < 0 || ((e->attr >> 16) & 0170000) == 0120000 || memchr(e->name, 0, nlen))
+        return "the zip has an unsafe entry";
+    return NULL;
+}
+
+// Whether the game can unpack the entry; its size is added to *total, which may not pass MOD_ZIP_LIMIT. NULL, else an
+// English reason.
+static const char *zip_entry_usable(const ZipEntry *e, uint64_t *total) {
+    if (e->csize == 0xffffffffu || e->usize == 0xffffffffu) return "the zip is a Zip64 archive";
+    if (e->flags & 1) return "the zip is encrypted";
+    if (e->method != 0 && e->method != 8) return "the zip uses a compression the game cannot unpack";
+    *total += e->usize;
+    if (*total > MOD_ZIP_LIMIT) return "the zip unpacks to more than 16 GB";
+    return NULL;
+}
+
+// Unpacks the entry's data, checks its CRC and writes it to host, making its folders. NULL, else an English reason;
+// write_err when the file could not be written.
+static const char *zip_extract(const uint8_t *zip, size_t eocd, const ZipEntry *e, char *host, const char *write_err) {
+    if ((uint64_t)e->loff + 30 > eocd || rd32(zip + e->loff) != 0x04034b50) return "the zip is damaged";
+    uint64_t data = (uint64_t)e->loff + 30 + rd16(zip + e->loff + 26) + rd16(zip + e->loff + 28);
+    if (data + e->csize > eocd) return "the zip is damaged";
+    uint8_t *out = malloc(e->usize ? e->usize : 1);
+    if (!out) return "out of memory";
+    int ok = e->method == 0 ? (e->csize == e->usize && (memcpy(out, zip + data, e->usize), 1))
+                            : mod_inflate(zip + data, e->csize, out, e->usize);
+    const char *err = NULL;
+    if (!ok || mod_crc32(out, e->usize) != e->crc) {
+        err = "the zip is damaged (a file does not unpack to what it should)";
+    } else {
+        char *slash = strrchr(host, '/');
+        *slash = 0;
+        plat_file_mkdir_p(host);
+        *slash = '/';
+        if (!plat_file_write(host, out, e->usize)) err = write_err;
+    }
+    free(out);
+    return err;
+}
+
+const char *mod_zip_unpack_romfs(const uint8_t *zip, size_t size, const char *folder) {
+    size_t eocd = 0, cd_off = 0;
+    uint32_t entries = 0;
+    const char *err = zip_open(zip, size, &eocd, &entries, &cd_off);
+    if (err) return err;
     // pass 0: find the mod's folder, the parent of the romfs folder (installer/mod_layout.py, from_romfs: one folder
     // in any case; with several, two versions in one zip, there is none); pass 1: check every entry and collect the
     // game paths and the mod-folder paths; pass 2: write
     char **paths = calloc(entries ? entries : 1, sizeof *paths), **roots = calloc(entries ? entries : 1, sizeof *roots);
     char root[1024] = "";
     int root_n = -1, several = 0;   // root's parts; -1: no romfs folder seen yet
-    const char *err = NULL;
     int ngame = 0, nroot = 0;
     uint64_t total = 0;
     if (!paths || !roots) { free(paths); free(roots); return "out of memory"; }
     Parts *s = malloc(sizeof *s);
-    if (!s) { free(paths); free(roots); return "out of memory"; }
+    ZipEntry *e = malloc(sizeof *e);
+    if (!s || !e) { free(paths); free(roots); free(s); free(e); return "out of memory"; }
     for (int pass = 0; pass < 3 && !err; pass++) {
         size_t p = cd_off;
         if (pass == 1 && several) root_n = -1;
         for (uint32_t i = 0; i < entries && !err; i++) {
-            if (p + 46 > eocd || rd32(zip + p) != 0x02014b50) { err = "the zip is damaged"; break; }
-            uint32_t method = rd16(zip + p + 10), crc = rd32(zip + p + 16), csize = rd32(zip + p + 20),
-                     usize = rd32(zip + p + 24), nlen = rd16(zip + p + 28), xlen = rd16(zip + p + 30),
-                     clen = rd16(zip + p + 32), attr = rd32(zip + p + 38), loff = rd32(zip + p + 42);
-            uint32_t flags = rd16(zip + p + 8);
-            if (p + 46 + nlen > eocd) { err = "the zip is damaged"; break; }
-            char name[1024];
-            if (nlen >= sizeof name) { err = "the zip has a path that is too long"; break; }
-            memcpy(name, zip + p + 46, nlen);
-            name[nlen] = 0;
-            p += 46 + nlen + xlen + clen;
-            int kind = split_name(name, s);
-            if (kind == -2) { err = "the zip has a path that is too long"; break; }
-            if (kind < 0 || ((attr >> 16) & 0170000) == 0120000 || memchr(name, 0, nlen)) {
-                err = "the zip has an unsafe entry";
-                break;
-            }
+            int kind = 0;
+            if ((err = zip_entry(zip, eocd, &p, e, s, &kind))) break;
             if (!kind) continue;
             if (pass == 0) {
                 if (s->romfs < 0) continue;
@@ -523,38 +581,16 @@ const char *mod_zip_unpack_romfs(const uint8_t *zip, size_t size, const char *fo
                 if (!g) continue;
             }
             if (pass == 1) {
-                if (csize == 0xffffffffu || usize == 0xffffffffu) { err = "the zip is a Zip64 archive"; break; }
-                if (flags & 1) { err = "the zip is encrypted"; break; }
-                if (method != 0 && method != 8) { err = "the zip uses a compression the game cannot unpack"; break; }
-                total += usize;
-                if (total > MOD_ZIP_LIMIT) { err = "the zip unpacks to more than 16 GB"; break; }
+                if ((err = zip_entry_usable(e, &total))) break;
                 char *copy = strdup(gp);
                 if (!copy) { err = "out of memory"; break; }
                 if (in_root) roots[nroot++] = copy;
                 else paths[ngame++] = copy;
                 continue;
             }
-            // pass 2: the data after the local header
-            if ((uint64_t)loff + 30 > eocd || rd32(zip + loff) != 0x04034b50) { err = "the zip is damaged"; break; }
-            uint64_t data = (uint64_t)loff + 30 + rd16(zip + loff + 26) + rd16(zip + loff + 28);
-            if (data + csize > eocd) { err = "the zip is damaged"; break; }
-            uint8_t *out = malloc(usize ? usize : 1);
-            if (!out) { err = "out of memory"; break; }
-            int ok = method == 0 ? (csize == usize && (memcpy(out, zip + data, usize), 1))
-                                 : mod_inflate(zip + data, csize, out, usize);
-            if (!ok || mod_crc32(out, usize) != crc) {
-                free(out);
-                err = "the zip is damaged (a file does not unpack to what it should)";
-                break;
-            }
             char host[4200];
             snprintf(host, sizeof host, in_root ? "%s/%s" : "%s/romfs/%s", folder, gp);
-            char *slash = strrchr(host, '/');
-            *slash = 0;
-            plat_file_mkdir_p(host);
-            *slash = '/';
-            if (!plat_file_write(host, out, usize)) err = "a file could not be written to the mods folder";
-            free(out);
+            err = zip_extract(zip, eocd, e, host, "a file could not be written to the mods folder");
         }
         if (!err && pass == 1) {
             // as installer/mod_layout.py, finish: the mod's own files alone are no mod
@@ -567,5 +603,51 @@ const char *mod_zip_unpack_romfs(const uint8_t *zip, size_t size, const char *fo
     free(paths);
     free(roots);
     free(s);
+    free(e);
+    return err;
+}
+
+// ---- a whole zip into a folder (the in-game update's Setup package, runtime/update_get.c)
+
+const char *mod_zip_unpack_all(const uint8_t *zip, size_t size, const char *folder, int strip_top,
+                               int (*tick)(uint32_t done, uint32_t total, void *ctx), void *ctx) {
+    size_t eocd = 0, cd_off = 0;
+    uint32_t entries = 0;
+    const char *err = zip_open(zip, size, &eocd, &entries, &cd_off);
+    if (err) return err;
+    Parts *s = malloc(sizeof *s);
+    ZipEntry *e = malloc(sizeof *e);
+    if (!s || !e) { free(s); free(e); return "out of memory"; }
+    char top[256] = "";   // strip_top: the one folder every entry is in (make_release.py write_zip: XCX-Setup/...)
+    uint64_t total = 0;
+    // pass 0 checks every entry (names, methods, sizes, the shared top folder) before pass 1 writes anything
+    for (int pass = 0; pass < 2 && !err; pass++) {
+        size_t p = cd_off;
+        for (uint32_t i = 0; i < entries && !err; i++) {
+            int kind = 0;
+            if ((err = zip_entry(zip, eocd, &p, e, s, &kind))) break;
+            if (strip_top) {
+                if (s->n < 2 && kind) { err = "the zip has a file outside its top folder"; break; }
+                if (!top[0]) snprintf(top, sizeof top, "%s", s->part[0]);
+                else if (strcmp(top, s->part[0])) { err = "the zip has more than one top folder"; break; }
+            }
+            if (!kind) continue;
+            char host[4200];
+            size_t at = (size_t)snprintf(host, sizeof host, "%s/", folder);
+            if (at >= sizeof host || !join_parts(s, strip_top ? 1 : 0, s->n, host + at, sizeof host - at)) {
+                err = "the zip has a path that is too long";
+                break;
+            }
+            if (pass == 0) {
+                err = zip_entry_usable(e, &total);
+                continue;
+            }
+            if (tick && !tick(i, entries, ctx)) { err = MOD_ZIP_STOPPED; break; }
+            err = zip_extract(zip, eocd, e, host, MOD_ZIP_WRITE_FAILED);
+        }
+    }
+    if (!err && tick) tick(entries, entries, ctx);
+    free(s);
+    free(e);
     return err;
 }

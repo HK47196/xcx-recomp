@@ -69,9 +69,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: ubuntu-24.04
-          - runner: windows-2025
+        # Two runners per system: one for the tests that run at the same time (TOGETHER in tools/ci_tests.py), one for
+        # those that run alone.
+        runner: [ubuntu-24.04, windows-2025]
+        part: [together, alone]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
@@ -128,9 +129,9 @@ jobs:
           "$CC" --version
           "$CXX" --version
           if [ "$RUNNER_OS" = Windows ]; then
-            python tools/ci_tests.py
+            python tools/ci_tests.py --part ${{ matrix.part }}
           else
-            xvfb-run -a python tools/ci_tests.py
+            xvfb-run -a python tools/ci_tests.py --part ${{ matrix.part }}
           fi
 
   # The steps of release.yml's windows and linux jobs; keep them in step with it. Unlike a release, these restore the
@@ -186,6 +187,9 @@ jobs:
           dotnet-version: "10.0.x"
       - if: steps.xlate.outputs.cache-hit != 'true'
         run: python tools/build_xlate.py
+      - run: python tools/build_builder.py
+      - run: python -m pip install -r tools/requirements-installer.txt   # for the next line
+      - run: python tests/xcx_builder_test.py -v   # the xcx-builder this package ships
       - run: python tools/make_release.py --out build/release/XCX-Setup --zip build/release/${{ env.PACKAGE }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -210,7 +214,7 @@ jobs:
       - id: keys
         run: python tools/ci_cache_keys.py
       - run: python -m pip install pillow==12.3.0
-      # The downloads except the LLVM and sniper archives (3 GB of the 3.3): make_release_linux.py reads those only to
+      # The downloads except the LLVM and sniper archives (3.3 GB of the 3.6): make_release_linux.py reads those only to
       # unpack the members cached in the next step, whose .unpacked stamps it finds. The path list comes from
       # ci_cache_keys.py, as in release.yml, which restores this cache.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -250,11 +254,19 @@ jobs:
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: "10.0.x"
+      - run: python tools/build_builder.py
+      - run: python -m pip install -r tools/requirements-installer.txt   # for the next line
+      - run: python tests/xcx_builder_test.py -v   # the xcx-builder this package ships
       - uses: ./.github/actions/software-vulkan
-      - run: sudo apt-get install -y make pkg-config
+      # glslang-tools compiles the shaders of libffx_fsr3_vk.so (tools/fsr3lib/build.py), spirv-tools checks each of them
+      - run: sudo apt-get install -y make pkg-config glslang-tools spirv-tools
       - run: >-
           xvfb-run -a python tools/make_release_linux.py --out build/release/XCX-Setup-linux
           --appimage build/release/${{ env.PACKAGE }} --tarball build/release/${{ env.TARBALL }}
+      # The FSR 3.1 library just built upscales known pictures on lavapipe (software-vulkan above; a runner has no GPU,
+      # so it is the one device), before anything is uploaded
+      - run: python tools/make_release_linux.py --out build/release/XCX-Setup-linux --check-fsr3-lib
+        timeout-minutes: 10
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.PACKAGE }}

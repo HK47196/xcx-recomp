@@ -28,6 +28,7 @@ typedef struct {
 int mod_game_kind(const char *name);   // an event's kind (1 ..< MOD_GAME_KINDS) by its name without "game."; 0 none
 void mod_game_want(int kind);          // a package listens for it: queue it from now on
 int mod_game_take(ModGameEvent *out);  // the mod worker: the oldest queued event; 0 when none
+uint64_t mod_game_now_ns(void);        // the clock of fired_ns (author mode's hold on events)
 void mod_game_set_wake(void (*wake)(void));   // mods.c: wakes the worker without waiting (NULL: none)
 void mod_game_delivered(const ModGameEvent *e);   // the mod worker, after its handlers ran: with XCX_MOD_EVENTS_TEST=log,
                                                   // logs how long after it fired
@@ -51,6 +52,9 @@ int mod_game_saved_version(const char *owner, char *out, int cap);
 // Whether a package described by mod.json is let in as a data mod (romfs_mods_unmet: its requires, game_versions, all
 // or nothing). A mod left out hears no game event and gets no action taken, as its data is left out. Remembered until the mods change (romfs_mods_generation).
 int mod_game_let_in(const char *owner);
+// Changes whenever mod_game_let_in may answer differently (the mods changed); never 0. The Lua runtime asks
+// mod_game_let_in again only then (runtime/mod_runtime.c, let_in).
+uint32_t mod_game_let_in_generation(void);
 
 #ifdef __cplusplus
 }

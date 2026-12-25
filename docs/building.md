@@ -19,6 +19,7 @@ Versions are the ones the build was verified with; newer patch releases are fine
 | Vulkan SDK | 1.4.363 | winget `KhronosGroup.VulkanSDK` | validation layers, `vulkaninfo` |
 | uv | 0.13 | standalone installer from astral.sh | the two Python environments |
 | hactool | 1.4.0 @ `1d64a83` | `.venv\Scripts\python tools\build_hactool.py`, see below | NCA and update extraction |
+| Rust | stable, optional | rustup.rs, then `python tools/build_builder.py` | `xcx-builder`, which merges the update without copying the base game first, as hactool needs |
 
 MSYS2 packages, after `pacman -Syuu` (run it twice; the first pass updates the core and exits):
 
@@ -50,8 +51,8 @@ hactool reads `-k <prod.keys>`; MSYS2 shells set `HOME`, which hides its default
 
 ## Build
 
-From the repository root, in PowerShell. Every step that depends on the game version takes it as `<ver>`: `v143` for
-1.4.3 or `v121` for 1.2.1. The tools default to `v121` when `--version` is left out. Saves load on either version.
+From the repository root, in PowerShell. Every step that depends on the game version takes it as `<ver>`, which defaults
+to `upd` (XCX:DE 2.0.0).
 
 1. Python environments (once). `.venv` runs the lifter and the build; `.venv-py314` runs the extraction scripts, which
    need the stdlib `compression.zstd` of Python 3.14:
@@ -66,8 +67,8 @@ From the repository root, in PowerShell. Every step that depends on the game ver
 2. Copy `config.example.toml` to `config.local.toml` and set the paths to your base game, the update and your console's
    keys file. `config.local.toml` is ignored by git. The tools read the keys file themselves.
 
-3. Extract and verify. This writes `build\extracted\v0` (1.0.0) and `build\extracted\<ver>` for each update in
-   `updates`, identified by its hash; a hash mismatch stops the run:
+3. Extract and verify. This verifies the 1.0.0 base ExeFS into `build\extracted\v0` and extracts and verifies the 2.0.0
+   update into `build\extracted\upd`, identified by its hash; a hash mismatch stops the run:
 
    ```powershell
    .venv-py314\Scripts\python tools\extract.py
@@ -79,12 +80,11 @@ From the repository root, in PowerShell. Every step that depends on the game ver
    .venv\Scripts\python tools\build_xlate.py
    ```
 
-5. Lift the modules to C, write the RomFS half of the frame-rate patches, then compile and link `build\<ver>\xcx.exe`:
+5. Lift the modules to C, then compile and link `build\upd\xcx.exe`:
 
    ```powershell
-   .venv\Scripts\python recomp\gen.py --exefs build\extracted\<ver>\exefs --out generated\<ver> --patches recomp\patches-<ver>.txt
-   .venv-py314\Scripts\python tools\make_romfs_patches.py --version <ver>
-   .venv\Scripts\python tools\build_game.py --version <ver>
+   .venv\Scripts\python recomp\gen.py --exefs build\extracted\upd\exefs --out generated\upd --patches recomp\patches-upd.txt
+   .venv\Scripts\python tools\build_game.py
    ```
 
    Lifting takes about 15 s, a clean compile about 200 s on 24 threads; later builds recompile only what changed.
@@ -123,7 +123,7 @@ From the repository root, in PowerShell. Every step that depends on the game ver
    ```
 
 Settings live in `xcx.ini` next to `xcx.exe` ([xcx.ini.example](../xcx.ini.example) lists them). Saves go to
-`build\profile` for `v121` and `build\profile-<ver>` for other versions (`build_game.py --profile` changes it); a `profile` folder next to `xcx.exe`, `XCX_PROFILE_DIR` in `xcx.ini` or the environment, or `--profile` on
+`build\profile-upd` (or `build\profile-<ver>` for another `--version`; `build_game.py --profile` changes it); a `profile` folder next to `xcx.exe`, `XCX_PROFILE_DIR` in `xcx.ini` or the environment, or `--profile` on
 the command line takes precedence, in that order from weakest to strongest).
 
 ### Dev builds in one command
@@ -167,7 +167,9 @@ One build at a time per work folder; a second one waits.
   only if the setup put it there. `--install` copies the exe into a game folder the setup made and leaves the library
   the setup fetched or built there in place. For an exe elsewhere (`build\dev\...`), point `XCX_FFX_LIB` at the
   library (Windows: the setup's `amd_fidelityfx_loader_vk.dll`, which finds the upscaler DLL beside itself or beside the
-  exe, so copy both; Linux: its `amd_fidelityfx_upscaler_vk.so`), or copy it beside the exe.
+  exe, so copy both; Linux: its `amd_fidelityfx_upscaler_vk.so`), or copy it beside the exe. The same goes for
+  `upscaler = fsr3`, whose Linux library is `libffx_fsr3_vk.so`: the setup copies it from the release (`Fsr3`), and
+  `tools/make_release_linux.py --fsr3-lib --out DIR` builds it as the release does.
 
   The release's shader translator stays in the folder, and a change to a runtime shader needs `tools\build_shaders.py`
   (MSYS2's `glslc`) first. The setup's record of the install (`xcx-install.json`) is left alone: its exe hash no longer
@@ -220,15 +222,20 @@ tree differs; functions whose generated C changed compile without a profile):
 ```
 
 `llvm-profdata` must come from the toolchain the instrumented build used. `build_game.py --pgo FILE` takes the
-`.profdata` or the shipped `.profdata.xz` and compiles the generated code at -O2; functions the training never entered
-are optimised for size.
+`.profdata` or the shipped `.profdata.xz` and splits each generated chunk in two (`split_chunks`):
+
+- The functions the training ran, with everything they call in the same chunk, compile at -O2 with the profile. The
+  callees stay because clang inlines small ones before it matches a function with the profile; without them the callers
+  compile to different code.
+- The rest, about 80% of the C, compiles at -O1 without the profile, as in a build without `--pgo`. With the profile's
+  zero counts LLVM's register allocator took minutes on a few functions with thousands of labels, and the whole build
+  waited for the last one.
 
 ## Linux (in progress)
 
 The runtime builds and runs on x86-64 Linux with a window, input and menu on SDL3 (`*_sdl.c`) in place of the Win32
-files (`*_win.c`); `runtime/platform/linux.c` implements `platform.h`. Status: the selftest and the probes pass; 1.2.1
-plays at 60 fps on RADV (RX 7800 XT) and NVIDIA (RTX 3060); 1.4.3 builds, probes and plays on RADV (RX 6600, and the
-Vega 7 of a Ryzen 5 4600G at about 34 fps). On a Steam Deck OLED it plays and holds 25-minute sessions
+files (`*_win.c`); `runtime/platform/linux.c` implements `platform.h`. Status: the selftest and the probes pass; 2.0.0
+builds, probes and plays on RADV and NVIDIA. On a Steam Deck OLED it plays and holds 25-minute sessions
 ([steam-deck.md](steam-deck.md)).
 
 Requirements:
@@ -263,6 +270,60 @@ well: the shadow copies are chosen for the measured cost above, not for a missin
 The Deck's GPU (Van Gogh) has no native ASTC, so its textures go through the compute decoder (`runtime/vk_astc.c`,
 `XCX_ASTC`) as on desktop AMD GPUs without it; frame times measured there include it.
 
+### FSR 3.1 library for Linux
+
+The Linux release already contains this library and its setup installs it; build it by hand only to change or test it.
+AMD ships FSR 3.1 for Vulkan only inside its Windows DLL. `tools/fsr3lib/build.py` builds a Linux library with the same
+five `ffx*` functions, `libffx_fsr3_vk.so`, from the FidelityFX SDK's open source. It copies the FFX API front end, the
+Vulkan backend and the FSR 3.1 provider out of an SDK checkout, compiles every shader permutation to SPIR-V, writes the
+permutation headers AMD's closed shader tool would, and links the library with the C++ runtime inside.
+
+The SDK is tag v2.4.0 (commit `7539ae8b6568ad29ed78a753404351daf3b5cca7`), as a clone or as GitHub's zip of the tag.
+`build.py` hashes the files it takes and stops if they are not that version's.
+
+```sh
+git clone --depth 1 --branch v2.4.0 https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK build/FidelityFX-SDK
+.venv/bin/python tools/fsr3lib/build.py --sdk build/FidelityFX-SDK --out build/fsr3lib
+clang -std=c2x -O1 tests/fsr3_lib_check.c -o build/fsr3lib/fsr3_lib_check -lvulkan -ldl -lm
+build/fsr3lib/fsr3_lib_check build/fsr3lib/libffx_fsr3_vk.so
+```
+
+The shaders need `glslangValidator` (`glslang`; `glslang-tools` on Debian and Ubuntu), 8.13.3743 or newer for
+`--target-env vulkan1.2`; tested with 16.6.0. `spirv-val` (`spirv-tools`), when present, checks every module.
+`BUILD-INFO.txt` beside the library records the SDK commit, the hash of its files and the compiler, and AMD's
+`license.md`, the library's MIT notice, is put there too. glslang's HLSL front end cannot compile the SDK's 16-bit
+variants, which FSR 3.1 picks on GPUs with `shaderFloat16`, so those use the fp32 shaders. On an RX 9070 that costs
+nothing measurable: 0.800 ms a dispatch against 0.806 ms with the 16-bit variants built by `dxc` (medians, 3840x2160
+output at Quality), with the same errors in the check. No handheld has been measured.
+
+The library differs from AMD's build in one filter. On GPUs whose subgroups run 32 to 64 wide, all of AMD's among them,
+FSR 3.1 reads the Lanczos weights for its history from a look-up table. Built here, that path blurs fine detail: an error
+of 0.040 on the check's still stripes, against 0.013 with the reference Lanczos. So `build.py` compiles those variants
+with the reference, which FSR 3.1 uses on every other GPU. The cause is not found (`LUT_OPTION` in `build.py` has what
+was tried), and whether AMD's own DLL blurs the same way has not been checked.
+
+`tests/fsr3_lib_check.c` runs the library headless on a device with core features only and compares its output with an
+analytic scene: still, panning and suddenly dimmed pictures, and a motion-vector check that zero vectors must lose. It
+passes the flags the game passes for FSR 4, and turns on the library's argument checks: an error the library reports
+fails the check, a warning is only printed. AMD's source drops these messages outside Windows; `build.py`
+(`patch_sources`) passes them on. FSR 3.1 ignores the two flags for gamma-encoded colour; of the game's flags only the
+one for an infinite far plane changes what it does.
+It passes, with the Vulkan validation layer silent, on an RX 9070, a Ryzen 5 7600X's integrated GPU (both RADV) and
+Mesa's CPU driver lavapipe, and also on SwiftShader. Without a GPU, name lavapipe's driver file for the run
+(`VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json` on Arch): it takes 10 s on that Ryzen, 16 s on four of its
+threads. `MESA_VK_DEVICE_SELECT=<vendor:device>!` picks among Mesa's GPUs.
+
+The library needs two device features beyond plain Vulkan 1.2: `shaderStorageImageWriteWithoutFormat`, for the output
+image, whose format the caller picks, and `shaderStorageImageExtendedFormats`. Its two pyramid passes also use subgroup
+quad operations in compute shaders. The check stops with exit status 2 without any of these. Every other storage image is
+declared with the format FSR creates it with, which `build.py` takes from AMD's resource descriptions, so
+`shaderStorageImageReadWithoutFormat` is not needed; going by Mesa's source (not tested) its Intel driver offers that
+one by default only from Gfx12.5 on.
+
+AMD's Vulkan backend finds no memory on a device whose device-local memory is all host-visible, and cannot create a
+context there; `build.py` (`patch_sources`) adds a fallback. SwiftShader is such a device, and going by Mesa's source
+(not tested) so are Intel's integrated GPUs without LLC under the i915 kernel driver.
+
 ## Checks
 
 Before a commit:
@@ -278,7 +339,9 @@ tag pushed to a fork, or a run started by hand, runs it without a pull request:
 
 - the Windows and Linux release packages, built and checked as `release.yml` does, without publishing them;
 - `tools/ci_tests.py`: the tests in `tests/` that need no game files, on both systems. A skip it doesn't expect
-  fails the run. `python tools/ci_tests.py --list` shows what runs on this system and what is left out, and why;
+  fails the run. `python tools/ci_tests.py --list` shows what runs on this system and what is left out, and why. The
+  long tests in its `TOGETHER` run up to four at once (`--jobs`), then every other test runs alone. The two parts
+  are two jobs on each system (`--part`);
 - `tools/pr_checks.py --base origin/master`: what the change adds, against its base. A patch site one set
   patches twice, two lines of one site that expect different original words (both stop the generator, which only runs
   with the game's modules), or a committed conflict marker fails it. It warns about a site or patch-page slot another set already uses, a new setting row
@@ -309,7 +372,7 @@ change passes these, all run with `.venv`:
 | `tests\save_pages_check.py` | the save slot pages: name mapping, page range, label, names file, pad hook | no |
 | `tests\save_pages_hook_test.py` | the C the save slot pages emit at the Save/Load screen's pad site | no |
 | `tests\excl_mt.py` | the exclusive monitor helpers under contention and ABA, on several threads | no |
-| `tests\jumptables_check.py` | `recomp/jumptables.py` against a Unicorn oracle; must report 0 disagreements, on 1.4.3 too | yes |
+| `tests\jumptables_check.py` | `recomp/jumptables.py` against a Unicorn oracle; must report 0 disagreements on 2.0.0 | yes |
 
 Screens are checked by replaying button presses and saving pictures of the window: [ui-testing.md](ui-testing.md).
 

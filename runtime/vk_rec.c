@@ -2,7 +2,7 @@
 // consumer (the recorder) share a ring of 64-bit words. A packet is a header word (op, length in words) and the
 // call's arguments; its pointers point into the packet itself, so the recorder passes the payload to the driver as
 // it is. A packet never wraps: one that does not fit before the end is preceded by a pad. The producer publishes head
-// after each packet; the recorder makes the calls and advances tail, which the producer waits on when the ring is
+// after each packet by default. The recorder advances tail after making calls. The producer waits when the ring is
 // full and in rec_drain. While a part is recorded the recorder spins on head; idle, it sleeps on an event.
 // Design: Savage Wind Recomp #189 and LAS Recomp runtime/nvn/vulkan/record.c (https://github.com/peiikai/LASRecomp
 // @ a4b53a3, MIT, Copyright (c) 2026 Peiikai); the code is ours.
@@ -23,6 +23,8 @@ static volatile uint64_t head, tail;   // words published by the producer / cons
 static volatile int32_t sleeping;         // the recorder waits for wake_ev
 static PlatEvent wake_ev;              // auto-reset
 static uint64_t put_h;                 // producer: words written (published up to head)
+static uint64_t pub_words;            // producer: minimum words to publish, zero for every packet
+static int pub_ab;                    // choose the threshold at the start of each part
 static VkCommandBuffer rec_cb;         // the part being recorded (set while the recorder is idle)
 static int rec_live;                   // producer: rec_begin started the recorder for rec_cb
 static PlatThread *rec_thread;
@@ -49,6 +51,14 @@ static uint64_t now_ns(void) { return plat_now_ns(); }
 
 static void exec_packet(uint32_t op, void *p);
 
+// rec_drain can hand the command buffer to another thread as soon as it sees tail advance. A driver can
+// write commands through write-combined memory, which a release store alone does not order on x86.
+// Order those writes at both points where the recorder reports progress (TotK Recomp runtime/vk_rec.c publish_tail).
+static void recorded_to(uint64_t t) {
+    _mm_sfence();
+    __atomic_store_n(&tail, t, __ATOMIC_RELEASE);
+}
+
 static void rec_main(void *arg) {
     (void)arg;
     plat_thread_priority(rec_prio);
@@ -71,9 +81,9 @@ static void rec_main(void *arg) {
             uint32_t op = (uint32_t)(w & 0xffff), n = (uint32_t)(w >> 32);
             if (op != R_PAD) exec_packet(op, &ring[t % RING_WORDS + 1]);
             t += n;
-            if ((k & 63) == 63) __atomic_store_n(&tail, t, __ATOMIC_RELEASE);
+            if ((k & 63) == 63) recorded_to(t);
         }
-        __atomic_store_n(&tail, t, __ATOMIC_RELEASE);
+        recorded_to(t);
     }
     return;
 }
@@ -110,7 +120,11 @@ static void *put(uint32_t op, size_t bytes) {
     return &ring[pos + 1];
 }
 
+// XCX_REC_PUB measures the tradeoff between sharing head less often and starting the driver calls later
+// (TotK Recomp runtime/vk_rec.c pub). Only the producer writes head. Both wait_space and rec_drain publish
+// unconditionally before waiting, including a short last batch and any padding at the end of the ring.
 static void pub(void) {
+    if (pub_words && put_h - __atomic_load_n(&head, __ATOMIC_RELAXED) < pub_words) return;
     __atomic_store_n(&head, put_h, __ATOMIC_RELEASE);
     if (__atomic_load_n(&sleeping, __ATOMIC_RELAXED)) plat_event_set(&wake_ev);
 }
@@ -139,6 +153,13 @@ void rec_begin(VkCommandBuffer cb) {
         if (!mode && vk_caps.amd && !(set && *set))
             rt_log("vk_rec: no recorder thread on AMD GPUs (Recorder thread on the Advanced tab, vk_recorder = 1)");
         if (mode) {
+            const char *batch = cfg_get("XCX_REC_PUB");
+            pub_ab = batch && !strcmp(batch, "ab");
+            if (batch && !pub_ab) {
+                char *end;
+                long words = strtol(batch, &end, 10);
+                if (!*end && words > 0) pub_words = words > RING_WORDS / 8 ? RING_WORDS / 8 : words;
+            }
             plat_event_init(&wake_ev, 0, 0);
             rec_prio = plat_thread_priority_get();
             rec_thread = plat_thread_new(rec_main, NULL, "vk recorder");
@@ -148,12 +169,15 @@ void rec_begin(VkCommandBuffer cb) {
             } else {
                 rt_log("vk_rec: the replay's Vulkan commands are made by a recorder thread%s",
                        mode == 2 ? " in the B blocks (XCX_AB)" : "");
+                if (pub_ab) rt_log("vk_rec: publish after 64 words in A and 8192 in B (XCX_REC_PUB=ab)");
+                else if (pub_words) rt_log("vk_rec: publish after %llu words (XCX_REC_PUB)", (unsigned long long)pub_words);
             }
         }
     }
     RS_.parts++;
     if (!RT_KNOB_ON(mode)) return;
     RS_.parts_on++;
+    if (pub_ab) pub_words = rt_ab() ? 8192 : 64;
     rec_cb = cb;   // the recorder is idle: rec_end drained it
     rec_live = 1;
 }

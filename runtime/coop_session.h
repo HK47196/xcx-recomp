@@ -88,6 +88,7 @@ unsigned coop_session_self(const CoopSession *s);        // this game's peer id
 unsigned coop_session_creator(const CoopSession *s);
 unsigned coop_session_generation(const CoopSession *s);  // 0 is also a generation: ask the state for "no session"
 unsigned coop_roster_count(const CoopSession *s);        // members, this game included
+unsigned coop_session_capacity(const CoopSession *s);    // the room's seats, 2 to COOP_MAX_PEERS
 unsigned coop_roster_mask(const CoopSession *s);         // bit (id - 1) for each
 const CoopPeer *coop_peer(const CoopSession *s, unsigned id);           // NULL for an id that is no member
 const CoopPeer *coop_peer_at_station(const CoopSession *s, unsigned station);

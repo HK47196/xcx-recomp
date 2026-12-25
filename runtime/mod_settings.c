@@ -32,14 +32,24 @@ void mod_ui_publish(const ModView *view) {
     take(); int slot=-1;
     for (int i=0;i<snapshot.count;++i) if (!strcmp(view->id,snapshot.mods[i].id)) slot=i;
     if (slot<0 && snapshot.count<MOD_UI_MAX) slot=snapshot.count++;
-    if (slot>=0 && !stopped) snapshot.mods[slot]=*view;
+    if (slot>=0 && !stopped) {snapshot.mods[slot]=*view;++snapshot.changes;}
     release();
 }
 // Copies the header and the views in use only: the Mods tab takes a snapshot every frame.
-void mod_ui_snapshot(ModSnapshot *out) {
-    take();memcpy(out,&snapshot,offsetof(ModSnapshot,mods));
-    memcpy(out->mods,snapshot.mods,(size_t)snapshot.count*sizeof *snapshot.mods);
+static void copy(ModSnapshot *out,int same) {
+    take();
+    same=same&&out->changes&&out->changes==snapshot.changes&&out->generation==snapshot.generation&&out->count==snapshot.count;
+    memcpy(out,&snapshot,offsetof(ModSnapshot,mods));
+    if(!same)memcpy(out->mods,snapshot.mods,(size_t)snapshot.count*sizeof *snapshot.mods);
     out->pending=queued;out->intent_pending=intent_count;release();
+}
+void mod_ui_snapshot(ModSnapshot *out) { copy(out,0); }
+// At 64 views a whole copy is a megabyte: the Mods tab and the catalog take one every frame they are open.
+void mod_ui_snapshot_since(ModSnapshot *out) { copy(out,1); }
+int mod_ui_loaded(const char *id,const char *page) {
+    take();int ok=0;
+    for(int i=0;i<snapshot.count&&!ok;++i)ok=!strcmp(id,snapshot.mods[i].id)&&snapshot.mods[i].status==MOD_LOADED&&(!page||!strcmp(page,snapshot.mods[i].page_id));
+    release();return ok;
 }
 void mod_ui_interaction(int enabled) {
     take(); if (active!=enabled) {active=enabled;++snapshot.session;if (!active) queued=intent_count=0;} release();
@@ -66,7 +76,7 @@ void mod_ui_shutdown(void) { take();stopped=1;active=0;queued=intent_count=0;++s
 void mod_ui_start_failed(const char *reason) {
     take();
     if(!stopped)for(int i=0;i<snapshot.count;++i)if(snapshot.mods[i].status==MOD_STARTING) {
-        snapshot.mods[i].status=MOD_FAULTED;
+        snapshot.mods[i].status=MOD_FAULTED;++snapshot.changes;   // mod_ui_snapshot_since copies again
         snprintf(snapshot.mods[i].diagnostic,sizeof snapshot.mods[i].diagnostic,"%s",reason);
     }
     release();

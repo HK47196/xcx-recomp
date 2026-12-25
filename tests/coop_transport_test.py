@@ -10,6 +10,7 @@ and a cut between two members. No game files.
                                             one, unless XCX_REQUIRE_CLANG=1, as on CI, makes that a failure)
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -27,6 +28,34 @@ def clang():
     return found if found and Path(found).is_file() else None
 
 
+def symbolized(cc, exe, out):
+    """The check's output, with the function and line after each `exe+0x...` of a crash report when a symbolizer is
+    found beside clang or on PATH (llvm-symbolizer, else addr2line); as it was without one."""
+    offsets = re.findall(r'exe\+(0x[0-9a-f]+)', out)
+    tool = next((t for t in (shutil.which('llvm-symbolizer', path=str(Path(cc).parent)), shutil.which('llvm-symbolizer'),
+                             shutil.which('addr2line')) if t), None)
+    if not offsets or not tool:
+        return out
+    if os.name == 'nt':
+        # A PE file's offsets count from its image base, which the symbolizers want added
+        base = 0x140000000
+        with open(exe, 'rb') as f:
+            head = f.read(1024)
+        pe = int.from_bytes(head[0x3c:0x40], 'little')
+        if head[pe:pe + 4] == b'PE\0\0' and head[pe + 24:pe + 26] == b'\x0b\x02':
+            base = int.from_bytes(head[pe + 48:pe + 56], 'little')
+    else:
+        base = 0
+    # A return address is the instruction after the call: one byte back names the call's own line
+    addrs = [hex(int(o, 16) + base - (i > 0)) for i, o in enumerate(offsets)]
+    args = [tool, '--obj', str(exe), '-f', '-C', '--output-style=GNU'] if 'llvm' in Path(tool).name else \
+        [tool, '-e', str(exe), '-f', '-C']
+    r = subprocess.run(args + addrs, capture_output=True, text=True, timeout=120)
+    lines = r.stdout.split('\n')
+    places = [f'{lines[2 * i]} {lines[2 * i + 1]}' for i in range(min(len(addrs), len(lines) // 2))]
+    return out + '\n' + '\n'.join(f'  {o}: {p}' for o, p in zip(offsets, places))
+
+
 class CoopTransport(unittest.TestCase):
     def test_check(self):
         cc = clang()
@@ -35,10 +64,7 @@ class CoopTransport(unittest.TestCase):
                 self.fail('no clang (XCX_CLANG)')
             self.skipTest('no clang')
         work = ROOT / 'build' / 'test' / 'coop_transport'
-        (work / 'sdl' / 'SDL3').mkdir(parents=True, exist_ok=True)
-        # linux.c's one SDL call gets a declaration of its own, as in tests/crash_watch_test.py: no SDL package needed
-        (work / 'sdl' / 'SDL3' / 'SDL_clipboard.h').write_text(
-            '#include <stdbool.h>\nbool SDL_SetClipboardText(const char *text);\n')
+        work.mkdir(parents=True, exist_ok=True)
         exe = work / ('coop_transport_check.exe' if os.name == 'nt' else 'coop_transport_check')
         env = dict(os.environ)
         if os.name == 'nt':
@@ -56,12 +82,13 @@ class CoopTransport(unittest.TestCase):
         library = mbedtls_units.build(cc, work, env)
         include = [f'-I{d}' for d in mbedtls_units.INCLUDES]
         for opt in ('-O0', '-O2'):
-            subprocess.run([cc, opt, '-std=gnu11', '-Wall', '-Wno-unused-function', '-I', str(rt),
-                            '-I', str(work / 'sdl'), *include, *map(str, sources), *library, '-o', str(exe), *libs],
+            # -g: a crash report names functions and lines (symbolized)
+            subprocess.run([cc, opt, '-g', '-std=gnu11', '-Wall', '-Wno-unused-function', '-I', str(rt),
+                            *include, *map(str, sources), *library, '-o', str(exe), *libs],
                            check=True, env=env, cwd=ROOT)
             for backend in ('loopback', 'dtls'):
                 r = subprocess.run([str(exe), backend], capture_output=True, text=True, env=env, timeout=600)
-                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(r.returncode, 0, symbolized(cc, exe, r.stdout) + r.stderr)
                 print(opt, r.stdout.splitlines()[-1])
 
 

@@ -36,6 +36,8 @@
 //   needs <folder>           "needs <unmet> <what it lacks, or ->" (mod_requires_unmet)
 //   publish                  writes mods/capabilities.txt (mod_capabilities_publish): "publish"
 //   loads                    "loads <mod_state_loads()> <mod_state_current()>"
+//   play                     "play <mod_state_current()> <mod_state_same_play()>"
+//   loadscreen <0|1>         the in-game menu's Load screen opens or ends (mod_state_load_screen)
 //   option <feature> <key>   "option <count> <numbers...>" (mod_state_option: -1 not given, 0 null)
 //   pageset <folder> <field> <v>  the Mods tab sets a field of a mod.json settings page (with XCX_TEST_MOD_SETTINGS)
 // Answered and heard flags (mod_state.h): every hook the commands register prints "heard ..." when it hears a set.
@@ -653,6 +655,10 @@ int main(int argc, char **argv) {
             box_print("block", BOX_BLOCK, 300);
         } else if (!strcmp(cmd, "loads")) {
             printf("loads %u %d\n", mod_state_loads(), mod_state_current());
+        } else if (!strcmp(cmd, "play")) {
+            printf("play %d %d\n", mod_state_current(), mod_state_same_play());
+        } else if (!strcmp(cmd, "loadscreen") && sscanf(line, "%*s %lu", &u1) == 1) {
+            mod_state_load_screen((int)u1);
         } else if (!strcmp(cmd, "pos")) {
             float v[4][3];
             for (int p = 0; p < 4; p++) memcpy(v[p], gamedata + GD_POSITION + 16 * p, sizeof v[p]);

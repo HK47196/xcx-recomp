@@ -1,7 +1,8 @@
 """The last install the setup window started, in a per-user file, so the next release (unpacked into a new folder)
 starts with the form filled in and an update is one click.
 
-    {"format": 1, "dest": "<install folder>", "base": ..., "update": ..., "dlc": ..., "keys": ...}
+    {"format": 1, "dest": "<install folder>", "base": ..., "update": ..., "dlc": ..., "keys": ...,
+     "style": "f1", "game" or "glass"}
 
 Absolute paths only. "keys" is the path of the keys file, never its contents. The install folder's own
 xcx-install.json records the same paths ("paths", written by installer/cli.py, recorded_paths), so a folder the player
@@ -154,11 +155,26 @@ def save(dest, sources):
     target = path()
     if target is None:
         return
-    data = {name: v for name, v in read().items() if name in FIELDS and isinstance(v, str)}
+    data = kept()
     data['dest'] = os.path.abspath(dest.strip())
     for name, value in sources.items():
         if name in SOURCES and isinstance(value, str) and value.strip():
             data[name] = os.path.abspath(value.strip())
+    write(target, data)
+
+
+def save_style(style):
+    """Records the window's style (installer/theme.py STYLES) beside the paths; ignored where Setup keeps no file."""
+    target = path()
+    if target is not None:
+        write(target, {**kept(), 'style': style})
+
+
+def kept():
+    return {name: v for name, v in read().items() if name in FIELDS + ('style',) and isinstance(v, str)}
+
+
+def write(target, data):
     tmp = target.with_name(target.name + '.tmp')
     try:
         target.parent.mkdir(parents=True, exist_ok=True)

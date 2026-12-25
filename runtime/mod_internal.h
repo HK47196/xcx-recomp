@@ -1,16 +1,30 @@
 #pragma once
 #include <stddef.h>
+#include <stdint.h>
 #include "mod_settings.h"
-#define MOD_LIMIT 16
+// MOD_LIMIT, the Lua mods that run at once, is in mod_settings.h: the Mods tab's views are sized by it too.
+#define MOD_REQUIRES_MAX 16          // packages one mod.ini may require
 #define MOD_SOURCE_LIMIT 65536
-#define MOD_MEMORY_LIMIT (1024u * 1024u)
+#define MOD_LIST_BYTES 32768         // enabled.txt and catalog.txt: room for 256 ids of 64 characters, ample past MOD_LIMIT
+#define MOD_MEMORY_LIMIT (1024u * 1024u)   // one Lua state
+// All Lua states together: past it a mod is refused memory as past its own limit. 64 mods at their usual 30-40 KiB
+// use about 2 MiB; this bounds the worst case well below 64 states at their own limit.
+#define MOD_MEMORY_TOTAL (32u * 1024u * 1024u)
+// A set of plan indexes (dependencies): one bit per package.
+typedef struct { uint64_t w[(MOD_LIMIT + 63) / 64]; } ModSet;
+static inline void mod_set_add(ModSet *s, int i) { s->w[i >> 6] |= 1ull << (i & 63); }
+static inline int mod_set_has(const ModSet *s, int i) { return (int)(s->w[i >> 6] >> (i & 63) & 1); }
+static inline int mod_set_within(const ModSet *s, const ModSet *of) {   // every member of s is in of
+    for (int k = 0; k < (MOD_LIMIT + 63) / 64; ++k) if (s->w[k] & ~of->w[k]) return 0;
+    return 1;
+}
 typedef void (*ModLog)(const char *message);
 typedef struct {
     char id[65], version[32], name[97], diagnostic[257];
-    char requires[MOD_LIMIT][65];
+    char requires[MOD_REQUIRES_MAX][65];
     int require_count, rejected, enabled, api, json;   // api: 1, or 2 for game events and actions (mod_game.h); json: described by mod.json (no mod.ini)
     int local;   // "coop": "local" (coop=local): its effects stay in this game, so co-op partners need not have it (docs/lua-mods.md)
-    unsigned dependencies;
+    ModSet dependencies;
     char *source;
     size_t source_size;
 } ModPackage;
@@ -24,3 +38,9 @@ int mod_runtime_event(ModRuntime *runtime, ModCancelled cancelled);
 int mod_runtime_actions(ModRuntime *runtime,ModCancelled cancelled);
 int mod_runtime_action(ModRuntime *runtime,const ModAction *action);
 void mod_runtime_stop(ModRuntime *runtime);
+// Author mode (the MOD_AUTHOR_MODE setting; docs/lua-mods.md, "Author mode"): before mod_runtime_start, a seed other
+// than 0 turns it on for that runtime. It does what the rules leave open, on purpose: the order between mods shuffled
+// at each event, events held back a while, each Lua state started again at each save load, only the floor of steps per
+// listener, and gaps in e.seq. 0 turns it off.
+void mod_runtime_author(unsigned seed);
+int mod_runtime_author_on(void);   // the mode the running runtime started with (the Mods tab's line)

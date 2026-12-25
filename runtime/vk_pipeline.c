@@ -131,6 +131,11 @@ typedef struct Pipe {
     uint8_t key[];
 } Pipe;
 
+// info.pipeline is read lock-free by replay memo hits (acquire load in vk_exec_draw.c) while workers replace a
+// fast-linked handle with the optimised build under P.lock.
+static inline VkPipeline pipe_load(const Pipe *p) { return __atomic_load_n(&p->info.pipeline, __ATOMIC_RELAXED); }
+static inline void pipe_publish(Pipe *p, VkPipeline pipe) { __atomic_store_n(&p->info.pipeline, pipe, __ATOMIC_RELEASE); }
+
 static Layout *layouts[LAYOUT_BUCKETS];
 static Pipe *pipes[PIPE_BUCKETS];
 
@@ -2041,12 +2046,12 @@ static void pipe_worker(void *arg) {
         }
         // Step 1 for a job a draw waits for: its stage libraries and the fast link. Step 2, the optimised build, goes to
         // the head of the low queue, so a burst of new pipelines gets every fast link before any optimised build.
-        if (P.gpl && (!j->prebuild || j->demanded) && !j->p->info.pipeline && !j->p->fast_tried && j->p->lay) {
+        if (P.gpl && (!j->prebuild || j->demanded) && !pipe_load(j->p) && !j->p->fast_tried && j->p->lay) {
             int final;
             VkPipeline f = gpl_link(&j->s, &j->k, j->p->lay, 1, &final);   // releases P.lock while building
             j->p->fast_tried = 1;
-            if (f && !j->p->info.pipeline) {
-                j->p->fast = j->p->info.pipeline = f, P.g.wlinks++;
+            if (f && !pipe_load(j->p)) {
+                j->p->fast = f, pipe_publish(j->p, f), P.g.wlinks++;
                 plat_cond_broadcast(&done_cv);
                 j->low = 1, j->worker = -1, P.g.requeued++;
                 j->prev = NULL, j->next = A.low;
@@ -2062,7 +2067,7 @@ static void pipe_worker(void *arg) {
         plat_mutex_unlock(&P.lock);
         VkPipeline pipe = create_graphics(&j->s, &j->k, j->l, j->fs_off);
         plat_mutex_lock(&P.lock);
-        if (pipe || !j->p->fast) j->p->info.pipeline = pipe;   // a failed optimised build keeps the fast-linked one
+        if (pipe || !j->p->fast) pipe_publish(j->p, pipe);   // a failed optimised build keeps the fast-linked one
         if (pipe && j->p->fast) P.g.swaps++;
         j->p->building = 0;
         j->p->job = NULL;
@@ -2311,7 +2316,7 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
                       : "builds its libraries itself (XCX_PIPE_WAIT=draw)");
     }
     double end = wait_ms ? now_ms() + wait_ms : 0;
-    if (p && p->building && P.gpl && !p->info.pipeline && !p->fast_tried && p->lay) {
+    if (p && p->building && P.gpl && !pipe_load(p) && !p->fast_tried && p->lay) {
         int final = 0, build = wait_ms != 0 && draw_build;
         uint64_t p0 = perf_begin(), t0 = qpc();
         if (build && U.on) {
@@ -2321,7 +2326,7 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
         } else if (build) {
             p->fast_tried = 1;   // the job, if a worker takes it meanwhile, goes straight to the optimised build
         }
-        VkPipeline f = p->info.pipeline ? VK_NULL_HANDLE : gpl_link(s, &k, p->lay, build, &final);   // build 1 releases P.lock
+        VkPipeline f = pipe_load(p) ? VK_NULL_HANDLE : gpl_link(s, &k, p->lay, build, &final);   // build 1 releases P.lock
         perf_end(PERF_PIPE, p0);
         if (wait_ms && draw_build) {
             double ms = ms_since(t0);
@@ -2331,30 +2336,29 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
                 rt_log("vk_pipeline: gpl: a waiting draw %s its libraries in %.1f ms", U.on ? "got" : "built", ms);
         }
         if (final) p->fast_tried = 1;
-        if (f && !p->info.pipeline) {
-            p->fast = p->info.pipeline = f;
+        if (f && !pipe_load(p)) {
+            p->fast = f, pipe_publish(p, f);
             job_lower(p->job);
             plat_cond_broadcast(&done_cv);
         } else if (f) {
             vkDestroyPipeline(P.device, f, NULL);   // a worker published one while the lock was free
         }
     }
-    if (p && p->building && !p->info.pipeline) {
+    if (p && p->building && !pipe_load(p)) {
         promote(p);
         uint64_t p0 = wait_ms ? perf_begin() : 0;   // the wait counts as the render thread's pipeline time
         double now;
-        while (p->building && !p->info.pipeline && wait_ms && (now = now_ms()) < end)
+        while (p->building && !pipe_load(p) && wait_ms && (now = now_ms()) < end)
             plat_cond_wait_ms(&done_cv, &P.lock, (uint32_t)(end - now) + 1);
         if (wait_ms) perf_end(PERF_PIPE, p0);
         if (wait_ms && !p->building) perf_count(PERF_CNT_PIPE_WAIT);
     }
-    int wait = p && p->building && !p->info.pipeline;
-    if (wait) P.stats.pending_skips++;
-    VkPipeline pipe = p ? p->info.pipeline : VK_NULL_HANDLE;
+    int wait = p && p->building && !pipe_load(p);
+    if (wait && pending) P.stats.pending_skips++;
+    VkPipeline pipe = p ? pipe_load(p) : VK_NULL_HANDLE;
     plat_mutex_unlock(&P.lock);
-    if (wait) {
-        perf_count(PERF_CNT_PIPE_SKIP);
-        if (pending) *pending = 1;
+    if (wait) {   // without pending the caller only looks whether it is built, and draws something else (water)
+        if (pending) perf_count(PERF_CNT_PIPE_SKIP), *pending = 1;
         return VK_NULL_HANDLE;
     }
     if (!p) return VK_NULL_HANDLE;
@@ -2387,7 +2391,7 @@ static void warm_builder(void *arg) {
         plat_mutex_unlock(&P.lock);
         VkPipeline pipe = create_graphics(&j->s, &j->k, j->l, j->fs_off);
         plat_mutex_lock(&P.lock);
-        if (pipe || !j->p->fast) j->p->info.pipeline = pipe;   // a failed optimised build keeps the fast-linked one
+        if (pipe || !j->p->fast) pipe_publish(j->p, pipe);   // a failed optimised build keeps the fast-linked one
         if (pipe && j->p->fast) P.g.swaps++;
         j->p->building = 0;
         j->p->job = NULL;
@@ -2617,7 +2621,7 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info) {
     plat_mutex_unlock(&P.lock);
     if (!p) return VK_NULL_HANDLE;
     if (info) *info = &p->info;
-    return p->info.pipeline;
+    return pipe_load(p);
 }
 
 static void lb_lock(void) {
@@ -3154,8 +3158,9 @@ void vk_pipeline_shutdown(void) {
     for (int i = 0; i < PIPE_BUCKETS; i++) {
         for (Pipe *p = pipes[i], *n; p; p = n) {
             n = p->next;
-            if (p->info.pipeline) vkDestroyPipeline(P.device, p->info.pipeline, NULL);
-            if (p->fast && p->fast != p->info.pipeline) vkDestroyPipeline(P.device, p->fast, NULL);
+            VkPipeline cur = pipe_load(p);
+            if (cur) vkDestroyPipeline(P.device, cur, NULL);
+            if (p->fast && p->fast != cur) vkDestroyPipeline(P.device, p->fast, NULL);
             free(p->bindings), free(p);
         }
         pipes[i] = NULL;

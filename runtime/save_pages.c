@@ -172,11 +172,13 @@ enum {
     SCENE_ROWS = 0x438,        // 4 rows of ROW_SIZE bytes: u32 state at +0 (0 idle, 1 requested, 4 loaded), u16 slot at +4, valid byte at +9
     ROW_SIZE = 0xc5b0,
     SCENE_COUNT = 0xf1af8,     // u32 number of rows
-    SCENE_LOADING = 0x121b08,  // u32, 1 while the rows load
-    SCENE_READY = 0x121b0c,    // u32, bit 0 once the screen is ready for input
+    SCENE_BATCH = 0xf1afc,     // u32, the row loader's flags: bit 0 while a batch of rows loads, thumbnails included
+    SCENE_LOADING = 0x121b08,  // u8, 1 while the rows load; the bytes after it are other flags (+2: a save was made here)
+    SCENE_SHOWN = 0x121b0c,    // u8, 1 once the list's opening animation was started
 };
 #define W32(a, v) (*(volatile uint32_t *)(uintptr_t)(a) = (v))
 #define W8(a, v) (*(volatile uint8_t *)(uintptr_t)(a) = (v))
+#define R32(a) (*(volatile uint32_t *)(uintptr_t)(a))
 
 void save_pages_reload(uint64_t scene) {
     for (int i = 1; i < 4; i++) {   // row 0 is the auto save, which no page changes
@@ -184,8 +186,13 @@ void save_pages_reload(uint64_t scene) {
         W8(row + 9, 0);
         W32(row, 1);
     }
-    W32(scene + SCENE_READY, 0);
-    W32(scene + SCENE_LOADING, 1);
+    // A row is "loaded" once its save file is read; its thumbnail is read after that. The screen waits for the batch bit,
+    // which the loader clears after the last thumbnail. Without it the bottom row is drawn with the picture it had
+    // before. This is the game's own update where it reads a row again after a save (main+0x666190); on opening the screen
+    // it raises bit 1 too (main+0x667394), which nothing reads.
+    W32(scene + SCENE_BATCH, (R32(scene + SCENE_BATCH) & ~7u) | 1);
+    W8(scene + SCENE_SHOWN, 0);
+    W8(scene + SCENE_LOADING, 1);
 }
 
 // The game's button bits in the mask of buttons pressed this frame.

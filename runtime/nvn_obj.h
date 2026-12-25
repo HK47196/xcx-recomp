@@ -46,8 +46,13 @@ typedef struct {
     uint8_t has_layout, layout[8];
     const void *pkg_data;                // XCX: SetPackagedTextureData source, copied into storage at Initialize
 } tex_builder_t;                                                                             FITS(tex_builder_t, NVNtextureBuilder);
+// in_pool: whether [off, off + L.size) lay inside pool's bounds at nvnTextureInitialize; out-of-pool textures never read or
+// write host storage or alias in-pool entries.
+// pool_flags: snapshot of pool->flags at initialization so the back end never dereferences a finalized pool_t
+// (matching TotK Recomp 36752867).
+_Static_assert((NVN_MEMORY_POOL_FLAGS_VIRTUAL & ~0xffffu) == 0, "NVN memory pool flags must fit in tex_t.pool_flags");
 typedef struct {
-    uint32_t magic; nvn_texdesc d; uint8_t has_layout, layout[8];
+    uint32_t magic; nvn_texdesc d; uint8_t has_layout, layout[8], in_pool; uint16_t pool_flags;
     nvn_texlayout L; uint8_t *mem; pool_t *pool; int64_t off;
     uint64_t serial;                     // Initialization serial: the back end uses it to find its texture in the host table (the game may copy the object by value, so object pointers cannot be stored)
 } tex_t;                                                                                     FITS(tex_t, NVNtexture);

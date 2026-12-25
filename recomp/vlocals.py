@@ -19,6 +19,10 @@ KNOWN lists the helpers, read from runtime/cpu.h, simd.h and simd_fp.h. The chec
 takes the Cpu as an argument (c, c_, or a pointer cast of either such as (Cpu *)c); a hook that reached the Cpu another way (a global, kern_cpu())
 would not be, so generator hooks pass it.
 
+A function with inline asm (the passthrough of recomp/lifter.py emit_asm_batch, which loads and stores the
+V registers it names straight from c->v through the Cpu pointer) keeps every register in c->v too: the asm reads and
+writes memory that the local copies would hide.
+
 Based on TotK Recomp (recomp/vlocals.py, MIT).
 
 Why the cap: 32 guest registers on 16 XMM registers spill, so keeping them all costs more instructions and stack
@@ -253,6 +257,9 @@ def registers(body):
 
 def rewrite_one(body, k, stats):
     """Body of one C function (text between its braces)."""
+    if '__asm__' in body:
+        stats['v_asm_functions'] += 1
+        return PLAIN + body
     if foreign(body):
         stats['v_hook_functions'] += 1
         return PLAIN + body

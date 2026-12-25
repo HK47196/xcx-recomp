@@ -683,7 +683,7 @@ def main(argv=None):
     ap.add_argument('--fresh', action='store_true', help='make the start states again even when they are there')
     ap.add_argument('--jobs', type=int, default=1,
                     help='units at once (default 1; run_game.py caps it at XCX_MAX_RUNS, default 3)')
-    ap.add_argument('--profile', type=Path, help='the profile run_game.py copies (default build/profile)')
+    ap.add_argument('--profile', type=Path, help='the profile run_game.py copies (default build/profile-upd)')
     ap.add_argument('--out', type=Path, help='the results folder (default build/test-runs/suites/<time>)')
     a = ap.parse_intermixed_args(argv)   # options may sit between the build directory and the names
 

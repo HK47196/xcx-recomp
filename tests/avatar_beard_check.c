@@ -14,6 +14,7 @@
 //     styles   the manifest's styles line against each line's: the same, another (kept, nothing worn), none, and a
 //              version 1 file
 //     write    the picks file is written a second after the last change, when the creator closes, and at the exit
+//     plan     the test hooks' plan lines "face" and "facialhair" (runtime/test_avatar.c)
 //     ioerr    a picks file with a read error partway is left as it is (only with tests/avatar_beard_ioerr.h, which
 //              avatar_beard_check.py builds runtime/avatar_beard.c with for this mode)
 #include <stdarg.h>
@@ -97,10 +98,46 @@ int player_model_is_players(uint64_t c) {
         if (answers[i].ctl && (uint64_t)(uintptr_t)answers[i].ctl == c) return answers[i].answer;
     return PLAYER_MODEL_UNKNOWN;
 }
+// runtime/avatar_hair.c learns the player's models from the facial-hair loop (tests/avatar_hair_check.c covers it)
+static uint64_t hair_field_ctl;
+void avatar_hair_field_ctl(uint64_t ctl) { hair_field_ctl = ctl; }
 PlayerModelCounts player_model_counts(void) {
     PlayerModelCounts c;
     memset(&c, 0, sizeof c);
     return c;
+}
+
+// runtime/memory.c: the test hooks' plan line reads a controller only while its page is mapped; here every one is
+int mem_alias_read(uint64_t a, void *out, size_t n) {
+    memcpy(out, (const void *)(uintptr_t)a, n);
+    return 1;
+}
+
+// runtime/test_avatar.c's two plan lines, as runtime/test_hooks.c would keep them; the build of the game has the hooks
+static TestPlanOp face_line, facialhair_line;
+void test_plan_op(const char *name, TestPlanOp run) {
+    if (!strcmp(name, "face")) face_line = run;
+    if (!strcmp(name, "facialhair")) facialhair_line = run;
+}
+int dev_warp_available(void) { return 1; }
+static int in_field;   // dev_warp_player_pos: the player stands in the field
+int dev_warp_player_pos(float p[3]) {
+    p[0] = p[1] = p[2] = 0;
+    return in_field;
+}
+int avatar_beard_hooks_built(void) { return 1; }
+// The game's function "face" calls on the game thread: kept here, and it clobbers registers as a real one may.
+static int applies;
+static uint64_t apply_fn, apply_slot;
+uint64_t rt_call(Cpu *c, uint64_t fn, int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    apply_slot = n == 1 ? va_arg(ap, uint64_t) : ~0ull;
+    va_end(ap);
+    apply_fn = fn, applies++;
+    c->x[0] = c->x[8] = c->x[30] = 0xdead;
+    c->v[0] = 0xdead;
+    return 0;
 }
 
 // The game data pointer at its real address (main + GAME_DATA), null until check_field points it at a record.
@@ -450,6 +487,7 @@ static void check_main(void) {
     CHECK(comp(C_EYE) == UNSET, "creator: a component that is not facial hair was set");
     CHECK(set_comp(ctl, C_UA, 1.0f) == 0.0f, "creator: the game's own Mustache was left on");
     v = set_comp(other_ctl, C_UA, 0.75f);
+    CHECK(hair_field_ctl == addr(other_ctl), "the facial-hair loop did not pass its controller on to the hair fit");
     CHECK(v == 0.75f && comp(C_UA) == UNSET && comp(C_DA) == UNSET, "another model: the game's own were set");
     static const int numbered[] = {C_U1, C_U2, C_U3, C_U4, C_D1, C_D2, C_D8};
     for (size_t i = 0; i < sizeof numbered / sizeof *numbered; i++)
@@ -837,9 +875,120 @@ static void check_write(void) {
     CHECK(writes == 3 && side_lines(keys, st, 8) == 1 && st[0][0] == 3, "the exit: %d writes", writes);
 }
 
+// The test hooks' plan lines (runtime/test_avatar.c): "face" writes the record's face row, "facialhair" dresses the
+// player's model in the styles it names in place of the picks file's line and has its facial-hair loop run again.
+static int plan(TestPlanOp line, const char *args) {
+    logbuf[0] = 0;
+    return line(args, 0);
+}
+static uint32_t face_row(void) { uint16_t v; memcpy(&v, gamedata + GD_RECORD + 0x44, 2); return v; }
+static void set_face_row(uint16_t v) { memcpy(gamedata + GD_RECORD + 0x44, &v, 2); }
+// A "face" line as the runtime runs it: the plan asks every frame until the game's frame update has made the call.
+static void face(const char *args) {
+    Cpu c;
+    memset(&c, 0, sizeof c);
+    c.x[0] = 1, c.x[8] = 2, c.x[30] = 3, c.v[0] = 4;
+    int before = applies, got = plan(face_line, args);
+    if (got == 0) {
+        test_avatar_frame(&c);
+        CHECK(applies == before, "a refused face line \"%s\" asked the game", args);
+        return;
+    }
+    CHECK(got == -1 && plan(face_line, args) == -1 && applies == before, "face %s did not wait for the game", args);
+    test_avatar_frame(&c);
+    CHECK(applies == before + 1 && apply_fn == MAIN_BASE + 0x17b8a4 && apply_slot == 0, "face %s: %d calls, %#llx(%llu)",
+          args, applies - before, (unsigned long long)apply_fn, (unsigned long long)apply_slot);
+    CHECK(c.x[0] == 1 && c.x[8] == 2 && c.x[30] == 3 && c.v[0] == 4, "face %s: the frame's registers changed", args);
+    test_avatar_frame(&c);
+    CHECK(applies == before + 1, "face %s: the game was asked twice", args);
+    CHECK(plan(face_line, args) == 0 && strstr(logbuf, "took the record"), "face %s never finished: %s", args, logbuf);
+}
+static void check_plan(void) {
+    put32(players + 0x2bc, 0xc);
+    put32(party + 0x2bc, 0xc);
+    put32(elma + 0x2bc, 0x14);
+    answers[0].ctl = players, answers[0].answer = PLAYER_MODEL_YES;
+    answers[1].ctl = party, answers[1].answer = PLAYER_MODEL_NO;
+    answers[2].ctl = elma, answers[2].answer = PLAYER_MODEL_YES;
+    manifest("xcx-facial-hair-styles 1\nupper 4\nlower 8\nstyles cdf26da00f3223d9\n");
+    head_init();
+    ticks = 5000;
+    g_test_hooks = 1;
+    test_avatar_init();
+    CHECK(face_line && facialhair_line, "the plan lines were not added");
+    if (!face_line || !facialhair_line) return;
+
+    // face: with no player in the field nothing is written or asked (at the title the record holds a placeholder and there
+    // is no party member); in the field, the row of the record's own gender
+    put64((uint8_t *)(uintptr_t)GD_PTR, addr(gamedata));
+    gd_fill(10);
+    set_face_row(58);
+    face("3");
+    CHECK(face_row() == 58 && strstr(logbuf, "no player in the field"), "face at the title: row %u, %s", face_row(), logbuf);
+    in_field = 1;
+    face("3");
+    CHECK(face_row() == 61, "male face 3: row %u", face_row());
+    face("6");
+    CHECK(face_row() == 64, "male face 6: row %u", face_row());
+    set_face_row(71);
+    face("0");
+    CHECK(face_row() == 65, "female face 0: row %u", face_row());
+    static const char *const bad_faces[] = {"7", "-1", "x", "", "1 2", "1000"};
+    for (size_t i = 0; i < sizeof bad_faces / sizeof *bad_faces; i++) {
+        face(bad_faces[i]);
+        CHECK(face_row() == 65 && strstr(logbuf, "not a base face"), "face \"%s\": row %u", bad_faces[i], face_row());
+    }
+    set_face_row(300);
+    face("1");
+    CHECK(face_row() == 300 && strstr(logbuf, "no base face"), "a record that names no base face was written");
+
+    // facialhair: nothing is read from the record, so the player's model is styled with no line in the picks file
+    put64((uint8_t *)(uintptr_t)GD_PTR, addr(gamedata));
+    set_comp(players, C_UA, 1.0f);
+    set_comp(party, C_UA, 1.0f);
+    set_comp(elma, C_UA, 1.0f);
+    CHECK(questions == 0 && comp(C_U1) == 0.0f, "no picks: %d questions", questions);
+    put32(players + 0x2c0, 0x10);
+    put32(party + 0x2c0, 0x10);
+    put32(elma + 0x2c0, 0x10);
+    plan(facialhair_line, "2 8");
+    CHECK(strstr(logbuf, "set, 1 of the player's models"), "facialhair 2 8: %s", logbuf);
+    CHECK(get32(players + 0x2c0) == 0x14, "the player's model: dirty word %#x", get32(players + 0x2c0));
+    CHECK(get32(party + 0x2c0) == 0x10 && get32(elma + 0x2c0) == 0x10, "another model was marked: %#x, %#x",
+          get32(party + 0x2c0), get32(elma + 0x2c0));
+    set_comp(players, C_UA, 1.0f);
+    CHECK(comp(C_UA) == 0.0f && comp(C_DA) == 0.0f && comp(C_U2) == 1.0f && comp(C_D8) == 1.0f && comp(C_U1) == 0.0f,
+          "2 8: higeU2 %g, higeD8 %g, higeUA %g", comp(C_U2), comp(C_D8), comp(C_UA));
+    CHECK(set_comp(party, C_UA, 0.75f) == 0.75f, "a party member took the styles");
+    numbered_off("a party member");
+
+    // none: the player's model wears no facial hair at all, its own included
+    plan(facialhair_line, "0 0");
+    set_comp(players, C_UA, 1.0f);
+    CHECK(comp(C_UA) == 0.0f && comp(C_DA) == 0.0f, "0 0: the game's own left on");
+    numbered_off("0 0");
+
+    // refused lines change nothing
+    plan(facialhair_line, "2 8");
+    static const char *const bad[] = {"5 0", "0 9", "1", "1 2 3", "a b", "", "-1 0"};
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+        plan(facialhair_line, bad[i]);
+        CHECK(strstr(logbuf, "not <") || strstr(logbuf, "NOT set"), "facialhair \"%s\" was taken: %s", bad[i], logbuf);
+    }
+    set_comp(players, C_UA, 1.0f);
+    CHECK(comp(C_U2) == 1.0f && comp(C_D8) == 1.0f, "a refused line changed the styles");
+
+    // without the head mod the line is refused and the models keep the game's look
+    no_mod();
+    plan(facialhair_line, "1 1");
+    CHECK(strstr(logbuf, "NOT set"), "no mod: %s", logbuf);
+    set_comp(players, C_UA, 1.0f);
+    CHECK(comp(C_UA) == UNSET, "no mod: the game's own were set");
+}
+
 int main(int argc, char **argv) {
     if (argc != 3) {
-        printf("usage: avatar_beard_check main|full|skip|header|toolong|field|write|styles|ioerr <folder>\n");
+        printf("usage: avatar_beard_check main|full|skip|header|toolong|field|write|styles|plan|ioerr <folder>\n");
         return 2;
     }
     snprintf(folder, sizeof folder, "%s", argv[2]);
@@ -857,6 +1006,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(mode, "toolong")) check_left_alone("xcx-facial-hair-sidecar 1", 513, "513 lines");
     else if (!strcmp(mode, "field")) check_field();
     else if (!strcmp(mode, "write")) check_write();
+    else if (!strcmp(mode, "plan")) check_plan();
     else if (!strcmp(mode, "styles")) check_styles();
     else if (!strcmp(mode, "ioerr")) check_left_alone("xcx-facial-hair-sidecar 1", 3, "a read error");
     else {

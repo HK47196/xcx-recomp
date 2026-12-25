@@ -9,6 +9,8 @@
 "complete" names the release whose run last finished without error; a run drops it before its first step that changes
 the folder (installer/play.py: only such a folder offers Play). A step's key fingerprints everything its output depends on (runner.py), so a step whose recorded key equals the
 current one and whose output still checks out is not run again. The file is replaced atomically after each step.
+Beside it, xcx-install.done is there only while the folder holds a finished build, so a launcher can tell by the
+file alone (recomplauncher.json, prepare.done).
 "paths" are the player's files as the last run named them (installer/recent.py, merge_paths), so the next setup
 window fills them in. No key value or keys file content is ever stored, only the keys file's path.
 """
@@ -17,6 +19,7 @@ import os
 from pathlib import Path
 
 NAME = 'xcx-install.json'
+DONE = 'xcx-install.done'   # recomplauncher.json's prepare.done names it
 FORMAT = 1
 
 
@@ -55,3 +58,12 @@ def save(dest, data):
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, path)
+
+
+def mark_done(dest, release):
+    """Write dest's DONE file naming the finished release, or remove it when release is None."""
+    path = Path(dest) / DONE
+    if release:
+        path.write_text(release + '\n', encoding='utf-8', newline='\n')
+    else:
+        path.unlink(missing_ok=True)

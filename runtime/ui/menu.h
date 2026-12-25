@@ -26,8 +26,12 @@ extern "C" {
 // ---- state, any thread
 int menu_is_open(void);
 void menu_toggle(void);                   // F1 / Esc on the keyboard, Minus+Plus on the pad
-int menu_keys_off(void);                  // 1 while the menu's keys (F1, Esc, F10, F2) do nothing: XCX_FAKE_PAD runs
+int menu_keys_off(void);                  // 1 while the menu's keys (F1, Esc, F10, F2, F3, F5, F6) do nothing: XCX_FAKE_PAD runs
 void menu_perf_cycle(void);               // F10: the performance overlay off, fps, full
+// F3, F5 and F6: the Cheats tab (again closes the menu; with cheats off, their switch on the Game tab), the next display
+// mode, the next presentation. They act at the next present, and not over a text entry, a prompt or a key being bound.
+enum { MENU_KEY_CHEATS = 1, MENU_KEY_WINDOW, MENU_KEY_PRESENT };
+void menu_hotkey(int which);
 void menu_quit_prompt(void);              // L+R+ZL+ZR held on the pad: "Quit the game?" with No first
 void menu_deck_keys_tip(void);            // the Steam Deck Desktop Layout tip (deck_keys.h), shown for a while
 

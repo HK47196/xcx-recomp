@@ -5,8 +5,8 @@
   put back as built, a deleted folder restored, a part the build no longer ships turned off and deleted (also by a
   build that ships none), links never followed, record lines that aren't ids or aren't ours left alone, many parts.
 - tools/gen_builtin_mods.py: runtime/builtin_mods_files.inc is current, and every built-in mod in
-  tools/data/builtin-mods/ says builtin = 1, default = on|off, a name and a description in English, Russian and
-  Simplified Chinese (the menu languages).
+  tools/data/builtin-mods/ says builtin = 1, default = on|off, a name and a description in English and
+  Simplified Chinese.
 - installer/mods.py: a built-in (one the game lists in builtin-mods.txt) is listed with its own description and can't
   be removed; a copied folder that says builtin = 1 is an ordinary mod.
 Needs clang for the first part (MSYS2 UCRT64, or the llvm folder of XCX Setup on PATH).
@@ -86,17 +86,8 @@ class Installer(unittest.TestCase):
         rt = ROOT / 'runtime'
         plat = 'win32' if os.name == 'nt' else 'linux'
         libs = ['-lwinmm', '-lbcrypt'] if os.name == 'nt' else ['-lpthread', '-lm', '-ldl']
-        stub = []
-        if os.name != 'nt':   # platform/linux.c's clipboard calls SDL, which these tests don't need (as cheats_state_test)
-            sdl = d / 'sdl'
-            (sdl / 'SDL3').mkdir(parents=True, exist_ok=True)
-            (sdl / 'SDL3' / 'SDL_clipboard.h').write_text(
-                '#include <stdbool.h>\nbool SDL_SetClipboardText(const char *t);\n')
-            (sdl / 'sdl_stub.c').write_text(
-                '#include <SDL3/SDL_clipboard.h>\nbool SDL_SetClipboardText(const char *t) { (void)t; return false; }\n')
-            stub = [f'-I{sdl}', str(sdl / 'sdl_stub.c')]
         subprocess.run([clang(), '-O1', '-Wall', '-Wextra', '-Werror=implicit-function-declaration', f'-I{rt}',
-                        f'-I{rt / "platform"}', f'-DBUILTIN_MODS_FILES="{inc.as_posix()}"', *stub,
+                        f'-I{rt / "platform"}', f'-DBUILTIN_MODS_FILES="{inc.as_posix()}"',
                         str(ROOT / 'tests/builtin_mods_check.c'), str(rt / f'platform/{plat}.c'),
                         str(rt / 'platform/common.c'), *libs, '-o', str(exe)], check=True)
         return exe
@@ -263,10 +254,10 @@ class Sources(unittest.TestCase):
                 m = ini['m']
                 self.assertEqual(m.get('builtin'), '1')
                 self.assertIn(m.get('default'), ('on', 'off'))
-                for key in ('name', 'description', 'description.ru', 'description.zh-Hans'):
+                for key in ('name', 'description', 'description.zh-Hans'):
                     self.assertTrue(m.get(key, '').strip(), f'library.ini has no {key}')
                 # The Mods tab's fields (runtime/mod_library.h ModLibRow): a longer text is not shown at all.
-                for key, cap in (('description', 400), ('description.ru', 800), ('description.zh-Hans', 800)):
+                for key, cap in (('description', 400), ('description.zh-Hans', 800)):
                     self.assertLess(len(m[key].encode('utf-8')), cap, f'{key} is too long for the Mods tab')
                 manifest = json.loads((d / 'mod.json').read_text(encoding='utf-8'))
                 self.assertEqual(manifest.get('id'), d.name)
@@ -281,7 +272,7 @@ class Setup(unittest.TestCase):
         part = self.dest / 'mods' / 'classic.test'
         (part / 'romfs').mkdir(parents=True)
         (part / 'library.ini').write_text('name = Classic: Test\nauthor = Someone\nbuiltin = 1\ndescription = What it does.\n'
-                                          'description.ru = Что он делает.\n', encoding='utf-8')
+                                          'description.zh-Hans = What it does, translated.\n', encoding='utf-8')
         hand = self.dest / 'mods' / 'by.hand'   # a copy of a built-in: its library.ini still says builtin = 1
         (hand / 'romfs').mkdir(parents=True)
         (hand / 'library.ini').write_text('name = Copy\nbuiltin = 1\n', encoding='utf-8')
@@ -294,7 +285,7 @@ class Setup(unittest.TestCase):
     def test_listed_with_its_description(self):
         rows = {r['id']: r for r in mods.installed(self.dest)}
         self.assertTrue(rows['classic.test']['builtin'])
-        self.assertEqual(rows['classic.test']['descriptions'], {'en': 'What it does.', 'ru': 'Что он делает.'})
+        self.assertEqual(rows['classic.test']['descriptions'], {'en': 'What it does.', 'zh-Hans': 'What it does, translated.'})
         self.assertEqual(rows['classic.test']['author'], 'Someone')
         self.assertEqual({r['id']: r['author'] for r in mods.status(self.dest, [])}['classic.test'], 'Someone')
         self.assertFalse(rows['by.hand']['builtin'])

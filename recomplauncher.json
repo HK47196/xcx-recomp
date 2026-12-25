@@ -6,9 +6,10 @@
   "inputs": [
     {
       "id": "base",
-      "label": "Your Xenoblade Chronicles X: Definitive Edition base game (.nsp, .xci, .nsz or .xcz), or a folder with the extracted 2.0.0 game (exefs and romfs).",
+      "label": "Your Xenoblade Chronicles X: Definitive Edition game (.nup with the 2.0.0 update in it, or .nsp/.xci/.nsz/.xcz with keys), or a folder with the extracted 2.0.0 game (exefs and romfs).",
       "role": "game",
       "formats": [
+        { "type": "file", "extensions": ["nup"] },
         { "type": "file", "extensions": ["nsp", "xci", "nsz", "xcz"], "requires": ["keys"] },
         { "type": "folder" }
       ]
@@ -19,7 +20,7 @@
       "role": "update",
       "optional": true,
       "formats": [
-        { "type": "file", "extensions": ["nsp", "nsz"] }
+        { "type": "file", "extensions": ["nsp", "nsz"], "requires": ["keys"] }
       ]
     },
     {
@@ -28,7 +29,7 @@
       "role": "dlc",
       "optional": true,
       "formats": [
-        { "type": "file", "extensions": ["nsp", "nsz"] }
+        { "type": "file", "extensions": ["nsp", "nsz"], "requires": ["keys"] }
       ]
     },
     {
@@ -61,7 +62,8 @@
       "--dest", "{install}/game",
       "--progress-lines"
     ],
-    "label": "Building the game from your files"
+    "label": "Building the game from your files",
+    "done": ["{install}/game/xcx-install.done"]
   },
   "start": {
     "program": ["game/xcx.exe", "game/xcx"]
@@ -116,12 +118,13 @@
     {
       "id": "upscaler",
       "label": "Upscaling",
-      "help": "FSR sharpens the picture on any card. Bilinear + sharpen costs less than FSR and also sharpens at the game resolution. DLSS needs an NVIDIA RTX card, AMD FSR 4 a Radeon RX 9000, 7000 or 6000 card; both take effect after a restart.",
+      "help": "FSR sharpens the picture on any card. Bilinear + sharpen costs less than FSR and also sharpens at the game resolution. DLSS needs an NVIDIA RTX card, AMD FSR 4 a Radeon RX 9000, 7000 or 6000 card; AMD FSR 3 runs on most cards. These three take effect after a restart.",
       "choices": [
         { "label": "Bilinear", "set": { "display/upscaler": "bilinear" } },
         { "label": "Bilinear + sharpen", "set": { "display/upscaler": "rcas" } },
         { "label": "FSR", "set": { "display/upscaler": "fsr" } },
         { "label": "DLSS", "set": { "display/upscaler": "dlss" } },
+        { "label": "AMD FSR 3", "set": { "display/upscaler": "fsr3" } },
         { "label": "AMD FSR 4", "set": { "display/upscaler": "fsr4" } }
       ],
       "defaults": { "display/upscaler": "fsr" }
@@ -163,8 +166,7 @@
         { "label": "Spanish (Latin America)", "set": { "language/lang": "es-419" } },
         { "label": "Dutch", "set": { "language/lang": "nl" } },
         { "label": "Portuguese", "set": { "language/lang": "pt" } },
-        { "label": "Portuguese (Brazil)", "set": { "language/lang": "pt-BR" } },
-        { "label": "Russian", "set": { "language/lang": "ru" } }
+        { "label": "Portuguese (Brazil)", "set": { "language/lang": "pt-BR" } }
       ],
       "defaults": { "language/lang": "en-US" }
     }

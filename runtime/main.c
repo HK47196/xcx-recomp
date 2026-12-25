@@ -44,6 +44,7 @@
 #include "bug_report.h"
 #include "creator_layout.h"
 #include "pii_mask.h"
+#include "plan_log.h"
 #include "state_log.h"
 #include "test_hooks.h"
 #include "mod_whole.h"
@@ -85,6 +86,7 @@ static void tail_put(const char *p, size_t n) {
 }
 
 void rt_log_raw(const char *p, size_t n) {
+    if (TEST_HOOKS_ON()) test_plan_log_feed(p, n);   // a plan's log: condition (before the file's size cap)
     fwrite(p, 1, n, stderr);
     tail_put(p, n);
     int state = __atomic_load_n(&g_log_state, __ATOMIC_ACQUIRE);
@@ -1097,7 +1099,8 @@ static void check_memory(void) {
     CHECK(q.state == 0 && q.base == g->alias.base && q.size == g->alias.size, "QueryMemory on the free alias region");
     CHECK(mem_map_physical(a, 0x1000) == 0 && LD64(a + 0x10) == 0 && mem_unmap_physical(a, 0x1000) == 0,
           "remapped physical memory is not zeroed");
-    CHECK(mem_map_physical(a, 0x100000000ull) == 0x10801, "MapPhysicalMemory beyond the pool is not LimitReached");
+    CHECK(mem_map_physical(a, (g->pool & ~0xfffull) + 0x100000ull) == 0x10801,
+          "MapPhysicalMemory beyond the pool is not LimitReached");
     mem_query(RT_HOSTFN_BASE + 0x40, &q);
     CHECK(q.state == 0x10 && q.base == RT_HOSTFN_BASE, "QueryMemory on the host-function window");
     mem_query(g->alias.base + g->alias.size + 0x1000, &q);
@@ -1260,6 +1263,13 @@ static atomic_int restart_started;
 
 int rt_restart_started(void) { return atomic_load(&restart_started); }
 
+int rt_restart_claim(void) {
+    int expect = 0;
+    return atomic_compare_exchange_strong(&restart_started, &expect, 1);
+}
+
+void rt_restart_release(void) { atomic_store(&restart_started, 0); }
+
 int rt_restart_game(void) {
     int expect = 0;
     if (!atomic_compare_exchange_strong(&restart_started, &expect, 1)) return 1;   // under way already
@@ -1361,6 +1371,11 @@ int main(int argc, char **argv) {
         cfg.boot = cfg.seconds > 0;   // --seconds starts the game like --boot, with its checkpoints
         mod_data_pages_install();   // before the Lua mods: their register asks whether a mod.json has the page
         upd_init();   // the update check's state file (update_check.c); the check itself waits for the title screen
+        // the installed version's notes and whether this is its first start (What's new); a driven start (--seconds, an
+        // input script, a test key) neither shows it nor records it, so the player still gets it at their own first start
+        const char *input_script = cfg_get("XCX_INPUT_SCRIPT");
+        upd_whats_new_init(cfg.seconds > 0 || TEST_HOOKS_ON() || (input_script && *input_script));
+        if (cfg_bool("XCX_MOD_AUTHOR_MODE")) rt_mods_author((unsigned)plat_now_ns() | 1u);   // its seed: in the log
         if (!cfg.shot && !cfg.seconds) rt_mods_start();
         coop_addon_init();   // after the mods (an add-on a mod registered keeps the place), before the Online mode applies
         rt_boot();

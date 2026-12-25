@@ -1,7 +1,7 @@
 // runtime/update_check.c on its own, for tests/update_check_test.py: the JSON reader, version compare, release
 // filtering, skip, the critical marker, digests, the launcher refusal, due logic and the state file, against a
 // release list we wrote by hand (tests/update_check/feed.json, shaped like the GitHub API's). argv[1] is that folder,
-// argv[2] an empty scratch folder standing in for the game folder's update/. mod_fetch is a stub that copies the feed;
+// argv[2] an empty scratch folder standing in for the game folder's update/. mod_fetch_ex is a stub that copies the feed;
 // the other release lists the checks need are written into the scratch folder as they go.
 // Prints "FAIL file:line: expr" per failed check and "ok <n> checks" at the end; exit 1 on any failure.
 #include <stdarg.h>
@@ -34,9 +34,10 @@ static void *cnt_realloc(void *p, size_t n) { g_alloc_bytes += n; return g_fail_
 const char rt_port_version[] = "0.2.0+973c626";
 
 // ---- stubs for what update_check.c reaches
-static char cfg_check[16];
+static char cfg_check[16], cfg_wn[4];
 const char *cfg_value(const char *name) {
     if (!strcmp(name, "XCX_UPDATE_CHECK")) return cfg_check[0] ? cfg_check : "daily";
+    if (!strcmp(name, "XCX_WHATS_NEW")) return cfg_wn[0] ? cfg_wn : "1";
     return "";
 }
 // XCX_UPDATE_FEED is read from the environment (plat_getenv), as in the game; NULL or "" unsets it.
@@ -49,14 +50,25 @@ unsigned cfg_version(void) { return cfg_ver; }
 void rt_log(const char *fmt, ...) { (void)fmt; }
 void rt_mods_shutdown(void) {}
 
+// The stub plays GitHub: fetch_status answers (200 with the canned file), fetch_left is X-RateLimit-Remaining;
+// fetch_fail: no answer at all, fetch_local: a failure on this computer, fetch_broken: a 200 that broke off.
 static char fetch_src[1100], fetch_url[600];
 static int fetch_calls;
-static int fetch_fail;
-const char *mod_fetch(const char *url, const char *path, uint64_t max, FetchProgress progress, void *ctx) {
+static int fetch_fail, fetch_local, fetch_broken;
+static int fetch_status = 200, fetch_left = -1;
+const char *mod_fetch_ex(const char *url, const char *path, uint64_t max, FetchProgress progress, void *ctx,
+                         FetchJob *ans) {
     (void)max; (void)progress; (void)ctx;
     fetch_calls++;
     snprintf(fetch_url, sizeof fetch_url, "%s", url);
-    if (fetch_fail) return "the download failed";
+    *ans = (FetchJob){0};
+    ans->ratelimit_left = -1;
+    if (fetch_local) { ans->local = true; return MOD_FETCH_NOT_SAVED; }
+    if (fetch_fail) return "the server could not be reached; check the internet connection";
+    ans->ratelimit_left = fetch_left;
+    ans->status = fetch_status;
+    if (fetch_status != 200) return fetch_status == 404 ? "the file is no longer at its link" : "the server refused the download";
+    if (fetch_broken) return "the download broke off";
     uint64_t n; uint8_t *d = plat_file_read(fetch_src, &n);
     if (!d) return "no canned file";
     plat_file_write(path, d, n);
@@ -101,7 +113,8 @@ static void new_session(void) {
     plat_mutex_lock(&g_mu);
     list_free(&g_rel);
     g_inited = g_checking = g_failed = g_loaded = g_loading = false;
-    g_checked_at = g_fail_at = 0;
+    g_checked_at = g_fail_at = g_attempt_at = g_saved_attempt = 0;
+    g_fail_kind = UPD_FAIL_NONE;
     g_error[0] = g_skipped[0] = g_card[0] = 0;
     upd_installed_override = NULL;
     g_gen++;
@@ -223,6 +236,417 @@ static void test_filtering_and_fields(const char *dir) {
     list_free(&l);
 }
 
+// The check thread is done (checking is false), without waiting for any writer thread: a failure's state file must
+// already be on disk then.
+static void wait_checking(void) {
+    for (int i = 0; i < 500 && upd_status().checking; i++) plat_sleep_ms(10);
+}
+static bool file_has_now(const char *path, const char *needle) {
+    uint8_t *d = read_all(path);
+    bool has = d && strstr((char *)d, needle);
+    free(d);
+    return has;
+}
+
+static bool file_has(const char *path, const char *needle) {
+    wait_writer();
+    uint8_t *d = read_all(path);
+    bool has = d && strstr((char *)d, needle);
+    free(d);
+    return has;
+}
+
+// The last check's outcome in the snapshot and the state file, the one-minute limit on Check now (an hour after
+// GitHub's limit), a skipped release in the snapshot, and the test feed's stand-in answers.
+static void test_outcomes(const char *feed, const char *scratch) {
+    char real_state[1100], test_state[1100];
+    path_of(real_state, sizeof real_state, "state.json");
+    path_of(test_state, sizeof test_state, "state-test.json");
+    wait_writer();
+    plat_file_delete(real_state);
+    plat_file_delete(test_state);
+    set_feed(NULL);
+    fetch_fail = fetch_local = fetch_broken = 0;
+    fetch_status = 200;
+    fetch_left = -1;
+    snprintf(fetch_src, sizeof fetch_src, "%s", feed);
+
+    // A good check: the outcome and its start are saved.
+    new_session();
+    fake_now += 2 * 86400;
+    int c0 = fetch_calls;
+    upd_title_screen(); wait_done();
+    UpdStatus st = upd_status();
+    CHECK(fetch_calls == c0 + 1 && st.state == UPD_AVAILABLE && !st.failed);
+    CHECK(st.fail == UPD_FAIL_NONE && st.attempt_at == fake_now);
+    CHECK(file_has(real_state, "\"last_result\":\"ok\""));
+    char la[64];
+    snprintf(la, sizeof la, "\"last_attempt\":%lld", (long long)fake_now);
+    CHECK(file_has(real_state, la));
+
+    // Check now: at most once a minute after the last check started; the snapshot carries the time.
+    int c1 = fetch_calls;
+    CHECK(!upd_check_now() && fetch_calls == c1);             // the check above just ran
+    CHECK(upd_check_now_wait() == UPD_CHECK_NOW_GAP && upd_status().check_now_at == fake_now + UPD_CHECK_NOW_GAP);
+    fake_now += 59;
+    CHECK(upd_check_now_wait() == 1 && !upd_check_now());
+    fake_now += 1;
+    CHECK(upd_check_now_wait() == 0 && upd_check_now());
+    wait_done();
+    CHECK(fetch_calls == c1 + 1);
+    // a title screen's check counts too
+    fake_now += 86400 + 1;
+    upd_title_screen(); wait_done();
+    CHECK(fetch_calls == c1 + 2 && !upd_check_now());
+    // a clock set back: the minute is not stretched
+    fake_now -= 3600;
+    CHECK(upd_check_now_wait() == 0);
+    fake_now += 3600;
+    // off: no check, whatever the minute says
+    snprintf(cfg_check, sizeof cfg_check, "off");
+    cfg_ver++;
+    fake_now += UPD_CHECK_NOW_GAP;
+    CHECK(!upd_check_now() && fetch_calls == c1 + 2 && upd_status().state == UPD_OFF);
+    cfg_check[0] = 0;
+    cfg_ver++;
+
+    // Each failure says why; the known list still decides the state; the outcome is saved and read back.
+    struct { int fail, local, broken, status, left; UpdFail kind; const char *name; } cases[] = {
+        {1, 0, 0, 200, -1, UPD_FAIL_OFFLINE, "offline"},
+        {0, 1, 0, 200, -1, UPD_FAIL_LOCAL, "local"},
+        {0, 0, 1, 200, -1, UPD_FAIL_BAD_LIST, "bad_list"},     // an answer that broke off
+        {0, 0, 0, 403, 0, UPD_FAIL_RATE_LIMIT, "rate_limited"},
+        {0, 0, 0, 429, -1, UPD_FAIL_RATE_LIMIT, "rate_limited"},
+        {0, 0, 0, 403, 12, UPD_FAIL_GITHUB, "github"},         // a 403 with requests left is no rate limit
+        {0, 0, 0, 500, -1, UPD_FAIL_GITHUB, "github"},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        fetch_fail = cases[i].fail;
+        fetch_local = cases[i].local;
+        fetch_broken = cases[i].broken;
+        fetch_status = cases[i].status;
+        fetch_left = cases[i].left;
+        fake_now += UPD_RETRY;                                // past any hold the case before left
+        CHECK(upd_check_now()); wait_checking();
+        char want[64];
+        snprintf(want, sizeof want, "\"last_result\":\"%s\"", cases[i].name);
+        CHECK(file_has_now(real_state, want));               // written by the check thread before it was done
+        wait_done();
+        st = upd_status();
+        CHECK(st.failed && st.fail == cases[i].kind && st.state == UPD_AVAILABLE && st.error[0]);
+        // Check now waits the minute, or the hour after GitHub's limit
+        bool rate = cases[i].kind == UPD_FAIL_RATE_LIMIT;
+        CHECK(upd_check_now_wait() == (rate ? UPD_RETRY : UPD_CHECK_NOW_GAP));
+        fake_now += UPD_CHECK_NOW_GAP;
+        CHECK(rate ? upd_check_now_wait() == UPD_RETRY - UPD_CHECK_NOW_GAP && !upd_check_now() : upd_check_now_wait() == 0);
+        wait_done();
+        fake_now -= UPD_CHECK_NOW_GAP;
+        int64_t attempt = fake_now;
+        new_session();
+        st = upd_status();
+        CHECK(st.failed && st.fail == cases[i].kind && st.attempt_at == attempt && st.error[0]);
+        if (rate) CHECK(upd_check_now_wait() == UPD_RETRY);  // the hour holds across a restart too
+        fake_now += UPD_CHECK_NOW_GAP;
+    }
+    // after GitHub's limit the next start waits the hour; after other failures it checks at once
+    fetch_fail = fetch_local = fetch_broken = 0;
+    fetch_status = 200;
+    fetch_left = -1;
+    fake_now += 86400;                                        // due again
+    c1 = fetch_calls;
+    upd_title_screen(); wait_done();                          // the saved failure is "github": checks
+    CHECK(fetch_calls == c1 + 1 && !upd_status().failed);
+    CHECK(file_has(real_state, "\"last_result\":\"ok\"") && file_has(real_state, "\"last_error\":\"\""));
+    fetch_status = 403;
+    fetch_left = 0;
+    fake_now += 86400;
+    upd_title_screen(); wait_done();
+    CHECK(upd_status().fail == UPD_FAIL_RATE_LIMIT);
+    new_session();
+    fetch_status = 200;
+    fetch_left = -1;
+    c1 = fetch_calls;
+    fake_now += 600;
+    upd_title_screen(); wait_done();
+    CHECK(fetch_calls == c1 && upd_status().fail == UPD_FAIL_RATE_LIMIT);   // GitHub's limit holds back
+    fake_now += 3600;
+    upd_title_screen(); wait_done();
+    CHECK(fetch_calls == c1 + 1 && !upd_status().failed);
+
+    // A saved failure without a start time (an edited file) is not shown; an older state file without the outcome keys
+    // reads as no failure and no attempt.
+    {
+        char t[512];
+        snprintf(t, sizeof t, "{\"last_check\":0,\"last_attempt\":0,\"last_result\":\"offline\",\"releases\":[]}");
+        write_text(real_state, t);
+        new_session();
+        st = upd_status();
+        CHECK(!st.failed && st.attempt_at == 0 && st.state == UPD_IDLE);
+        snprintf(t, sizeof t, "{\"last_check\":%lld,\"skipped\":\"\",\"card_shown\":\"\",\"releases\":[]}", (long long)fake_now);
+        write_text(real_state, t);
+        new_session();
+        st = upd_status();
+        CHECK(!st.failed && st.attempt_at == 0 && st.fail == UPD_FAIL_NONE && st.state == UPD_CURRENT);
+    }
+
+    // A newer release the player skipped: up to date, with that release named.
+    new_session();
+    fake_now += 86400;
+    upd_title_screen(); wait_done();
+    CHECK(upd_status().state == UPD_AVAILABLE && upd_status().skipped[0] == 0);
+    upd_skip("v0.3.0");
+    st = upd_status();
+    CHECK(st.state == UPD_CURRENT && !strcmp(st.skipped, "0.3.0"));
+    // with nothing newer (or a version without a number) no release is called skipped, whatever was skipped once
+    upd_installed_override = "0.3.0";
+    plat_mutex_lock(&g_mu); g_gen++; plat_mutex_unlock(&g_mu);
+    st = upd_status();
+    CHECK(st.state == UPD_CURRENT && st.skipped[0] == 0);
+    upd_installed_override = "unknown";
+    plat_mutex_lock(&g_mu); g_gen++; plat_mutex_unlock(&g_mu);
+    CHECK(upd_status().skipped[0] == 0);
+    upd_installed_override = NULL;
+    plat_mutex_lock(&g_mu); g_gen++; plat_mutex_unlock(&g_mu);
+    wait_writer();
+    plat_file_delete(real_state);
+
+    // The test feed's stand-in answers (a local file): offline and the limit fail as GitHub would, through the same rule.
+    {
+        set_feed(feed);
+        new_session();
+        fake_now += UPD_CHECK_NOW_GAP;
+        upd_title_screen(); wait_done();
+        CHECK(upd_status().state == UPD_AVAILABLE);
+        setenv("XCX_UPDATE_FEED_ANSWER", "offline", 1);
+        fake_now += UPD_CHECK_NOW_GAP;
+        upd_title_screen(); wait_done();
+        CHECK(upd_status().fail == UPD_FAIL_OFFLINE);
+        setenv("XCX_UPDATE_FEED_ANSWER", "429", 1);
+        fake_now += UPD_CHECK_NOW_GAP;
+        upd_title_screen(); wait_done();
+        CHECK(upd_status().fail == UPD_FAIL_RATE_LIMIT);
+        setenv("XCX_UPDATE_FEED_ANSWER", "403", 1);
+        fake_now += UPD_CHECK_NOW_GAP;
+        upd_title_screen(); wait_done();
+        CHECK(upd_status().fail == UPD_FAIL_RATE_LIMIT);
+        setenv("XCX_UPDATE_FEED_ANSWER", "502", 1);
+        fake_now += UPD_CHECK_NOW_GAP;
+        upd_title_screen(); wait_done();
+        CHECK(upd_status().fail == UPD_FAIL_GITHUB);
+        setenv("XCX_UPDATE_FEED_ANSWER", "200", 1);           // the file is read, as a good answer brings it
+        fake_now += UPD_CHECK_NOW_GAP;
+        upd_title_screen(); wait_done();
+        CHECK(!upd_status().failed && upd_status().state == UPD_AVAILABLE);
+        unsetenv("XCX_UPDATE_FEED_ANSWER");
+        set_feed(NULL);
+        (void)scratch;
+    }
+}
+
+// ---- What's new: the install's notes, the version match and the once-per-version record
+static void wn_reset(void) {
+    free(g_wn.notes);
+    memset(&g_wn, 0, sizeof g_wn);
+    g_wn_loaded = false;
+    g_wn_due = 0;
+}
+static bool seen_is(const char *name, const char *want) {   // the record file (written on a thread) says want
+    char path[1200];
+    snprintf(path, sizeof path, "%s/%s", g_dir, name);
+    for (int i = 0; i < 300; i++) {
+        uint64_t n = 0;
+        char *d = (char *)plat_file_read(path, &n);
+        bool ok = d && n == strlen(want) + 1 && !memcmp(d, want, strlen(want)) && d[n - 1] == '\n';
+        free(d);
+        if (ok) return true;
+        plat_sleep_ms(10);
+    }
+    return false;
+}
+static void test_whats_new(const char *root) {
+    char notes[1200], seen[1200], test_notes[1200];
+    g_wn_root = root;
+    snprintf(notes, sizeof notes, "%s/whats-new.json", root);
+    snprintf(seen, sizeof seen, "%s/whats-new-seen.txt", g_dir);
+    snprintf(test_notes, sizeof test_notes, "%s/wn-test.json", root);
+    plat_file_mkdir_p(g_dir);
+    const char *good =
+        "{\"version\":\"0.2.0\",\"highlights\":["
+        "{\"title\":\"Faster loads\",\"text\":\"Streaming starts early.\",\"setting\":\"\",\"picture\":\"\"},"
+        "{\"title\":\"HDR\",\"text\":\"On every screen.\",\"setting\":\"XCX_HDR\",\"picture\":\"hdr.png\"},"
+        "{\"title\":\"\",\"text\":\"no title: left out\"},"
+        "{\"title\":\"Bad key\",\"text\":\"x\",\"setting\":\"XCX_hdr\"},"
+        "{\"title\":\"Fourth\",\"text\":\"past the three a release may pick\",\"setting\":\"XCX_BLOOM\"}],"
+        "\"sections\":[{\"name\":\"Graphics\",\"lines\":[\"Shadows are sharper\",\"Grass bends\"]},"
+        "{\"name\":\"Empty\",\"lines\":[]},{\"name\":\"Mods\",\"lines\":[\"Mods can add notices\"]}],"
+        "\"contributors\":[\"WarpedEdge\",\"Fainted93\",\"\",7]}";
+    write_text(notes, good);
+    remove(seen);
+
+    // first start ever on 0.2.0 with notes: due; the window's seen call records it
+    wn_reset();
+    upd_whats_new_init(false);
+    const UpdWhatsNew *wn = upd_whats_new();
+    CHECK(wn && !strcmp(wn->version, "0.2.0"));
+    CHECK(wn && wn->highlight_count == 3);
+    CHECK(wn && !strcmp(wn->highlight[1].setting, "XCX_HDR"));
+    CHECK(wn && wn->highlight[2].setting[0] == 0);   // not a settings key: no Try it
+    CHECK(wn && !strcmp(wn->highlight[2].title, "Bad key"));   // the fourth highlight is cut, not the third
+    CHECK(wn && wn->people_count == 2 && !strcmp(wn->people[1], "Fainted93"));
+    CHECK(wn && wn->notes && !strcmp(wn->notes, "## Graphics\n- Shadows are sharper\n- Grass bends\n\n## Mods\n- Mods can add notices\n"));
+    CHECK(upd_whats_new_due());
+    snprintf(cfg_wn, sizeof cfg_wn, "0");
+    CHECK(!upd_whats_new_due());   // turned off before the title screen
+    cfg_wn[0] = 0;
+    upd_whats_new_seen();
+    CHECK(!upd_whats_new_due());
+    CHECK(seen_is("whats-new-seen.txt", "0.2.0"));
+
+    // the next start of the same version: not due
+    wn_reset();
+    upd_whats_new_init(false);
+    CHECK(upd_whats_new() && !upd_whats_new_due());
+
+    // an update from 0.1.23: due again
+    write_text(seen, "0.1.23\n");
+    wn_reset();
+    upd_whats_new_init(false);
+    CHECK(upd_whats_new_due());
+
+    // What's new off at start: not due, and the version is remembered, so turning it on later shows nothing old
+    snprintf(cfg_wn, sizeof cfg_wn, "0");
+    write_text(seen, "0.1.23\n");
+    wn_reset();
+    upd_whats_new_init(false);
+    CHECK(!upd_whats_new_due() && seen_is("whats-new-seen.txt", "0.2.0"));
+    cfg_wn[0] = 0;
+
+    // notes left from another version: not shown, the version remembered
+    write_text(notes, "{\"version\":\"0.1.9\",\"highlights\":[],\"sections\":[],\"contributors\":[]}");
+    write_text(seen, "0.1.9\n");
+    wn_reset();
+    upd_whats_new_init(false);
+    CHECK(!upd_whats_new() && !upd_whats_new_due() && seen_is("whats-new-seen.txt", "0.2.0"));
+
+    // broken or missing notes: nothing
+    write_text(notes, "{\"version\":");
+    write_text(seen, "0.1.9\n");
+    wn_reset();
+    upd_whats_new_init(false);
+    CHECK(!upd_whats_new() && !upd_whats_new_due());
+    remove(notes);
+    wn_reset();
+    upd_whats_new_init(false);
+    CHECK(!upd_whats_new());
+
+    // a test's notes file: read whatever version it names, recorded in its own file
+    write_text(test_notes, "{\"version\":\"9.9.9\",\"highlights\":[{\"title\":\"T\",\"text\":\"t\"}]}");
+    write_text(seen, "0.1.9\n");
+    setenv("XCX_WHATS_NEW_TEST", test_notes, 1);
+    wn_reset();
+    upd_whats_new_init(false);
+    CHECK(upd_whats_new() && !strcmp(upd_whats_new()->version, "9.9.9") && upd_whats_new()->notes == NULL);
+    CHECK(upd_whats_new_due());
+    upd_whats_new_seen();
+    CHECK(seen_is("whats-new-seen-test.txt", "0.2.0"));
+    CHECK(seen_is("whats-new-seen.txt", "0.1.9"));   // the player's record is untouched
+    unsetenv("XCX_WHATS_NEW_TEST");
+
+    // limits: no highlights and one contributor; 65 contributors keep 64; a name past its field is cut, not dropped;
+    // a version too long is no version; a record with CRLF reads as its version
+    write_text(notes, "{\"version\":\"0.2.0\",\"highlights\":[],\"sections\":[{\"name\":\"Mods\",\"lines\":[\"x\"]}],"
+                      "\"contributors\":[\"Solo\"]}");
+    write_text(seen, "0.2.0\r\n");
+    wn_reset();
+    upd_whats_new_init(false);
+    CHECK(upd_whats_new() && upd_whats_new()->highlight_count == 0 && upd_whats_new()->people_count == 1);
+    CHECK(!upd_whats_new_due());   // "0.2.0\r\n" is this version
+    {
+        char big[4096];
+        int k = snprintf(big, sizeof big, "{\"version\":\"0.2.0\",\"highlights\":[{\"title\":\"T\",\"text\":"
+                         "\"Set `coop_addon = 1` in **xcx.ini**, see [the docs](https://x.test/a)\"}],\"contributors\":[");
+        for (int i = 0; i < 65; i++)
+            k += snprintf(big + k, sizeof big - k, "%s\"%s%d\"", i ? "," : "", i ? "P" : "AVeryLongDisplayNameWithAHandle(someone-long)", i);
+        snprintf(big + k, sizeof big - k, "]}");
+        write_text(notes, big);
+        wn_reset();
+        upd_whats_new_init(false);
+        const UpdWhatsNew *w = upd_whats_new();
+        CHECK(w && w->people_count == UPD_WN_PEOPLE);
+        CHECK(w && strlen(w->people[0]) == sizeof w->people[0] - 1 && !strncmp(w->people[0], "AVeryLong", 9));
+        CHECK(w && !strcmp(w->people[UPD_WN_PEOPLE - 1], "P63"));
+        CHECK(w && !strcmp(w->highlight[0].text, "Set `coop_addon = 1` in **xcx.ini**, see [the docs](https://x.test/a)"));   // kept as written: the window draws it plain
+    }
+    write_text(notes, "{\"version\":\"0.2.0-a-very-long-suffix-past-32-chars\"}");
+    wn_reset();
+    upd_whats_new_init(false);
+    CHECK(!upd_whats_new());
+    // notes with no highlights and no changes (a release of Internal changes only): nothing to show, the version recorded
+    write_text(notes, "{\"version\":\"0.2.0\",\"highlights\":[],\"sections\":[],\"contributors\":[\"A\"]}");
+    write_text(seen, "0.1.9\n");
+    wn_reset();
+    upd_whats_new_init(false);
+    CHECK(!upd_whats_new() && !upd_whats_new_due() && seen_is("whats-new-seen.txt", "0.2.0"));
+
+    // a driven start (--seconds, an input script, a test key): not due and the player's record untouched
+    write_text(notes, "{\"version\":\"0.2.0\",\"highlights\":[{\"title\":\"T\",\"text\":\"t\"}]}");
+    write_text(seen, "0.1.9\n");
+    wn_reset();
+    upd_whats_new_init(true);
+    CHECK(!upd_whats_new_due());
+    plat_sleep_ms(50);
+    CHECK(seen_is("whats-new-seen.txt", "0.1.9"));
+
+    // a switch to a built release swaps whats-new.json with the build (installer/update.py) and leaves update/ alone:
+    // the new version's notes show once, and so do the old one's after Go back
+    static const char *const swaps[][2] = {{"0.2.0", "0.2.1"}, {"0.2.1", "0.2.0"}};
+    for (size_t i = 0; i < sizeof swaps / sizeof *swaps; i++) {
+        char text[120], line[16];
+        snprintf(text, sizeof text, "{\"version\":\"%s\",\"highlights\":[{\"title\":\"T\",\"text\":\"t\"}]}", swaps[i][1]);
+        write_text(notes, text);
+        snprintf(line, sizeof line, "%s\n", swaps[i][0]);
+        write_text(seen, line);
+        upd_installed_override = swaps[i][1];
+        wn_reset();
+        upd_whats_new_init(false);
+        CHECK(upd_whats_new() && !strcmp(upd_whats_new()->version, swaps[i][1]) && upd_whats_new_due());
+        upd_whats_new_seen();
+        CHECK(seen_is("whats-new-seen.txt", swaps[i][1]));
+        wn_reset();
+        upd_whats_new_init(false);
+        CHECK(upd_whats_new() && !upd_whats_new_due());   // the next start is quiet
+    }
+
+    // a release candidate is a version of its own: 0.3.0's notes never show on 0.3.0-rc1 or the other way round,
+    // and the final release after its candidate is a first start again
+    upd_installed_override = "0.3.0-rc1+abc1234";
+    write_text(notes, "{\"version\":\"0.3.0\",\"highlights\":[{\"title\":\"T\",\"text\":\"t\"}]}");
+    write_text(seen, "0.2.0\n");
+    wn_reset();
+    upd_whats_new_init(false);
+    CHECK(!upd_whats_new() && !upd_whats_new_due() && seen_is("whats-new-seen.txt", "0.3.0-rc1"));
+    write_text(notes, "{\"version\":\"0.3.0-rc1\",\"highlights\":[{\"title\":\"T\",\"text\":\"t\"}]}");
+    write_text(seen, "0.2.0\n");
+    wn_reset();
+    upd_whats_new_init(false);
+    CHECK(upd_whats_new() && upd_whats_new_due());
+    upd_whats_new_seen();
+    CHECK(seen_is("whats-new-seen.txt", "0.3.0-rc1"));
+    upd_installed_override = "0.3.0+def5678";
+    wn_reset();
+    upd_whats_new_init(false);
+    CHECK(!upd_whats_new() && !upd_whats_new_due());   // the candidate's notes on the final release
+    write_text(notes, "{\"version\":\"0.3.0\",\"highlights\":[{\"title\":\"T\",\"text\":\"t\"}]}");
+    write_text(seen, "0.3.0-rc1\n");
+    wn_reset();
+    upd_whats_new_init(false);
+    CHECK(upd_whats_new() && upd_whats_new_due());
+    upd_installed_override = NULL;
+
+    wn_reset();
+    g_wn_root = NULL;
+}
+
 int main(int argc, char **argv) {
     if (argc < 3) { printf("usage: update_check_check <feed folder> <scratch folder>\n"); return 2; }
     char feed[1100]; snprintf(feed, sizeof feed, "%s/feed.json", argv[1]);
@@ -288,6 +712,7 @@ int main(int argc, char **argv) {
     fake_now += 3600 * 2;
     upd_title_screen(); wait_done();
     CHECK(fetch_calls == 2);                                  // over a day
+    fake_now += UPD_CHECK_NOW_GAP;                            // Check now waits a minute after the last check
     upd_check_now(); wait_done();
     CHECK(fetch_calls == 3);                                  // asked: checks even though not due
 
@@ -381,7 +806,7 @@ int main(int argc, char **argv) {
     int c0 = fetch_calls;
     upd_title_screen(); wait_done();
     st = upd_status();
-    CHECK(st.failed && st.error[0] && fetch_calls == c0 + 1);
+    CHECK(st.failed && st.error[0] && fetch_calls == c0 + 1 && st.fail == UPD_FAIL_OFFLINE);
     CHECK(st.state == UPD_AVAILABLE && st.count == 2);        // the known list still shows (offline plate)
     upd_title_screen(); wait_done();
     CHECK(fetch_calls == c0 + 1);
@@ -394,8 +819,9 @@ int main(int argc, char **argv) {
     char junk[1100]; snprintf(junk, sizeof junk, "%s/junk.json", argv[2]);
     plat_file_write(junk, "{\"not\":\"a list\"}", 16);
     set_feed(junk);
+    fake_now += UPD_CHECK_NOW_GAP;
     upd_check_now(); wait_done();
-    CHECK(upd_status().failed);
+    CHECK(upd_status().failed && upd_status().fail == UPD_FAIL_BAD_LIST);
     set_feed(NULL);
     {
         char p[1100]; path_of(p, sizeof p, "state.json");
@@ -596,6 +1022,9 @@ int main(int argc, char **argv) {
         j_free(r);
         free(big.p);
     }
+
+    test_outcomes(feed, argv[2]);
+    test_whats_new(argv[2]);
 
     if (fails) { printf("%d of %d checks failed\n", fails, checks); return 1; }
     printf("ok %d checks\n", checks);

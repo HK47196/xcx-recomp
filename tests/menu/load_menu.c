@@ -31,7 +31,9 @@ uint32_t mem_query(uint64_t p, RtMemoryInfo *i) {
     if (p >= stack_lo && p < stack_hi) return 1;
     i->base = p & ~0xfffull; i->size = 0x1000 - (p & 0xfff) + (p & ~0xfffull) - i->base + 0x100000; i->perm = 3; return 0; }
 static int menu_loads;
-void mod_state_menu_load(void) { menu_loads++; }
+static int load_screen;   // the Load screen is up; a load is told before it ends
+void mod_state_menu_load(void) { assert(load_screen); menu_loads++; }
+void mod_state_load_screen(int up) { load_screen = up; }
 void *mem_kernel_alloc(uint64_t n, uint64_t align) { (void)align; assert(n == 0x70); allocs++; return aligned_alloc(16, 0x1000); }
 
 // ---- recorded guest calls
@@ -128,14 +130,15 @@ int main(void) {
     c = cpu(real + 1, 6);                                  // choose: one request in load mode, registers and result kept
     assert(rt_load_menu_handler(&c) && c.x[0] == 1 && c.x[30] == 0x1234 && c.x[2] == 0x5002 && c.x[18] == 0x5012);
     assert(ncalls == 1 && calls[0].fn == REQUEST && calls[0].n == 4 && calls[0].a0 == manager && calls[0].a1 == 0 && calls[0].a2 == 1 && calls[0].a3 == 0);
+    assert(load_screen);                                   // the mod state is told the Load screen is up
 
     ncalls = 0; ended_answer = 0; ST32(RESULT_WORD, 4);    // op 4 while the screen is still up: the original answer, nothing else
     c = cpu(real + 1, 4);
-    assert(rt_load_menu_handler(&c) && c.x[0] == 0 && ncalls == 1 && calls[0].fn == SAVE_HANDLER && calls[0].a0 == real && calls[0].a1 == 4);
+    assert(rt_load_menu_handler(&c) && c.x[0] == 0 && ncalls == 1 && calls[0].fn == SAVE_HANDLER && calls[0].a0 == real && calls[0].a1 == 4 && load_screen);
 
     ncalls = 0; ended_answer = 1; ST32(RESULT_WORD, (uint32_t)-1);   // ended and cancelled: the answer passes, no script
     c = cpu(real + 1, 4);
-    assert(rt_load_menu_handler(&c) && c.x[0] == 1 && ncalls == 1 && !menu_loads);
+    assert(rt_load_menu_handler(&c) && c.x[0] == 1 && ncalls == 1 && !menu_loads && !load_screen);
     assert(!memcmp(jump, travel, sizeof travel));                     // and the running game's last map jump stays
 
     ncalls = 0; ended_answer = 1; ST32(RESULT_WORD, 4);              // ended again with no request of ours pending: no script
@@ -146,7 +149,7 @@ int main(void) {
     ncalls = 0; ended_answer = 1; ST32(RESULT_WORD, 4);
     c = cpu(real + 1, 4);
     assert(rt_load_menu_handler(&c) && c.x[0] == 1 && c.x[30] == 0x1234 && ncalls == 2);
-    assert(calls[1].fn == RUN_SCRIPT && calls[1].n == 1 && calls[1].a0 == SCRIPT_NAME && menu_loads == 1);   // the mod state told
+    assert(calls[1].fn == RUN_SCRIPT && calls[1].n == 1 && calls[1].a0 == SCRIPT_NAME && menu_loads == 1 && !load_screen);   // the mod state told
     assert(formation_at_script == -1);   // the last fast travel's landing is gone before the script builds its own jump
     for (int i = 0; i < (int)sizeof travel; i++) {
         int formation = i >= 0x40 && i < 0x44, cleared = (i >= 0x31 && i < 0x35) || (i >= 0x38 && i < 0x3d) || i == 0x44;

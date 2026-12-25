@@ -58,10 +58,11 @@ def loose_files(root):
                   key=lambda e: e[0].encode())
 
 
-def check_loose(root, table, progress=None):
+def check_loose(root, table, progress=None, files=None):
     """The loose files when every file of the table is there with its size and hash. InstallError naming how many
-    differ or are missing; extra files (an emulator's own) are left out of the image."""
-    files, want = loose_files(root), table['files']
+    differ or are missing; extra files (an emulator's own) are left out of the image. files: (RomFS path, file) in
+    place of the files under root, each with stat() and open('rb') as a Path's (a .nup's, installer/nup.py)."""
+    files, want = loose_files(root) if files is None else files, table['files']
     found, bad = {}, 0
     total = sum(size for size, _ in want.values())
     done = 0

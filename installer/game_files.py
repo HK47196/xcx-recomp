@@ -1,16 +1,19 @@
 """--game: one path (a game file or a folder) instead of --base, --update and --dlc.
 
-A folder holding exefs/ and the RomFS of the updated game is an extracted game (installer/extracted.py) instead.
+A folder holding exefs/ and the RomFS of the updated game is an extracted game (installer/extracted.py) instead, and a
+.nup (installer/nup.py) is read as one: it holds the update and any add-on content itself and needs no keys.
 
 A launcher or a script that holds the player's game folder passes it as is. Each .nsp, .xci, .nsz and .xcz in the folder is opened
 with the keys and sorted by what is in it, never by its name: a Program NCA that is a BKTR patch is the update, any
 other Program NCA is the base game, and a package with only Meta NCAs is add-on content. A file given with --base,
 --update or --dlc wins over what --game finds. Several files of one kind: the first by name.
 """
+import shutil
 from pathlib import Path
 
+from .layout import APP_ID
 from .runner import InstallError
-from . import extracted, nsz
+from . import extracted, nsz, nup
 from .steps import container_entries, load_keys, nca_inventory
 from package_select import is_bktr   # on sys.path since steps.py imported the tools
 
@@ -42,12 +45,35 @@ def candidates(game):
     return sorted(p for p in game.iterdir() if p.is_file() and p.suffix.lower() in CONTAINERS)
 
 
-def resolve(options):
+def from_nup(path, temp):
+    """options.extracted for a .nup: its ExeFS written to <temp>/nup/exefs (the version check and the extraction read
+    a folder), its RomFS and add-on content read in place."""
+    try:
+        found = nup.game(path, APP_ID)
+        exefs = Path(temp) / 'nup' / 'exefs'
+        if exefs.exists():
+            shutil.rmtree(exefs)
+        nup.write_tree(found['exefs'], exefs)
+    except nup.NupError as e:
+        raise InstallError('check.input_damaged', input='game', path=str(path), detail=str(e)) from None
+    files = sorted(found['romfs'].items(), key=lambda e: e[0].encode())
+    return {'exefs': exefs, 'loose': Path(path), 'files': files, 'nup': Path(path), 'aoc': found['aoc']}
+
+
+def resolve(options, temp=None):
     """Fill options.base, .update and .dlc from options.game where they are not given. InstallError when a file or
-    the keys are missing or unreadable, or the folder holds no base game or no update."""
+    the keys are missing or unreadable, or the folder holds no base game or no update. A .nup needs temp, where its
+    ExeFS is written."""
     game = Path(options.game)
     if not game.exists():
         raise InstallError('check.input_missing', input='game', path=str(game))
+    if nup.is_nup(game) and not options.base:
+        # A .nup: the base game, its update and add-on content in one unencrypted file, no keys needed. An --update
+        # file is not used (its update is merged into an NSP base game, and the .nup holds its own); add-on content
+        # given with --dlc still is, with the keys
+        options.extracted = from_nup(game, temp)
+        options.update = None
+        return
     found_extracted = extracted.find(game)
     if found_extracted and not (options.base or options.update):
         # An extracted game (installer/extracted.py): no base or update file and no keys needed; add-on content

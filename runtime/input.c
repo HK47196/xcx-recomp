@@ -386,6 +386,8 @@ static void fake_start(void) {
             FakeEv t = fake_ev[j];
             fake_ev[j] = fake_ev[j - 1], fake_ev[j - 1] = t;
         }
+    // without it SDL drops presses and stick moves (not releases) while none of its windows has the focus
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     if (!fake_attach()) return;
     fake_state = 1;
     rt_log("input: XCX_FAKE_PAD %s: virtual gamepad, %d stick lines; XCX_INPUT_SCRIPT moves its sticks and presses its "

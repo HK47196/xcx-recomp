@@ -10,9 +10,16 @@ on:
       - "ci/**"
   pull_request:
 
+# A new push to a pull request cancels the run of its previous one. A run on master is never canceled: the next one
+# waits, and of several quick merges only the newest is kept waiting (as in pr-checks.yml).
+concurrency:
+  group: content-guard-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -62,6 +69,9 @@ jobs:
       # tools/gather_changelog.py on sample files, and every changelog/<PR>.md in the repository parses. No game files.
       - name: Changelog test
         run: python tests/changelog_test.py -v
+      # Changelog fragments -> release-notes.json -> the game folder's whats-new.json (installer/whats_new.py). No game files.
+      - name: What's new notes test
+        run: python tests/whats_new_test.py -v
       # Every call into the test hooks is behind TEST_HOOKS_ON() (runtime/test_hooks.h), so they cost nothing while no
       # test key is set. No game files.
       - name: Test hooks gate test

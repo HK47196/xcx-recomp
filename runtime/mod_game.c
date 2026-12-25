@@ -69,6 +69,8 @@ int mod_game_take(ModGameEvent *out) {
     return got;
 }
 
+uint64_t mod_game_now_ns(void) { return kern_now_ns(); }
+
 void mod_game_set_wake(void (*w)(void)) { atomic_store(&wake, w); }
 
 int mod_game_flag(const char *owner, const char *name, uint32_t value) { return mod_action_flag(owner, name, value); }
@@ -84,6 +86,8 @@ int mod_game_value_get(const char *owner, const char *name, uint32_t *value) {
 int mod_game_saved_version(const char *owner, char *out, int cap) { return mod_state_saved_version(owner, out, cap); }
 
 _Static_assert(MOD_GAME_OWNERS >= MOD_LIMIT, "a let-in answer for every Lua package");
+
+uint32_t mod_game_let_in_generation(void) { return romfs_mods_generation() + 1; }
 
 int mod_game_let_in(const char *owner) {
     // A Lua package runs until the game restarts, while its data half follows the Mods tab: a mod that was on as a data

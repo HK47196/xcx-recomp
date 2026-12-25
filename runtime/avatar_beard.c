@@ -15,6 +15,8 @@
 // Every other model keeps the game's own components and has the numbered ones off: they start at 1 and the game never
 // sets them. Without the mod there are no numbered components and every hook leaves the game's values alone.
 #include "avatar_beard.h"
+#include "avatar_hair.h"
+#include "avatar_record.h"
 #include "creator_ui.h"
 #include "flag_store.h"
 #include "host.h"
@@ -521,11 +523,6 @@ static struct { unsigned components, creator, field, loops, keys; uint64_t ns; u
 // when player_model.c says its model is the player's own. Without one no model is asked about and every numbered
 // component stays off, as on any other model. A line whose picks were made from another list of styles than the
 // installed mod's (side_stale) wears nothing here either, as in the creator.
-#define GD_PLAYER_RECORD 0xf8
-#define FIELD_READ_GAP 30     // ticks between two reads of the player's record: each facial-hair loop sets eight components
-#define CTL_FLAGS 0x2bc       // u32 of the model controller: & AVATAR_MASK is AVATAR_MALE on a male avatar
-#define AVATAR_MASK 0x1c
-#define AVATAR_MALE 0xc
 
 static uint64_t field_at;     // frame_step_ticks() + 1 of the last read, 0 before any
 static uint32_t field_word;   // what it found: Mustache | Beard << 8, 0 when the record has no line or no style
@@ -555,9 +552,27 @@ static uint32_t field_picks(void) {
 static __thread uint64_t asked_ctl;   // the controller this thread's facial-hair loop asked about, and the answer
 static __thread int asked;
 
+// ---- test hooks: the plan line "facialhair" (runtime/test_avatar.c)
+#define TEST_STYLES 0x10000u   // test_styles is set: the player wears it instead of the picks file's line, also 0, 0
+#define TEST_CTLS 32           // the controllers of the newest facial-hair loops, so the line can have them run again
+static uint32_t test_styles;   // atomic: 0, or TEST_STYLES | Mustache | Beard << 8
+static uint64_t test_ctls[TEST_CTLS];   // atomic each
+static unsigned test_next;
+
+static void test_note_ctl(uint64_t ctl) {   // at each loop entry, on the game's thread
+    for (int i = 0; i < TEST_CTLS; i++)
+        if (__atomic_load_n(&test_ctls[i], __ATOMIC_RELAXED) == ctl) return;
+    unsigned k = __atomic_fetch_add(&test_next, 1, __ATOMIC_RELAXED) % TEST_CTLS;
+    __atomic_store_n(&test_ctls[k], ctl, __ATOMIC_RELAXED);
+}
+
 // The styles the model of the running facial-hair loop draws as the player's own: 1 with them in want.
 static int field_styled(uint32_t want[2]) {
     uint32_t w = field_picks();
+    if (TEST_HOOKS_ON()) {
+        uint32_t t = __atomic_load_n(&test_styles, __ATOMIC_RELAXED);
+        if (t) w = t;
+    }
     if (!w || (LD32(cur_ctl + CTL_FLAGS) & AVATAR_MASK) != AVATAR_MALE) return 0;
     if (asked_ctl != cur_ctl) {
         asked_ctl = cur_ctl;
@@ -567,6 +582,23 @@ static int field_styled(uint32_t want[2]) {
     if (asked != PLAYER_MODEL_YES) return 0;
     want[0] = w & 0xff;
     want[1] = w >> 8 & 0xff;
+    return 1;
+}
+
+int avatar_beard_test_styles(unsigned mustache, unsigned beard, int *redrawn) {
+    *redrawn = 0;
+    if (!feature_on() || mustache > n_style[0] || beard > n_style[1]) return 0;
+    __atomic_store_n(&test_styles, TEST_STYLES | mustache | beard << 8, __ATOMIC_RELAXED);
+    // The player's models run their facial-hair loop again: the dirty bit the creator's update sets for its avatar. A
+    // freed model's controller reads as no avatar, or its pages are gone, and one the game built since has its own loop.
+    for (int i = 0; i < TEST_CTLS; i++) {
+        uint64_t ctl = __atomic_load_n(&test_ctls[i], __ATOMIC_RELAXED);
+        uint32_t flags;
+        if (!ctl || !mem_alias_read(ctl + CTL_FLAGS, &flags, sizeof flags) || (flags & AVATAR_MASK) != AVATAR_MALE) continue;
+        if (player_model_is_players(ctl) != PLAYER_MODEL_YES) continue;
+        __atomic_fetch_or((uint32_t *)(uintptr_t)(ctl + CTL_DIRTY), 4u, __ATOMIC_RELAXED);
+        ++*redrawn;
+    }
     return 1;
 }
 
@@ -599,6 +631,8 @@ void avatar_beard_ctl(Cpu *c) {
     cur_ctl = c->x[0];
     asked_ctl = 0;
     if (verbose()) calls.loops++;
+    if (TEST_HOOKS_ON()) test_note_ctl(cur_ctl);
+    avatar_hair_field_ctl(cur_ctl);   // the hair fit in the field learns the player's models from the same loop
 }
 
 // Every time the game sets one of the head's facial-hair components, the head's whole list is set: on the creator's

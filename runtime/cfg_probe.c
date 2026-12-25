@@ -186,8 +186,8 @@ int probe_cfg(void) {
     CHECK(frame_reuse_time(100, 0) == 100, "no extra wait without a display period");
 
     // Defaults table: the menu's "default" marks and Reset
-    const CfgMeta *m = cfg_meta("FPS60");
-    CHECK(m && EQ(m->def, "1") && m->live, "meta: fps60 defaults to 1 and is live");
+    const CfgMeta *m = cfg_meta("FPS_UNLOCK");
+    CHECK(m && EQ(m->def, "1") && !m->live, "meta: fps_unlock defaults to 1 and needs a restart");
     m = cfg_meta("ASYNC_PREEMPT");
     CHECK(m && EQ(m->values, "0|1|2") && !m->live, "meta: async_preempt takes 0|1|2 and needs a restart");
     m = cfg_meta("STICK_DEADZONE_L");
@@ -504,10 +504,10 @@ int probe_cfg(void) {
     CHECK(!strcmp(line, "none"), "edit: a stick direction without keys is none");
     // defaults live in the CfgMeta table: cfg_value and the typed accessors fall back to it
     cfg_load("cfg-probe-missing.ini");
-    plat_setenv("XCX_FPS60", NULL);
+    plat_setenv("XCX_FPS_UNLOCK", NULL);
     plat_setenv("XCX_MOUSE_SENS", NULL);
     plat_setenv("XCX_FREE_CORES", NULL);
-    CHECK(cfg_bool("XCX_FPS60") == 1, "default: unset FPS60 is on");
+    CHECK(cfg_bool("XCX_FPS_UNLOCK") == 1, "default: unset FPS_UNLOCK is on");
     plat_setenv("XCX_ANISO", NULL);
     CHECK(cfg_int("XCX_ANISO") == 0, "default: the game's anisotropy is kept");
     plat_setenv("XCX_ANISO", "0");
@@ -537,10 +537,11 @@ int probe_cfg(void) {
     CHECK(low && !low->live && EQ(low->def, "0"), "low memory: opt in at startup");
     plat_setenv("XCX_PREWARM_XLATE", NULL);
     plat_setenv("XCX_VRAM_HEADROOM", NULL);
-    const char *keys[] = {"XCX_VMA_BLOCK_MIB", "XCX_TEX_RELEASED_MIB", "XCX_TEX_VRAM_PRESSURE"};
-    const char *defaults[] = {"16", "16", "75"};
+    const char *keys[] = {"XCX_VMA_BLOCK_MIB", "XCX_TEX_VRAM_PRESSURE"};
+    const char *defaults[] = {"16", "75"};
+    const int n_keys = (int)(sizeof keys / sizeof *keys);
     if (cfg_low_memory()) {
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < n_keys; i++) {
             plat_setenv(keys[i], NULL);
             CHECK(EQ(cfg_get(keys[i]), defaults[i]), "low memory supplies missing settings");
             plat_setenv(keys[i], "0");
@@ -564,7 +565,7 @@ int probe_cfg(void) {
         plat_setenv(name, NULL);
         const char *expected = m->def;
         if (cfg_low_memory())
-            for (int j = 0; j < 3; j++)
+            for (int j = 0; j < n_keys; j++)
                 if (!strcmp(name, keys[j])) expected = defaults[j];
         CHECK(EQ(cfg_value(name), expected), "cfg_value returns the effective default");
         int ok = 0;

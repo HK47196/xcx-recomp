@@ -25,12 +25,14 @@
 #include "coop_session.h"
 #include "host.h"
 #include "platform/platform.h"
+#include "ui_text.h"
 
 static const char addon_name[] = "co-op";
 
 // What names a room: a port on this computer, or with a `count` in it an invite.
 typedef struct {
     unsigned port;
+    unsigned capacity;      // a room this game creates: its seats
     CoopInvite invite;
 } Room;
 
@@ -43,6 +45,8 @@ static struct {
     int show_invite;        // the settings made this room: no details screen shows its invite
     int told_on;            // online_ext_session(1) was called for the session that is up
     int leaving;            // the end being told is this game's own leave
+    int count_due;          // the details screen was answered and has not taken a count since: the poll sends it
+    unsigned count_shown;   // the count in the screen's last text, while count_due
     unsigned port;          // the room's port, kept for the log line of the end
     Room room;              // the room this game is in or asked for
     // 1 from a create or join until the session's end was told: what the poll reads before it takes the lock, so a
@@ -77,11 +81,12 @@ static const char *reason_words(unsigned reason) {
     }
 }
 
-// The words of the game's failure window for a join or create that did not get a seat (75 printable characters at
-// most, host.h online_addon_report). NULL: the game's own message, in the game's language ("squad not found" for a
-// join, "could not create" for a create). Only a full room needs words the game's message does not have; they are
-// English, as the toasts and the details screen's label are so far (addon.md, "The words").
-static const char *failure_text(unsigned reason) { return reason == COOP_TP_FULL ? "The squad is full." : NULL; }
+// The words of the game's failure window for a join or create that did not get a seat (host.h online_addon_report).
+// NULL: the game's own message, in the game's language ("squad not found" for a join, "could not create" for a
+// create). Only a full room needs words the game's message does not have. They and the add-on's other words on the
+// game's screens (the toasts, the details screen's label and field) are in the game's language, from the text catalog
+// (runtime/ui_text.c, runtime/i18n; addon.md, "The words").
+static const char *failure_text(unsigned reason) { return reason == COOP_TP_FULL ? ui_text(UI_COOP_SQUAD_FULL) : NULL; }
 
 _Static_assert(COOP_INVITE_MAX <= ONLINE_ADDON_PASSCODE_MAX, "an invite fits the cards' passcode");
 
@@ -109,11 +114,16 @@ static int room_of(const char *passcode, Room *room) {
 }
 
 // The details screen's player count ("2 / 4"), in place of its countdown. Refused, and not needed, while that
-// screen is closed.
+// screen is closed. The screen opens some frames after the card's answer: a member who arrives in between (on a
+// joiner, the members already in the room arrive just after its seat) changes the count before the screen can take
+// it, so until the screen has taken a count the poll sends one that differs from the answer's (count_due).
 static void show_count(void) {
     char status[ONLINE_ADDON_STATUS_MAX + 1];
-    snprintf(status, sizeof status, "%u / %u", coop_roster_count(g.session), (unsigned)COOP_MAX_PEERS);
-    online_addon_details_status(status);
+    snprintf(status, sizeof status, "%u / %u", coop_roster_count(g.session), coop_session_capacity(g.session));
+    if (online_addon_details_status(status)) {
+        g.count_due = 0;
+        rt_log("coop: the details screen shows %s", status);   // for a test's --expect, in place of a picture
+    }
 }
 
 static void on_session(void *context, int started, unsigned reason) {
@@ -122,15 +132,20 @@ static void on_session(void *context, int started, unsigned reason) {
         const CoopPeer *me = coop_peer(g.session, coop_session_self(g.session));
         g.port = coop_session_port(g.session);
         rt_log("coop: session started: room on port %u, generation %u, this game is peer %u at station %u, the owner "
-               "is peer %u", g.port, coop_session_generation(g.session), coop_session_self(g.session),
-               me ? me->station : 0u, coop_auth_owner(g.session, COOP_DOMAIN_WORLD));
+               "is peer %u, %u seats", g.port, coop_session_generation(g.session), coop_session_self(g.session),
+               me ? me->station : 0u, coop_auth_owner(g.session, COOP_DOMAIN_WORLD), coop_session_capacity(g.session));
         if (g.wait) {
             char passcode[ONLINE_ADDON_PASSCODE_MAX + 1], status[ONLINE_ADDON_STATUS_MAX + 1];
             passcode_of(&g.room, passcode, sizeof passcode);
-            snprintf(status, sizeof status, "%u / %u", coop_roster_count(g.session), (unsigned)COOP_MAX_PEERS);
-            OnlineAddonDetails details = {.passcode = passcode, .mode = ONLINE_ADDON_MODE_DEFAULT, .label = "Players:",
-                                          .status = status, .field = g.room.invite.count ? "Copied" : NULL};
-            if (!online_addon_report_details(g.wait, &details))
+            snprintf(status, sizeof status, "%u / %u", coop_roster_count(g.session), coop_session_capacity(g.session));
+            OnlineAddonDetails details = {.passcode = passcode, .mode = ONLINE_ADDON_MODE_DEFAULT,
+                                          .label = ui_text(UI_COOP_PLAYERS), .status = status,
+                                          .field = g.room.invite.count ? ui_text(UI_COOP_COPIED) : NULL};
+            if (online_addon_report_details(g.wait, &details)) {
+                g.count_due = 1, g.count_shown = coop_roster_count(g.session);
+                rt_log("coop: the details screen shows %s", status);
+            }
+            else
                 rt_log("coop: the card's wait %u did not take the answer (it timed out or the screen closed)", g.wait);
             g.wait = 0;
         } else if (g.show_invite) {
@@ -149,13 +164,14 @@ static void on_session(void *context, int started, unsigned reason) {
         online_addon_report(g.wait, ONLINE_ADDON_FAILED, failure_text(reason));
         g.wait = 0;
     } else if (g.told_on && !g.leaving) {
-        online_addon_toast(reason == COOP_HUB_KICKED ? "You were removed from the squad." : "The squad has ended.");
+        online_addon_toast(ui_text(reason == COOP_HUB_KICKED ? UI_COOP_REMOVED : UI_COOP_ENDED));
     }
     if (g.told_on) {
         coop_game_room(0, 0);
         online_ext_session(0);
     }
     g.told_on = 0;
+    g.count_due = 0;
     g.port = 0;
     atomic_store(&g.live, 0);
 }
@@ -224,7 +240,7 @@ static int begin(int create, const Room *room, unsigned wait) {
     CoopTpConfig config = addon_times;
     const CoopInvite *invite = &room->invite;
     config.backend = COOP_TP_LOOPBACK;
-    config.capacity = COOP_MAX_PEERS;
+    config.capacity = (uint8_t)room->capacity;     // a join takes the room's
     config.port = (uint16_t)room->port;
     if (*invite->secret) config.backend = COOP_TP_DTLS, config.secret = invite->secret,
                          config.secret_size = COOP_INVITE_SECRET;
@@ -267,10 +283,19 @@ static unsigned create_port(void) {
     return port;
 }
 
+// The seats of a room this game creates: the setting coop_players. The room keeps them until it ends.
+static unsigned create_capacity(void) {
+    const char *set = cfg_value("XCX_COOP_PLAYERS");
+    if (set[0] >= '2' && set[0] <= '0' + COOP_MAX_PEERS && !set[1]) return (unsigned)(set[0] - '0');
+    rt_log("coop: coop_players %s is not 2 to %d: 2", set, COOP_MAX_PEERS);
+    return 2;
+}
+
 // The room the settings have this game create.
 static void room_new(Room *room) {
     memset(room, 0, sizeof *room);
     room->port = create_port();
+    room->capacity = create_capacity();
     const char *network = cfg_get("XCX_COOP_NETWORK"), *secret = cfg_get("XCX_COOP_SECRET");
     if (!network || strcmp(network, "1")) return;
     if (secret && *secret && coop_invite_secret_get(secret, room->invite.secret)) return;
@@ -347,6 +372,8 @@ static void addon_start(void) {
     plat_mutex_unlock(&g.lock);
 }
 
+int coop_addon_registered(void) { return g.registered; }
+
 void coop_addon_init(void) {
     const char *set = cfg_get("XCX_COOP_ADDON");
     if (!set || !*set || !strcmp(set, "0")) return;
@@ -401,6 +428,7 @@ void coop_addon_poll(void) {
     plat_mutex_lock(&g.lock);
     if (!atomic_load(&g.start_read)) atomic_store(&g.start_read, 1), start_from_settings();
     if (g.session) coop_session_poll(g.session);
+    if (g.count_due && g.session && coop_roster_count(g.session) != g.count_shown) show_count();
     plat_mutex_unlock(&g.lock);
 }
 

@@ -340,6 +340,11 @@ int plat_full_path(const char *path, char *out, size_t cap);
 void plat_file_mkdir_p(const char *path);                 // creates every missing directory of path, itself included
 // Whole file into a malloc'd buffer with a NUL after the last byte; NULL when missing, empty or over 1 GiB.
 uint8_t *plat_file_read(const char *path, uint64_t *size);
+#ifdef _WIN32
+// Two independent reads with plat_file_read ownership. Either result may be NULL.
+uint8_t *plat_file_read_pair(const char *first, uint64_t *first_size, const char *second, uint64_t *second_size,
+                             uint8_t **other);
+#endif
 int plat_file_write(const char *path, const void *data, size_t n);   // create or truncate; 1 when all n bytes landed
 int plat_file_replace(const char *from, const char *to);  // rename, replacing to (write-through); 1 on success
 // Writes path.<pid>.<tid>.tmp, flushes it to the disk and renames it over path: a crash leaves the old file or the new
@@ -390,6 +395,9 @@ PlatFile *plat_file_open_unbuffered(const char *path);
 // The same as plat_file_open, but the file may be renamed or deleted while it is open (Windows: FILE_SHARE_DELETE;
 // the open handle keeps reading the old file): for files a run keeps open that their owner may replace meanwhile.
 PlatFile *plat_file_open_shared(const char *path);
+// The same as plat_file_open for a file another process still writes (Windows: FILE_SHARE_WRITE, which a writer's open
+// handle requires); plat_file_id gives its size from the handle, which a stat of the folder entry lags behind.
+PlatFile *plat_file_open_live(const char *path);
 void plat_file_close(PlatFile *f);
 // Bytes read at off (0 at or past the end of the file), -1 on an I/O error, -2 when the OS refused to write into buf
 // (a read-only page).
@@ -493,12 +501,30 @@ int plat_clipboard_set(const char *utf8);                 // replaces the clipbo
 size_t plat_clipboard_get(char *out, size_t cap);
 int plat_open_folder(const char *path);                   // shows the folder in the file manager; 1 on success
 int plat_open_url(const char *url);                     // opens an https:// link in the default browser; 1 when started
+// Starts the program exe with args (NULL-terminated, not counting exe itself; may be NULL) in the folder cwd (NULL: this
+// process's), with this process's environment and no window of its own, detached: it outlives this process, inherits
+// no handles or descriptors, and nothing waits for it. 1 when it started. For the in-game update's helper
+// (runtime/update_get.c), which waits for the game to close.
+int plat_start_detached(const char *exe, const char *const *args, const char *cwd);
+// The same start, but the game keeps a hold on the process to ask whether it ended (the in-game update's background
+// build, runtime/update_get.c). low: Windows starts it at IDLE_PRIORITY_CLASS (Linux leaves the priority to the
+// program: Setup lowers itself). NULL when it did not start. plat_proc_done: 1 once it ended, with its exit code (-1
+// when unknown); 0 while it runs. plat_proc_free lets go of it; a program still running goes on.
+typedef struct PlatProc PlatProc;
+PlatProc *plat_proc_start(const char *exe, const char *const *args, const char *cwd, int low);
+int plat_proc_done(PlatProc *p, int *code);
+void plat_proc_free(PlatProc *p);
+// The bytes free to this user on the volume that holds path (an existing file or folder); -1 when unknown.
+int64_t plat_disk_free(const char *path);
 
 // ---- dynamic libraries: a library some machines lack (a GPU vendor's), loaded at run time. A bare name is searched
 // in the system directories only. NULL when missing.
 void *plat_lib_open(const char *name);
 void *plat_lib_sym(void *lib, const char *name);
 void plat_lib_close(void *lib);   // NULL: nothing
+// The file the loaded library lib was read from, as the system's loader names it (UTF-8); 0 when it does not say.
+// Not always the name asked for: another program may answer a load with its own library.
+int plat_lib_path(void *lib, char *out, size_t cap);
 
 // ---- machine load for the performance overlay (perfmon.c's sampling thread; each call can take milliseconds). A number
 // the system does not give is -1.

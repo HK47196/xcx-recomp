@@ -1,4 +1,4 @@
-// The subset of AMD's FidelityFX C API that runtime/vk_ffx.c and tests/fsr4_lib_check.c use, declared anew from the
+// The subset of AMD's FidelityFX C API that runtime/vk_ffx.c and tests/fsr{3,4}_lib_check.c use, declared anew from the
 // FidelityFX SDK 2.4.0 headers (api/include/ffx_api.h, ffx_api_types.h, api/include/vk/ffx_api_vk.h,
 // upscalers/include/ffx_upscale.h), Copyright (C) 2026 Advanced Micro Devices, Inc., MIT (THIRD_PARTY_NOTICES.md).
 //

@@ -30,6 +30,8 @@ uint32_t mod_state_save_loads(void) { return loads; }
 uint32_t mod_state_switches(void) { return 0; }
 static int current = 1;   // 0: a load under way
 int mod_state_current(void) { return current; }
+static int restamped;   // the game moved its own save time: not current, the same play
+int mod_state_same_play(void) { return current || restamped; }
 static const char *owner_off;   // an owner the mod state has not read yet
 int mod_state_owner_on(const char *owner) { return !owner_off || strcmp(owner, owner_off); }
 int mod_state_on(void) { return 1; }
@@ -414,8 +416,19 @@ static void starting(void) {
     WANT(val("late", "n") == 41, "read: starts from the save's value (%u)", val("late", "n"));
     current = 0;
     fire(MOD_EV_ENEMY_DEFEATED, 1, 0, 0);
-    current = 1;
     WANT(val("late", "n") == 41, "a load under way: nothing counted (%u)", val("late", "n"));
+    restamped = 1;
+    fire(MOD_EV_ENEMY_DEFEATED, 1, 0, 0);
+    restamped = 0, current = 1;
+    WANT(val("late", "n") == 42, "the game moved its own save time (a fast travel): counted (%u)", val("late", "n"));
+    // turned on right after a fast travel: started from the save's value at once
+    mod_state_set_value("soon", "logic/n", 3);
+    current = 0, restamped = 1;
+    WANT(load("soon", "{\"values\": {\"n\": {\"keep\": \"save\"}}, \"rules\": [{\"on\": \"enemy.defeated\", \"do\": [\"add n 1\"]}]}", err),
+         "%s", err);
+    WANT(val("soon", "n") == 3, "loaded while the save time has moved: the save's value (%u)", val("soon", "n"));
+    restamped = 0, current = 1;
+    drop_logic("soon");
     // another save in place before its save.loaded fires (a defeat on the game thread a frame earlier): its own values
     mod_state_set_value("late", "logic/n", 5);
     loads++;

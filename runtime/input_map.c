@@ -93,10 +93,11 @@ int input_map_keys_of(const InputMap *m, int action, uint8_t *out, int max) {
     return n;
 }
 
-// F2 is the overlay key (issue #153) while no action has it; a player who bound F2 to a button keeps it for the game.
-int input_overlay_f2(void) {
+// F2, F3, F5 and F6 are menu keys (issue #153) while no action has them; a player who bound one to a button keeps it for
+// the game.
+int input_key_free(int key) {
     for (int i = 0; i < input_map.nkeys; i++)
-        if (input_map.keys[i].key == KEY_F2) return 0;
+        if (input_map.keys[i].key == key) return 0;
     return 1;
 }
 

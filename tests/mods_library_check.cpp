@@ -30,6 +30,7 @@ __attribute__((weak)) void mod_ui_snapshot(ModSnapshot *out) {
     snprintf(out->mods[0].id, sizeof out->mods[0].id, "lua");
     out->mods[0].status = lua_status;
 }
+__attribute__((weak)) void mod_ui_snapshot_since(ModSnapshot *out) { mod_ui_snapshot(out); }
 // runtime/mod_data_pages.c: mod "paged" has a settings page of three rows (the second shown only on the list's
 // second option); runtime/mod_page.c's texts: none
 static char page_set[96];   // the last mod_data_page_set, as "<mod> <field> <value> <done>"
@@ -67,6 +68,7 @@ int mod_ui_text(const char *, const char *, const char *, char *, size_t) { retu
 __attribute__((weak)) void mod_ui_interaction(int) {}
 __attribute__((weak)) int rt_mods_ui_submit(const ModAction *) { return 0; }
 __attribute__((weak)) int rt_mods_ui_intent(const struct ModIntent *) { return 0; }
+__attribute__((weak)) int rt_mods_author_on(void) { return 0; }
 __attribute__((weak)) int romfs_mods_priority(char (*)[65], int) { return 0; }
 __attribute__((weak)) int romfs_mods_move(const char *, int) { return 0; }
 __attribute__((weak)) int romfs_mods_unmet(const char *, char *why, size_t cap) {
