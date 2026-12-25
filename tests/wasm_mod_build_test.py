@@ -268,6 +268,29 @@ class ToolRun(ctypes.Structure):
                 ('stop', ctypes.CFUNCTYPE(ctypes.c_int))]
 
 
+# A game that runs argv[1], a Python, in the folder argv[2], says the number of its process and stays right behind its start.
+AS_IT_STARTS = r"""
+#include <windows.h>
+#include <stdio.h>
+#include <stdint.h>
+static BOOL start(LPCWSTR exe, LPWSTR line, LPSECURITY_ATTRIBUTES a, LPSECURITY_ATTRIBUTES b, BOOL inherit, DWORD flags, LPVOID env, LPCWSTR dir,
+                  LPSTARTUPINFOW si, LPPROCESS_INFORMATION p) {
+    const BOOL ok = CreateProcessW(exe, line, a, b, inherit, flags, env, dir, si, p);
+    printf("%lu\n", ok ? p->dwProcessId : 0), fflush(stdout), getchar();
+    return ok;
+}
+#define CreateProcessW start
+#include "platform/tool_run.c"
+uint64_t plat_now_ns(void) { return GetTickCount64() * 1000000; }
+int wmain(int n, wchar_t **v) {
+    char out[100], exe[2048], dir[2048];
+    WideCharToMultiByte(CP_UTF8, 0, v[1], -1, exe, sizeof exe, NULL, NULL), WideCharToMultiByte(CP_UTF8, 0, v[2], -1, dir, sizeof dir, NULL, NULL);
+    const char *const args[] = {"-I", "-c", "import time; time.sleep(60)", NULL};
+    return tool_run(&(ToolRun){exe, args, dir, 60000, 1ull << 30}, out, sizeof out);
+}
+"""
+
+
 @needs_clang
 class Limits(unittest.TestCase):
     """runtime/platform/tool_run.c"""
@@ -346,6 +369,34 @@ class Limits(unittest.TestCase):
 
     def test_not_there(self):
         self.assertEqual(self.run_py('', exe=str(ROOT / 'no such program'))[0], -3)
+
+    def test_the_game_ends_as_it_starts(self):
+        """The game ends when Windows has made the tool's process and tool_run has done nothing with it yet: here it waits there to
+        be killed. The tool must end too, as nobody else would ever end it."""
+        if os.name != 'nt':
+            return   # there its limit on processor time ends it, which it has from its start
+        with tempfile.TemporaryDirectory() as made, tempfile.TemporaryDirectory(prefix='\u0142 ') as t:   # GNU ld writes to no such folder
+            game = Path(made) / 'game.exe'
+            (Path(made) / 'game.c').write_text(AS_IT_STARTS, encoding='utf-8')
+            subprocess.run([CC, '-std=gnu17', '-w', '-municode', '-I', ROOT / 'runtime', Path(made) / 'game.c', '-o', game], check=True,
+                           env=dict(os.environ, PATH=str(Path(CC).parent) + os.pathsep + os.environ.get('PATH', '')))
+            k = ctypes.WinDLL('kernel32', use_last_error=True)
+            k.OpenProcess.restype = ctypes.c_void_p
+            with subprocess.Popen([game, sys.executable, t], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
+                try:
+                    number = int(p.stdout.readline())
+                    tool = ctypes.c_void_p(k.OpenProcess(0x100001, False, number))   # to wait for it and to end it
+                    error = ctypes.get_last_error()
+                    ran = k.WaitForSingleObject(tool, 0) == 258     # not over yet
+                finally:
+                    p.kill()
+            self.assertTrue(tool, error)
+            ended = k.WaitForSingleObject(tool, 10000) == 0
+            if not ended:
+                k.TerminateProcess(tool, 1), k.WaitForSingleObject(tool, 10000)
+            k.CloseHandle(tool)
+            self.assertTrue(ran, 'the tool was over before the game')
+            self.assertTrue(ended, 'the tool is left for good')
 
 
 @needs_clang
