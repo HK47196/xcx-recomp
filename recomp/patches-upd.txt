@@ -1208,3 +1208,19 @@ site squad_local main 17d8b0 36000388 36000468   # tbz w8, #0, 17d920 (give up) 
 site squad_local main 17db70 36000188 1400000c   # enemy: tbz w8, #0, 17dba0 -> b 17dba0 (always count)
 site squad_local main 17de2c b4001e76 52800038   # item: cbz x22, 17e1f8 -> mov w24, #1 (session counts as valid)
 site squad_local main 17c5f0 370007e8 d503201f   # counter: tbnz w8, #0, 17c6ec -> nop
+
+# Vanilla foot-IK solver fixes (independent of xcx60 so they apply at 30 fps too):
+# - main+0xa4ca94 (two-ray ground contact query): skipped (|toe - ankle| <= 1e-6 per XYZ component at
+#   main+0xa4cba0..0xa4cbb8), missed, NULL-raycaster, and downward-normal-rejected (dot(n2, up) <= 0 at main+0xa4cca4)
+#   second-ray paths all join at main+0xa4cbbc. When ray 1 hit, vanilla still fell into the distance comparison at
+#   main+0xa4cbc8 (letting a zeroed or rejected ray-2 hit beat ray 1 near the world origin) and overwrote the caller's
+#   FLT_MAX secondary sentinel at [x19+4] whenever x19 != NULL. At main+0xa4cbc4 (w8 = ray1_hit), return failure if
+#   ray 1 missed, else copy ray 1's hit ([x29-0x18]) and normal ([x29-0x28]) to [x21]/[x20] without touching [x19] and
+#   branch to the epilogue at main+0xa4cd6c. Valid ray-2 hits enter main+0xa4cbc8 from main+0xa4cd14 unchanged. x9/x10
+#   are dead at the epilogue; NZCV and FP regs are untouched.
+set footikfix XCX_FOOT_IK_FIX 1
+site footikfix main a4cbc4 36000d48 36000008@9 f85e83a9 b85f03aa f90002a9 b9000aaa f85d83a9 b85e03aa f9000289 b9000a8a 1400006a
+# - main+0xa4b970 (toe-clearance pass): guard missing toe bone index (0xffff at [x20+0x2e], unlike main+0x333038) before
+#   calling main+0xa574d0(pose, toeIndex, 1) by skipping to main+0xa4c7c0 when w1 == 0xffff. w8 is dead here; NZCV is
+#   untouched.
+site footikfix main a4c614 79405e81 79405e81 52003c28 34000d68
