@@ -185,13 +185,13 @@ def names_script(data):
             return False
         elif depth == 1 and token[1] == b'script' and JSON_MEMBER.match(data, at):
             value = JSON_SCRIPT.match(data, at)
-            return bool(value) and len(value[1]) >= 5 and value[1].endswith(b'.lua')
+            return bool(value) and (len(value[1]) > 4 and value[1].endswith(b'.lua') or len(value[1]) > 5 and value[1].endswith(b'.wasm'))
     return False
 
 
 def script_mod(folder):
-    """A Lua mod described by its mod.json (runtime/mod_package.c, json_manifest): no mod.ini, and a mod.json whose
-    top-level "script" names a .lua file (runtime/mod_json.h). Its data and rules are a game-file mod's, so it switches
+    """A script mod described by its mod.json (runtime/mod_package.c, json_manifest): no mod.ini, and a mod.json whose
+    top-level "script" names a .lua or .wasm file (runtime/mod_json.h). Its data and rules are a game-file mod's, so it switches
     in both lists. runtime/mod_library.c, script_mod, is the same."""
     if (folder / 'mod.ini').is_file():
         return False
@@ -348,7 +348,7 @@ def normalise(root):
             if not found:
                 if has_cheats(top):   # a folder of cheats only is the Cheats tab's (runtime/cheats.c)
                     continue
-                if script_mod(top):   # a Lua mod described by its mod.json: left where it is
+                if script_mod(top):   # a script mod described by its mod.json: left where it is
                     if not valid_id(name):
                         notes.append(('mods.skip_lua_name', {'folder': name}))
                     continue

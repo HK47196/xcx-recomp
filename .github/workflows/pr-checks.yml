@@ -89,7 +89,7 @@ jobs:
         run: |
           C:\msys64\usr\bin\bash.exe -lc "pacman -Syu --noconfirm"
           C:\msys64\usr\bin\bash.exe -lc "pacman -Syu --noconfirm"
-          C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-clang"
+          C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-lld"
       # Linux: LLVM 23 from the Linux release's pinned download (tools/make_release_linux.py), with the sanitizer
       # runtimes the Load menu test links. Unpacking those members reads the whole 2 GB .tar.xz (about 2.5 min), so
       # the unpacked folder is cached, keyed on the pin and the member list. tar_extract() finds its .unpacked stamp

@@ -1,12 +1,18 @@
 # WebAssembly mods
 
-**The game does not load these yet.** This page describes the part that is here: the builder that checks a module and makes a library of
-it, and the calls a module will have.
+A mod's script can be written in C, or another language that compiles to plain WebAssembly (`wasm32`). It hears the
+[game events](mod-logic.md#events) a Lua mod hears and asks the game for the same things. A mod ships only its `.wasm`, never native code: a library is
+made of it on the PC it runs on.
 
-A mod can be written in C, or another language that compiles to plain WebAssembly (`wasm32`). It has functions for the
-[game events](mod-logic.md#events) a Lua mod hears, and calls for the same things. One thing of Lua's is not there yet: the version a save was made
-with (`saved_version`). A mod ships only its `.wasm`: the library is made on the player's PC, by the game's own
-code, so no mod brings native code of its own.
+**For now that is a step by hand**, with the command under [The builder](#the-builder), so this is for authors to try. The game will do it by itself.
+
+`mod.json` names the module and says that it needs a game that runs it, so a build that can't run modules leaves the whole mod out (builds before 0.2.0 don't look at `requires`):
+
+```json
+{"id": "my-mod", "script": "main.wasm", "requires": ["game-events", "wasm-mods"]}
+```
+
+[examples/mods/tally-c](../examples/mods/tally-c) is an example in source, to compile as below: it counts defeats, keeps the count with the save and shows a notice at every tenth.
 
 ## A module
 
@@ -26,13 +32,33 @@ void MOD_EXPORT(on_enemy_defeated)(void) {
 clang --target=wasm32 -O2 -nostdlib -ffreestanding -I tools/wasm_mod -Wl,--no-entry,-z,stack-size=8192,--max-memory=131072 main.c -o main.wasm
 ```
 
-Run it from a checkout of this repository. It takes a `clang` with the WebAssembly target and `wasm-ld`: on Windows the MSYS2 packages
+Run it from a checkout of this repository, of the same version as the game. It takes a `clang` with the WebAssembly target and `wasm-ld`: on Windows the MSYS2 packages
 `mingw-w64-ucrt-x86_64-clang` and `mingw-w64-ucrt-x86_64-lld`, on Linux your distribution's `clang` and `lld`. The header is made from
 `tools/data/mod_calls.json` by `tools/wasm_mod/make_api.py`.
 
-The functions have no arguments and no result, and a module has at least one: `init`, `on_started`, `on_settings_changed`,
-`on_enemy_defeated`, `on_save_loaded`, `on_zone_entered`, `on_fast_traveled`, `on_party_wiped`, `on_zone_moved`, `on_city_entered`.
-`event_get` reads the event's fields.
+The functions have no arguments and no result, and a module has at least one:
+
+| Function | Called |
+|---|---|
+| `init` | once when the mod starts, and again when it starts anew |
+| `on_started` | once, when every mod has started; not when this one starts anew later, so set up in `init` |
+| `on_settings_changed` | when a setting of the mod's page ([mod-settings.md](mod-settings.md)) has another value |
+| `on_enemy_defeated`, `on_save_loaded`, `on_zone_entered`, `on_fast_traveled`, `on_party_wiped`, `on_zone_moved`, `on_city_entered` | for that [game event](mod-logic.md#events) |
+
+They run on the mod thread, never on the game's. `event_get` reads the event's fields. Actions, flags, values and settings are those of Lua's
+api 2 with the same checks and limits ([lua-mods.md](lua-mods.md)). What differs:
+
+- **`saved_version`** of a loaded save is not there yet, and `has("save.loaded.saved_version")` is 0.
+- **Answers** ([mod-logic.md](mod-logic.md#answers)) are given by the mod's rules. A module has no call for them yet, and `has("answer.chest-bonus")` is 0.
+- **Before the game has started,** in `init` and `on_started`, flags and values read 0 and actions are refused, with a line in the log. Settings are there.
+- **Settings.** A choice is its place in the list, from 0, where Lua gets its id: adding a choice before another changes what a number means. A setting
+  the page does not have is 0 with a line in the log, not a fault. A number below 0 needs a cast to `int32_t`.
+- **Steps.** Each call has 200,000 steps of its own. Other mods take nothing from it, so it never misses an event for their sake.
+- **Starting anew.** A module that was stopped in a game event comes back at the next save load, as a Lua mod does, but from the beginning: its
+  memory is as in the file and `init` runs again. A Lua mod keeps its values. One stopped in `init`, `on_started` or `on_settings_changed` stays off until
+  the game is started again, as in Lua.
+- **Author mode** does the same to both (shuffled order, held events, skipped numbers, a new start at each save load), but a module keeps its 200,000 steps.
+- Two mods with the same module file can't both run: the second is refused, and its row on the Mods tab says so.
 
 ## The builder
 
@@ -57,6 +83,17 @@ refused. On Linux the compiler needs `lld` beside it.
 Both programs run in a folder that is removed afterwards, with two minutes and 2 GB each, low priority, no window and nothing of the game's
 environment or open files (`runtime/platform/tool_run.c`). The result is the library and a note named after the SHA-256 of the `.wasm`, with the
 library's own hash and what made it.
+
+The game looks for both in the folder `mods-built/` beside it when it starts. To try a mod:
+
+1. Put `mod.json` and `main.wasm` in `mods/<id>/` in the game's folder.
+2. Make its library with `--out <game folder>/mods-built`. Again after each change of the `.wasm` and after each update of the game.
+3. Turn the mod on in the Mods tab and start the game again.
+
+Without a library the mod stays off, and its row on the Mods tab says why. The game loads a library only when its bytes match the note and the note
+names this version's builder. That finds damaged files and old builds. It does not prove who made the library, so **never ship `mods-built/` with a mod,
+and never unpack one you were given**: what is in it runs as part of the game, without any of the limits below. A library in a mod's own folder is never
+looked at.
 
 | Of a module | At most |
 |---|---|

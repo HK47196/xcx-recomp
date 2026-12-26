@@ -71,6 +71,10 @@ static uint64_t fnv(const uint8_t *p, uint64_t n) {
     return h | 1;   // never 0 (0: no file)
 }
 
+static uint32_t pages_version;
+uint32_t mod_data_pages_version(void) { return __atomic_load_n(&pages_version, __ATOMIC_ACQUIRE); }
+static void changed(void) { __atomic_add_fetch(&pages_version, 1, __ATOMIC_RELEASE); }   // with the lock held: readers wait on it
+
 // Reads mods/<folder>/mod.json again when its size or last write changed; the entry keeps what it had when the
 // contents are the same.
 static void load(Entry *e) {
@@ -90,6 +94,7 @@ static void load(Entry *e) {
     uint64_t h = text ? fnv(text, size) : there ? 1 : 0;
     if (h == e->hash) { free(text); return; }
     e->hash = h;
+    changed();
     if (!text) {
         if (e->state == 1) mod_ui_text_set(e->folder, NULL);   // only texts this page set (a Lua page keeps its own)
         pages -= e->state == 1;
@@ -220,6 +225,7 @@ int mod_data_page_set(const char *folder, const char *field, int value, int done
         if (strcmp(f->id, field) || value < f->minimum || value > f->maximum) continue;
         if (f->value != value || e->view.persistence_dirty) {
             f->value = value;
+            changed();
             e->set_ms = plat_now_ms();   // the fallback save waits a second after the last change
             unsaved = 1;
         }

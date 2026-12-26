@@ -34,6 +34,7 @@
 //   feature <name>           "feature <found> <owner>" (mod_state_feature)
 //   cap <name> <0|1>         registers or switches a capability: "cap <name> <on>" (mod_capability_set)
 //   needs <folder>           "needs <unmet> <what it lacks, or ->" (mod_requires_unmet)
+//   ready                    "ready <mod_capabilities_ready()>"
 //   publish                  writes mods/capabilities.txt (mod_capabilities_publish): "publish"
 //   loads                    "loads <mod_state_loads()> <mod_state_current()>"
 //   play                     "play <mod_state_current()> <mod_state_same_play()>"
@@ -509,6 +510,8 @@ int main(int argc, char **argv) {
         } else if (!strcmp(cmd, "cap") && sscanf(line, "%*s %127s %lu", a, &u1) == 2) {
             mod_capability_set(a, (int)u1);
             printf("cap %s %d\n", a, mod_capability_on(a));
+        } else if (!strcmp(cmd, "ready")) {
+            printf("ready %d\n", mod_capabilities_ready());
         } else if (!strcmp(cmd, "publish")) {
             mod_capabilities_publish();
             printf("publish\n");

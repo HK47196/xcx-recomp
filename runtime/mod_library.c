@@ -617,7 +617,7 @@ static int has_cheats(const char *top) {
 }
 
 // Whether a folder is a Lua mod described by its mod.json (mod_package.c, json_manifest): no mod.ini, and a mod.json
-// whose top-level "script" names a .lua file (mod_json.h, the Lua host's own reader). Only that member is looked for; the
+// whose top-level "script" names a .lua or .wasm file (mod_json.h, the Lua host's own reader). Only that member is looked for; the
 // Lua host checks the rest when it starts. installer/mods.py, script_mod, is the same.
 static int script_mod(const char *top) {
     char path[4400];

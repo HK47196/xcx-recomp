@@ -238,7 +238,7 @@ picks at once clash, and the reason names them.
 
 A Lua package whose folder also has a `mod.json` page uses that page: `host.settings.register` is then refused ("this
 mod's settings come from its mod.json"), and `host.settings.get` reads the page's values. In this version such a mod
-gets no `settings.changed` event; it reads the value when it needs it.
+gets no `settings.changed` event; it reads the value when it needs it. A [WebAssembly mod](https://github.com/jmars125/xcx-recomp/blob/master/docs/wasm-mods.md) hears `on_settings_changed`.
 
 The `settings-pages` capability can't keep a Lua mod off an older build: Lua packages don't read `mod.json`'s
 `requires`. On a build without version 2, `host.settings.register{version=2}` fails the mod's start with "unsupported

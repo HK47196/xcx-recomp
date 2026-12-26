@@ -5,10 +5,10 @@
   {"name": "has", "in": ["text name"], "out": "i32", "say": "1 when this build has it: \"game.enemy.defeated\", \"event.seq\" (host.has in docs/lua-mods.md)"},
   {"name": "limit", "in": ["text name"], "out": "i32", "say": "one of this build's limits: \"steps_per_event\", \"memory\", \"event_queue\"; 0 when it has no such one"},
   {"name": "event_get", "in": ["i32 field"], "out": "i32", "say": "a field of the event being handled; 0 when it has no such one"},
-  {"name": "flag", "in": ["text name"], "out": "i32", "say": "one of the mod's flags (\"flags\" in mod.json); 0 for a name that is not there"},
-  {"name": "value", "in": ["text name"], "out": "i32", "say": "a value of the mod's rules (\"logic\", \"values\" in mod.json); 0 for a name that is not there"},
+  {"name": "flag", "in": ["text name"], "out": "i32", "say": "one of the mod's flags (\"flags\" in mod.json); 0 for a name that is not there, and in init and on_started"},
+  {"name": "value", "in": ["text name"], "out": "i32", "say": "a value of the mod's rules (\"logic\", \"values\" in mod.json); 0 for a name that is not there, and in init and on_started"},
   {"name": "setting", "in": ["text name"], "out": "i32", "say": "a setting of the mod's page: 1 or 0 for on or off, a choice's place in its list from 0, a number as it is"},
-  {"name": "action_flag", "in": ["text name", "i32 value"], "out": "i32", "say": "sets one of the mod's flags. As every action: 1 taken, 0 refused (the log says why)"},
+  {"name": "action_flag", "in": ["text name", "i32 value"], "out": "i32", "say": "sets one of the mod's flags. As every action: 1 taken, 0 refused (the log says why), as all are in init and on_started"},
   {"name": "action_give", "in": ["i32 type", "i32 id", "i32 count"], "out": "i32", "say": "gives the player an item: type 1 to 63 but not 27, id 1 to 8191, count 1 to 99"},
   {"name": "action_toast", "in": ["text s"], "out": "i32", "say": "a line on a card at the left, 1 to 95 bytes, in the player's language"}
  ],

@@ -216,7 +216,7 @@ class GameEvents(unittest.TestCase):
                          ('{"version": "1"}','no script'),('{"script": "logic.lua", "api": 3}','api')]:
             (d/'mod.json').write_text(text,encoding='utf-8')
             out=self.run_host()
-            self.assertIn('no mod.ini, and no mod.json naming a .lua script',out,why)
+            self.assertIn('no mod.ini, and no mod.json naming a .lua or .wasm script',out,why)
             self.assertNotIn('game: reef',out,why)
 
     def test_coop_key(self):

@@ -1,4 +1,5 @@
 #include "mods.h"
+#include "mod_wasm.h"
 #include "mod_data_pages.h"
 // xcx.exe entry: reserves the guest address space, parses the command line and runs one mode.
 //
@@ -1393,6 +1394,7 @@ int main(int argc, char **argv) {
         if (!coop_couch_guest())   // the first game shows it
             upd_whats_new_init(cfg.seconds > 0 || TEST_HOOKS_ON() || (input_script && *input_script));
         if (cfg_bool("XCX_MOD_AUTHOR_MODE")) rt_mods_author((unsigned)plat_now_ns() | 1u);   // its seed: in the log
+        mod_wasm_init();   // mods whose script is a .wasm
         if (!cfg.shot && !cfg.seconds) rt_mods_start();
         coop_couch_init();
         coop_addon_init();   // after the mods (an add-on a mod registered keeps the place), before the Online mode applies

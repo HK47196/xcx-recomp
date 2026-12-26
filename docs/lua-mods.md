@@ -192,7 +192,8 @@ data and script:
  "flags": [{"name": "wanderer", "type": 1}]}
 ```
 
-The folder has no `mod.ini`. `script` names the Lua file (lower-case letters, digits, `_` and `-`, ending in `.lua`).
+The folder has no `mod.ini`. `script` names the Lua file (lower-case letters, digits, `_` and `-`, ending in `.lua`), or a WebAssembly module ending in `.wasm`
+([wasm-mods.md](https://github.com/jmars125/xcx-recomp/blob/master/docs/wasm-mods.md)).
 `id`, when given, must be the folder's ID; `version` is three numbers, or one (`"2"` reads as `2.0.0`); `name` is
 the display label; `api` is `1` or `2` and defaults to `2`; `coop` is `"shared"` (the default) or `"local"`. Only these
 top-level members are read; strings with escapes are refused. The package is still enabled through `enabled.txt`; the game's Mods tab and XCX Setup list it as a Lua
