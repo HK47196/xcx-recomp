@@ -31,6 +31,8 @@ uint32_t plat_udp_own_ip4(void) { return 0xc0000201u; }   // 192.0.2.1
 static int game_registered, game_rooms, game_station, game_members, game_messages, game_message_from, game_message_kind;
 static int game_message_byte;
 int coop_game_register(const char *owner) { return game_registered += !strcmp(owner, "co-op"); }
+static unsigned couch_port;   // the room coop_couch.c was told of, for a second player on this computer
+void coop_couch_room(unsigned port) { couch_port = port; }
 void coop_game_room(int on, unsigned station) { game_rooms += on ? 1 : -1, game_station = (int)station, game_members = 0; }
 void coop_game_member(const CoopPeer *peer, int joined) { (void)peer, game_members += joined ? 1 : -1; }
 void coop_game_message(const CoopPeer *from, unsigned kind, const uint8_t *bytes, size_t size) {
@@ -80,7 +82,7 @@ static int log_has(const char *text) { return strstr(logged, text) != NULL; }
 static char clipboard[128];
 int test_clipboard_set(const char *utf8) { return snprintf(clipboard, sizeof clipboard, "%s", utf8) > 0; }
 
-static const char *set_addon, *set_port, *set_start, *set_network, *set_address, *set_secret;
+static const char *set_addon, *set_port, *set_start, *set_network, *set_address, *set_secret, *set_players;
 const char *cfg_get(const char *name) {
     if (!strcmp(name, "XCX_COOP_ADDON")) return set_addon;
     if (!strcmp(name, "XCX_COOP_PORT")) return set_port;
@@ -89,6 +91,11 @@ const char *cfg_get(const char *name) {
     if (!strcmp(name, "XCX_COOP_ADDRESS")) return set_address;
     if (!strcmp(name, "XCX_COOP_SECRET")) return set_secret;
     return NULL;
+}
+// The one setting the add-on reads with its default: NULL here stands for the row's "2".
+const char *cfg_value(const char *name) {
+    MUST(!strcmp(name, "XCX_COOP_PLAYERS"), "cfg_value(%s)", name);
+    return set_players ? set_players : "2";
 }
 
 static OnlineAddon kept;            // the registration, as online_route.c keeps it
@@ -193,6 +200,7 @@ static void new_run(const char *addon, const char *port, const char *start) {
     wait_now = 0;
     details_open = details_later = session_on = sessions_begun = 0;
     set_addon = addon, set_port = port, set_start = start, set_network = set_address = set_secret = NULL;
+    set_players = "4";  // most cases fill a room of four; test_capacity takes the default
     clipboard[0] = 0;
     // short periods, so a member that is lost and a room that never answers are seen in a second
     addon_times = (CoopTpConfig){.alive_ms = 50, .loss_ms = 700, .hold_ms = 100};
@@ -238,6 +246,13 @@ static int other0_active(void) { return coop_session_state(other[0]) == COOP_SES
 static int other0_knows_two(void) { return other0_active() && coop_roster_count(other[0]) == 2; }
 static int two_active(void) { return other0_active() && coop_session_state(other[1]) == COOP_SESSION_ACTIVE; }
 static int count_is(unsigned n) { return want_count = n, until(addon_counts); }
+
+static unsigned third_reason;
+static void third_hears(void *context, int started, unsigned reason) {
+    (void)context;
+    if (!started) third_reason = reason;
+}
+static int third_ended(void) { return third_reason != 0; }
 
 // ---- the cases
 
@@ -302,6 +317,8 @@ static void test_create_card(void) {
     char want[128];
     snprintf(want, sizeof want, "D7:%s:%d:Players::1 / 4 E1 ", passcode, ONLINE_ADDON_MODE_DEFAULT);
     CHECK(!strcmp(told, want), "the wait's answer, then the session on: %s", told);
+    CHECK(couch_port == g.port, "a room on this computer is told to coop_couch.c");
+    couch_port = 0;
     CHECK(log_has("coop: session started: room on port") &&
           log_has("this game is peer 1 at station 1, the owner is peer 1"),
           "the start in the log: %s", logged);
@@ -379,6 +396,7 @@ static void test_create_port(void) {
 
 // The join card: by passcode into another game's room; the room's end reaches the screens.
 static void test_join_card(void) {
+    couch_port = 0;
     CoopTpConfig c = other_config(0);
     CHECK(coop_session_create(other_new(0), &c) && until(other0_active), "another game's room");
     char passcode[16];
@@ -391,6 +409,7 @@ static void test_join_card(void) {
     char want[128];
     snprintf(want, sizeof want, "D11:%s:%d:Players::1 / 4 E1 S:2 / 4 ", passcode, ONLINE_ADDON_MODE_DEFAULT);
     CHECK(count_is(2) && !strcmp(told, want), "the answer, the session on, then the creator as a member: %s", told);
+    CHECK(couch_port != g.port, "somebody else's room is not");
     CHECK(log_has("this game is peer 2 at station 2, the owner is peer 1") && log_has("peer 1 joined at station 1"),
           "log: %s", logged);
     CHECK(kept.join("") == 1, "in the session");
@@ -470,6 +489,51 @@ static void test_join_fails(void) {
     CHECK(kept.join(passcode) == 2 && until(addon_idle), "a fifth is turned away");
     CHECK(!strcmp(told, "F32:The squad is full. ") && log_has("the room is full (reason 17)"), "%s|%s", told, logged);
     others_free();
+}
+
+// The seats of a room this game creates (coop_players), and the count a joiner reads from the room itself.
+static void test_capacity(void) {
+    new_run("1", NULL, NULL);
+    set_players = NULL;     // the default
+    coop_addon_init();
+    char passcode[ONLINE_ADDON_PASSCODE_MAX + 1];
+    wait_now = 33;
+    CHECK(kept.create(passcode, sizeof passcode) == 2 && until(addon_active), "a room with the default seats");
+    char want[128];
+    snprintf(want, sizeof want, "D33:%s:%d:Players::1 / 2 E1 ", passcode, ONLINE_ADDON_MODE_DEFAULT);
+    CHECK(!strcmp(told, want) && log_has("the owner is peer 1, 2 seats"), "%s|%s", told, logged);
+    CoopTpConfig c = other_config((unsigned)atoi(passcode));
+    CHECK(coop_session_join(other_new(0), &c) && count_is(2) && until(other0_active), "a second player");
+    CHECK(coop_session_capacity(other[0]) == 2, "who reads the room's seats from it, not from its own config");
+    CoopSession *third = other_new(1);
+    coop_on_session(third, third_hears, NULL);
+    third_reason = 0;
+    CHECK(coop_session_join(third, &c) && until(third_ended), "a third is turned away");
+    CHECK(third_reason == COOP_TP_FULL && coop_roster_count(g.session) == 2, "as full (%u)", third_reason);
+    kept.leave();
+    others_free();
+
+    // another game's room of three: the joining add-on shows its seats
+    c = other_config(0);
+    c.capacity = 3;
+    CHECK(coop_session_create(other_new(0), &c) && until(other0_active), "another game's room of three");
+    snprintf(passcode, sizeof passcode, "%u", coop_session_port(other[0]));
+    new_run("1", NULL, NULL);
+    coop_addon_init();
+    wait_now = 34;
+    CHECK(kept.join(passcode) == 2 && until(addon_active) && count_is(2), "the join");
+    CHECK(strstr(told, "Players::1 / 3 ") && strstr(told, "S:2 / 3 "), "%s", told);
+    kept.leave();
+    others_free();
+
+    // a value that is no room size
+    new_run("1", NULL, NULL);
+    set_players = "9";
+    coop_addon_init();
+    wait_now = 35;
+    CHECK(kept.create(passcode, sizeof passcode) == 2 && until(addon_active), "a room all the same");
+    CHECK(log_has("coop_players 9 is not 2 to 4: 2") && coop_session_capacity(g.session) == 2, "%s", logged);
+    kept.leave();
 }
 
 // The card's wait times out (the host calls leave), or the screen closed it: the late outcome reports nothing.
@@ -568,6 +632,7 @@ static CoopTpConfig by_invite(const CoopInvite *invite, unsigned i) {
     return c;
 }
 static void test_invite(void) {
+    couch_port = 0;
     new_run("1", NULL, NULL);
     set_network = "1";
     set_address = "203.0.113.7:40000, 10.1.2, 127.0.0.1";
@@ -586,6 +651,7 @@ static void test_invite(void) {
           "and a line for what is none, without the setting's text: %s", logged);
     snprintf(want, sizeof want, "D61:%s:%d:Players::1 / 4 E1 ", passcode, ONLINE_ADDON_MODE_DEFAULT);
     CHECK(!strcmp(told, want) && !clipboard[0], "the card gets the invite: %s", told);
+    CHECK(!couch_port, "nor is a room by invite");
     CHECK(log_has(", by invite") && !log_has(passcode) && !log_has(invite.secret), "the log has no invite: %s", logged);
 
     CoopTpConfig c = by_invite(&invite, 1);
@@ -719,7 +785,49 @@ static void test_game_side(void) {
     host_clear();
     coop_addon_title();
     CHECK(game_rooms == 0 && strstr(told, "T:The squad has ended. E0") && log_has("back at the title"), "%s|%s", told, logged);
+    for (int k = 0; k < 3; k++) coop_addon_poll();
+    CHECK(!g.again && !atomic_load(&g.live), "coop_start is read once");
     others_free();
+}
+
+// The split screen's first game makes its room again on the same port; a room the player left stays left.
+static void test_split(void) {
+    plat_setenv("XCX_COUCH_SPLIT", "1280x360");
+    new_run("1", NULL, "create");
+    couch_port = 0;
+    coop_addon_init();
+    CHECK(until(addon_active) && couch_port, "a room");
+    const unsigned port = couch_port;
+    coop_addon_title();
+    CHECK(!atomic_load(&g.live) && g.again, "tried again later");
+    coop_addon_poll();
+    CHECK(!atomic_load(&g.live), "not at once");
+    g.again = 1;
+    couch_port = 0;
+    CHECK(until(addon_active) && couch_port == port, "on port %u, not %u", couch_port, port);
+    for (int k = 0; k < 6; k++) {   // rooms that do not last: a longer wait each time, up to the limit, and no toast
+        host_clear();
+        coop_addon_title();
+        CHECK(!told[0] || !strstr(told, "T:"), "no toast again: %s", told);
+        CHECK(g.couch_wait == (k == 0 ? 10000u : k == 1 ? 20000u : 40000u), "wait %u after %d", g.couch_wait, k);
+        g.again = 1;
+        CHECK(until(addon_active), "and back");
+    }
+    g.up_at -= COUCH_LASTS_MS;
+    host_clear();
+    coop_addon_title();
+    CHECK(g.couch_wait == COUCH_AGAIN_MS && strstr(told, "T:"), "a room that lasted starts over: %u %s", g.couch_wait, told);
+    g.again = 1;
+    CHECK(until(addon_active), "and back");
+    g.again = 0;
+    coop_addon_close();
+    for (int k = 0; k < 3; k++) coop_addon_poll();
+    CHECK(!g.again && !atomic_load(&g.live), "left: not made again");
+    couch_port = 0;
+    char passcode[ONLINE_ADDON_PASSCODE_MAX + 1];
+    CHECK(addon_create(passcode, sizeof passcode) == 2 && until(addon_active) && couch_port == port,
+          "the card's room keeps the port: %u", couch_port);
+    plat_setenv("XCX_COUCH_SPLIT", NULL);
 }
 
 static void exit_thread(void *unused) {
@@ -818,9 +926,11 @@ int main(int argc, char **argv) {
     test_create_port();
     test_join_card();
     test_join_fails();
+    test_capacity();
     test_wait_closed();
     test_start_setting();
     test_invite();
+    test_split();
     test_game_side();
     test_close();
     test_exit();

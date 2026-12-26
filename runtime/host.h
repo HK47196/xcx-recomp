@@ -238,9 +238,7 @@ typedef struct { const char *file, *sha256; } RtFileHash;
 extern const RtFileHash rt_exefs_sha256[];                 // tools/data/expected-<version>.json "exefs_sha256"
 extern const int rt_exefs_sha256_count;
 extern const char rt_default_exefs[], rt_default_romfs[], rt_default_profile[];
-extern const int rt_game_version;                          // the game build: 121 (1.2.1) or 143 (1.4.3)
 extern const char rt_port_version[];                       // VERSION at the build's root: 0.1.0, 0.1.0+973c626 in a release
-#define RT_V143 (rt_game_version >= 143)
 
 // ---- kernel (kernel.c)
 typedef struct RtThread RtThread;
@@ -316,10 +314,6 @@ uint64_t res_heap_extra_bytes(void);                       // added to the appli
 int res_output_fits(unsigned w, unsigned h);               // 1 when output size fits inside the guest's < 2 GiB GPU root heap
 void res_pool_check(uint64_t app_pool, uint64_t def_pool); // mem_init: validate explicit XCX_APP_POOL against planned RT growth
 void res_pool_bad(const char *val);                        // mem_init: defer invalid XCX_APP_POOL fatal until res_init()
-uint64_t res_heap_extra_kib(void);                         // added to the HeapDef texture heap and its parent; 0 = none
-int res_heapdef_build(const void *in, size_t n, void **out, size_t *out_n);   // the HeapDef table (.byml.zs) with
-                                                           // the grown heaps, malloc'd; 0 = cannot (logged)
-void res_heapdef_served(void);                             // romfs.c serves the grown table
 float res_ui_fit(void);                                    // horizontal scale of the interface, 1 at 16:9 or narrower
 void res_init(void);                                       // after rt_patches_init: the patch page and the sets
 void res_sizes(unsigned out[2], unsigned scene[2]);      // the output and scene sizes in effect (the game's own
@@ -331,7 +325,6 @@ void rt_aniso_init(void);                                   // after patches: in
 void rt_aniso_update(void);                                 // at every present: applies a changed live menu setting
 int rt_patch_set(const char *name);                        // index of a set of generated patches.h, -1 if absent
 int rt_patch_enabled(int set);                             // the set is on (0 for -1)
-void rt_patch_disable(int set);                            // before the guest starts: a set needs another that is off
 void rt_patch_switch(int set, int on);                     // at run time (live settings): each site takes the new code
                                                            // the next time it runs
 void *rt_patch_page(void);                                 // the page the patched code reads (NULL without the table)
@@ -349,7 +342,8 @@ void rt_crowd_init(void);                                  // after rt_patches_i
 void rt_crowd_update(void);                                // at every present: applies a changed crowd distance
 int rt_crowd_available(void);                              // the crowd patch set exists (the 2.0.0 update)
 // The Effects rows can apply on this game build (the 2.0.0 update; vk_exec_draw.c): the menu grays them otherwise, and
-// the depth of field stays off whatever xcx.ini or the environment says (vk_bokeh.c read_setting).
+// the depth of field and the water reflections stay off whatever xcx.ini or the environment says (vk_bokeh.c read_setting,
+// vk_water_hist.c vk_water_on).
 int rt_effects_available(void);
 // Simulated online (sim_online.c): the 2.0.0 update's online play with no server.
 void sim_online_init(void);                                // after rt_patches_init, before hostfn_seal
@@ -497,24 +491,29 @@ void squad_local_poll(Cpu *c);                              // squad_local.c: th
 // sim_roster.c: the squad mates' part of the running squad task (squad_local.c)
 int sim_roster_contribute(double dt, uint64_t task, const unsigned left[5], const int kind[5], const unsigned tough[5],
                           unsigned add[5]);
-void frame_step_init(void);                                // after rt_patches_init: the real-time step's first value
-int frame_step_realtime(void);                             // the real-time step is on: presents ignore the interval
+void frame_step_init(void);                                // after rt_patches_init: initializes patch-page clocks and frame limit
 int frame_rate_paced(void);                                // XCX: the game runs at the frame limit (frame_rate.c)
 int frame_rate_unlock_disabled(void);                      // XCX 2.0.0: xcx60 unlock was disabled at boot
-uint64_t frame_step_cap_ns(void);                          // with the real-time step: the shortest frame in ns
+uint64_t frame_step_cap_ns(void);                          // shortest frame in ns for the active frame limit
 double frame_step_limit_hz(void);                         // the frame rate the limit gives (overlay); 0 unknown
 // Restarts the game (the F1 Mods tab's Restart now): starts a copy that waits for this process to end, then closes
 // the window as Quit game does. 0 when the copy could not be started (nothing is closed then). Runs once: later
 // calls do nothing and return 1.
 int rt_restart_game(void);
+// The same, into a game split with a second player (coop_couch.c): size is the picture for its half, "<w>x<h>", and
+// at a point of the monitor it opens on, "<x>,<y>".
+int rt_restart_split(const char *size, const char *at);
+int fs_host_same_file(const char *a, const char *b);   // fs_host.c: 1 when both are one file, by any path or link
+int fs_host_move_folder(const char *from, const char *to);   // fs_host.c: tried for up to 2 s while in use; 1 when done
+int fs_host_copy_folder(const char *src, const char *dst);   // fs_host.c: a folder and all in it to dst, which must not exist; 1 when done
+void fs_host_remove_folder(const char *path);   // fs_host.c: a folder and all in it; links go, not what they lead to
 // 1 once rt_restart_game has started the copy (the Restart buttons are disabled from then on).
 int rt_restart_started(void);
 // 1 when nothing has started a copy yet, and from now on nothing will (the Restart buttons are disabled): the in-game
 // update takes the quit for Setup's helper, which starts the game again itself. 0 when a restart is under way.
 int rt_restart_claim(void);
 void rt_restart_release(void);   // gives a claim back (what took it started nothing)
-int64_t frame_step_world_us(void);                         // game time since the loaded save's first frame, -1 before
-                                                           // (XCX_FPS_LIMIT, live)
+int64_t frame_step_world_us(void);                         // game time since the first present, -1 before
 uint64_t frame_step_ticks(void);                           // game time since the first present in 60 Hz ticks (input scripts)
 // In-launch A/B measurement: XCX_AB=<seconds> splits the world clock (frame_step_world_us) into blocks of that much
 // game time in the order A B B A (repeated); rt_ab() is 1 in the B blocks, 0 in A blocks, before the world clock and
@@ -546,6 +545,7 @@ int rt_day_length_state(void);                             // 0 not this game bu
 double rt_day_length_hours(void);                          // the time of day in hours [0, 24), -1 without the clock
 void rt_dawn_dusk_init(void);                              // after rt_patches_init: its four sets off, page neutral
 void rt_dawn_dusk_update(void);                            // every present: Dawn and dusk, Night darkness (dawn_dusk.c)
+void rt_water_clock(void);                                 // at every present: the hour for the water's sky map (vk_water_hist.c)
 
 // ---- boot (boot.c, main.c)
 typedef struct { const char *exefs, *romfs, *profile; int boot; double seconds; const char *shot, *gpu; } RtConfig;
@@ -553,7 +553,7 @@ typedef struct { const char *exefs, *romfs, *profile; int boot; double seconds; 
                                                            // frames: --frames N (0 = no limit); shot: --shot
                                                            // PATH; gpu: XCX_GPU
 const RtConfig *rt_config(void);
-void rt_boot_event(const char *what, Cpu *c, const char *detail);   // checkpoint log; "nvn" ends --boot
+void rt_boot_event(const char *what, Cpu *c, const char *detail);   // "nvn" ends --boot
 void rt_boot(void);                                        // boot.c
 // Modes of xcx.exe. main.c has run mem_init and parsed the paths; each mode calls ldr_load itself if it needs the
 // modules, registers its host functions, then seals (hostfn_seal, or implicitly at the first rt_call). Return the

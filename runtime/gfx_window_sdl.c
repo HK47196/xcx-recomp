@@ -217,6 +217,12 @@ static void apply_settings(void) {
     if (mode_changed && mode != gfx_window_mode()) set_mode(mode);
 }
 
+int gfx_window_can_split(void) { return 0; }   // Wayland places no windows
+int gfx_window_monitor_at(int *x, int *y) { (void)x, (void)y; return 0; }
+void gfx_window_give_focus(void) {}
+void gfx_window_ask_focus(void) {}
+int gfx_window_other_half(void) { return 0; }
+
 void gfx_window_apply_settings(void) {
     if (g_win) post(EV_SETTINGS);
 }

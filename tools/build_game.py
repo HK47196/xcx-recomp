@@ -346,22 +346,21 @@ def vma_include():
 LLVM_LINK_LIBS = ['-lpsapi', '-lbcrypt', '-lwinhttp', '-lws2_32', '-luser32', '-lgdi32', '-ldwmapi', '-lwinmm', '-lvulkan-1', '-lSDL3', '-lopus',
                   '-l:libvpx.a', '-l:libzstd.a', '-l:libc++.a', '-l:libc++abi.a', '-l:libunwind.a', '-l:libwinpthread.a']
 DEFAULT_DEPS = ROOT / 'toolchain' / 'deps-mingw'
-# Runtime sources compiled per install, not in the library: romfs.c includes romfs_config.h, patches.c and ov_zstd.c
-# the patches.h of the player's game version (its patch page is the page after that version's main; ov_zstd.c's host
-# functions sit on it). The menu adapter reads the generated per-install capability header.
-INSTALL_SIDE = {'romfs.c', 'patches.c', 'ov_zstd.c', 'mod_menu_adapter.c'}
+# Runtime sources compiled per install, not in the library: romfs.c includes romfs_config.h, patches.c includes the
+# patches.h of the player's game build (its patch page is the page after main), and mod_menu_adapter.c reads the
+# generated per-install capability header.
+INSTALL_SIDE = {'romfs.c', 'patches.c', 'mod_menu_adapter.c'}
 LIB_NAME = 'libxcxrt.a'
 AR = UCRT / 'llvm-ar.exe' if WIN else on_path('llvm-ar')
 WINDRES = UCRT / 'windres.exe'   # runtime/xcx.rc: the manifest of xcx.exe
 TOOLCHAIN_BIN = None   # llvm-mingw bin directory, set by main() for --toolchain
 DEPS = None            # the deps directory of an llvm-mingw build
 # The game version the menu shows and default expected-xcx-<version>.json lookup.
-# XCX 2.0.0 (upd) emits rt_game_version = 0 while runtime references to the inherited 121/143 marker still exist.
 GAME_NAMES = {'upd': '2.0.0'}
 
 GiB = 1 << 30
-# Peak commit of one compile, 1.2.1 at -O1 (2026-10-20): 120-180 MiB per ~3 MiB chunk, 568 MiB for main_table.c
-# (295k-entry tables). 768 MiB leaves headroom for the largest file.
+# Peak commit of one compile at -O1: 120-180 MiB per ~3 MiB chunk, ~568 MiB for main_table.c.
+# 768 MiB leaves headroom for the largest file.
 JOB_MEM = 768 << 20
 MEM_BUDGET = 50 * GiB  # total for all compile jobs
 
@@ -507,7 +506,7 @@ def module_glue(layout, linked, hashes, paths, version):
     out += ['};', f'const int rt_exefs_sha256_count = {len(hashes)};', '']
     for name in ('exefs', 'romfs', 'profile'):
         out.append(f'const char rt_default_{name}[] = {c_string(paths[name].as_posix())};')
-    out += ['const int rt_game_version = 0;', f'const char rt_port_version[] = {c_string(port_version())};',
+    out += [f'const char rt_port_version[] = {c_string(port_version())};',
             f'const char rt_game_name[] = {c_string(GAME_NAMES.get(version, ""))};', '']
     return '\n'.join(out)
 

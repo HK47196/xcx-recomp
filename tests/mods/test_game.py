@@ -112,6 +112,24 @@ class GameEvents(unittest.TestCase):
                             " ['game.enemy.defeated']=function(e) host.log('row '..e.row..' seq '..e.seq) end}}\n")
         self.enable('gaps'); out=self.run_host('gap')
         self.assertIn('row 1 seq 1',out); self.assertIn('row 3 seq 3',out)
+    def test_answers(self):
+        # set in init and again on an event; a question the game doesn't ask is an error, and the fault ends its answers
+        self.package('lucky',"return {init=function() host.log('set '..tostring(host.answer.set('chest-bonus',3))..' '..tostring(host.has('host.answer.set'))"
+                             "..' '..tostring(host.has('answer.chest-bonus'))..' '..tostring(host.has('answer.weather'))) end, shutdown=function() end,\n"
+                             " events={['host.started']=function() end, ['game.enemy.defeated']=function(e) host.answer.set('chest-bonus',e.row) end}}\n")
+        self.package('wrong',"return {init=function() host.answer.set('chest-bonus',1) end, shutdown=function() end, events={['host.started']=function() end,\n"
+                             " ['game.enemy.defeated']=function(e) host.answer.set('weather',1) end}}\n")
+        self.enable('lucky','wrong'); out=self.run_host()
+        self.assertIn('set true true true false',out)
+        for s in ['game: lucky answers chest-bonus = 3','game: lucky answers chest-bonus = 2021','game: lucky answers chest-bonus = 2022']: self.assertIn(s,out)
+        self.assertIn('the game asks no such question',out)
+        self.assertNotIn('wrong answers weather',out)
+        self.assertLess(out.index('the game asks no such question'),out.index('game: wrong answers no more'))
+        self.assertLess(out.index('game: wrong answers no more'),out.index('game: lucky answers chest-bonus = 2022'))
+    def test_an_answer_is_a_whole_number_and_a_left_out_mod_has_none(self):
+        self.package('half',"return {init=function() host.answer.set('chest-bonus',1.5) end, shutdown=function() end, events={}}\n")
+        self.enable('half'); out=self.run_host()
+        self.assertIn('half error',out); self.assertNotIn('half answers chest-bonus',out)
     def test_has_and_limits(self):
         self.package('asks',"return {init=function() host.log('has '..tostring(host.has('game.enemy.defeated'))..' '..tostring(host.has('host.action.give'))"
                             "..' '..tostring(host.has('game.dragon.tamed'))..' '..tostring(host.has('host.teleport'))..' '..tostring(host.has('host.value'))"

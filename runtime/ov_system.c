@@ -134,18 +134,14 @@ static void ov_cpu_boost(Cpu *c) {
 static void ov_operation_mode(Cpu *c) { ret_x(c, ov_handheld() ? 0 : 1); }
 static void ov_performance_mode(Cpu *c) { ret_x(c, ov_handheld() ? 0 : 1); }
 
-// void SetFocusHandlingMode(FocusHandlingMode mode): the nnMain checkpoint of --boot
+// void SetFocusHandlingMode(FocusHandlingMode mode)
 static volatile int32_t focus_mode;
 static void ov_focus_mode(Cpu *c) {
     int64_t mode = (int32_t)arg_x(c, 0);
     if (mode < 0 || mode > 3) rt_fatal("nn::oe::SetFocusHandlingMode: unknown mode %lld", (long long)mode);
     plat_xchg32(&focus_mode, (int32_t)mode);
-    if (rt_config()->boot) {
-        rt_boot_event("checkpoint", c, "SetFocusHandlingMode");
-    } else {
-        char lr[96];
-        rt_log("oe: focus handling mode %lld from %s", (long long)mode, caller(c, lr, sizeof lr));
-    }
+    char lr[96];
+    rt_log("oe: focus handling mode %lld from %s", (long long)mode, caller(c, lr, sizeof lr));
 }
 
 // FocusState GetCurrentFocusState(): 1 in focus, 2 out of focus (nn::oe::FocusState). In focus until the window
@@ -382,7 +378,7 @@ static void ov_show_error(Cpu *c) {
 // ==== SDK-internal initialisation (services.c)
 static void ov_diag_startup(Cpu *c) { (void)c; rt_log("diag: host diagnostics"); }
 static void ov_aoc_initialize(Cpu *c) { (void)c; rt_log("aoc: %d add-on content present", fs_aoc_list(NULL, 0, 0)); }
-// The add-on content installed beside the RomFS (fs_host.c fs_aoc_list); XCX 1.4.3 and XCX list it.
+// The add-on content installed beside the RomFS (fs_host.c fs_aoc_list).
 // int ListAddOnContent(AddOnContentIndex *out, int offset, int count)
 static void ov_aoc_list(Cpu *c) {
     int offset = (int)arg_x(c, 1), count = (int)arg_x(c, 2);

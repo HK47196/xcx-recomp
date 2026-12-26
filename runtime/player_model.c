@@ -4,9 +4,9 @@
 // bytes are 0x010100000008 (its top two bytes, written later: HOLDER_TAG_MASK), and 96 bytes before the
 // controller's address a pointer to the request the model was built from. The request's first word is the vtable at
 // main+0x1c4a368 and its name is inline at +0x20: "myAvatar" for the player on foot, "cockpit_myAvatar" in a Skell's
-// cockpit, another name for a party member or a hired avatar. Each holder record sits 0xb28 bytes into a 4 KiB page of
-// the alias region, up to about 112 MiB after its controller or 50 MiB before it (docs/character-creator-beards.md,
-// "The field", has the distances measured). Nothing points from a controller to its holder, so a controller not known
+// cockpit, "uiavatar<number>" for the equipment screen's preview, another name for a party member or a hired avatar.
+// Each holder record sits 0xb28 bytes into a 4 KiB page of the alias region, up to about 112 MiB after its controller or
+// 50 MiB before it (docs/character-creator-beards.md, "The field", has the distances measured). Nothing points from a controller to its holder, so a controller not known
 // yet is looked for by reading that word of the mapped pages from NEAR_BELOW below it to NEAR_ABOVE above it
 // (mem_alias_runs: the memory lock is held for a few thousand pages at a time, so the game cannot unmap a page while it
 // is read, and never waits long). A holder farther away is not found: that model is not known, and keeps the game's own
@@ -38,6 +38,7 @@
 #define REQUEST_NAME 0x20
 #define NAME_BYTES 40
 #define PLAYER_NAME "myAvatar"             // in both of the player's request names
+#define PREVIEW_NAME "uiavatar"            // the equipment screen's previews: a number follows
 // A look reads from this far below the controller to this far above it. Over 20 map jumps on two Windows PCs every
 // holder sat between 12.5 MiB below and 112 MiB above its controller (the on-foot "myAvatar" up to 72 MiB above, the
 // cockpit copy's "cockpit_myAvatar" 37 to 84 MiB above); on Linux a third of the holders found below their controller
@@ -63,7 +64,7 @@
 #define UNKNOWN_KEEP_NS 100000000ull
 #define UNKNOWNS 16                        // controllers kept as not known, the oldest replaced first
 
-typedef struct { uint64_t ctl, holder, req, found; int players; } Holder;   // found: plat_now_ns of its look
+typedef struct { uint64_t ctl, holder, req, found; int players; } Holder;   // found: plat_now_ns of its look; players: the answer
 
 static Holder list[HOLDERS_MAX];          // under list_lock, sorted by ctl
 static int list_n;
@@ -78,8 +79,8 @@ static int by_ctl(const void *a, const void *b) {
     return x < y ? -1 : x > y;
 }
 
-// The request at req names the player's model (1) or another (0); -1 when req is not a request. A read that fails
-// instead of faulting: the request may sit outside the alias region.
+// Whose model the request at req names (PLAYER_MODEL_YES, _PREVIEW or _NO); -1 when req is not a request. A read that
+// fails instead of faulting: the request may sit outside the alias region.
 static int request_players(uint64_t req) {
     uint8_t buf[REQUEST_NAME + NAME_BYTES];
     uint64_t vtbl;
@@ -90,7 +91,8 @@ static int request_players(uint64_t req) {
     char name[NAME_BYTES + 1];
     memcpy(name, buf + REQUEST_NAME, NAME_BYTES);
     name[NAME_BYTES] = 0;
-    return strstr(name, PLAYER_NAME) != NULL;
+    if (strstr(name, PLAYER_NAME)) return PLAYER_MODEL_YES;
+    return strncmp(name, PREVIEW_NAME, strlen(PREVIEW_NAME)) ? PLAYER_MODEL_NO : PLAYER_MODEL_PREVIEW;
 }
 
 // The pages are read in address order and the requests only afterwards, so a crowd of other models' holders below the
@@ -271,7 +273,7 @@ PlayerModelCounts player_model_counts(void) {
     plat_mutex_lock(&list_lock);
     c.holders = (uint32_t)list_n;
     c.players = 0;
-    for (int i = 0; i < list_n; i++) c.players += (uint32_t)list[i].players;
+    for (int i = 0; i < list_n; i++) c.players += list[i].players == PLAYER_MODEL_YES;
     plat_mutex_unlock(&list_lock);
     return c;
 }

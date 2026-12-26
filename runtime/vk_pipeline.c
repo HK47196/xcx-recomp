@@ -47,6 +47,7 @@
 #include <string.h>
 
 #include "cfg.h"
+#include "coop_couch.h"
 #include "gfx.h"
 #include "host.h"
 #include "nvn_hmap.h"
@@ -1924,7 +1925,7 @@ static void rec_fill(KeyRec *r, const VkPipeState *s) {
 
 // A pipeline was built for a draw: queue its record for the file. Caller holds P.lock.
 static void keys_note(const VkPipeState *s) {
-    if (!A.on || !K.path[0]) return;
+    if (!A.on || !K.path[0] || coop_couch_guest()) return;   // two games never write one file: the second only reads
     static const uint8_t none[32];
     if (s->fs && !memcmp(gfx_shader_input_id(s->fs), none, 32)) return;   // the runtime's own shader (gfx_shader_own)
     KeyRec r;
@@ -1941,7 +1942,7 @@ static void keys_note(const VkPipeState *s) {
 
 // Appends the pending records (present thread or exit; never the render thread).
 static void keys_flush(void) {
-    if (!K.path[0]) return;
+    if (!K.path[0] || coop_couch_guest()) return;
     plat_mutex_lock(&K.io);
     plat_mutex_lock(&P.lock);
     KeyRec *r = K.pend;
@@ -2354,12 +2355,11 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
         if (wait_ms && !p->building) perf_count(PERF_CNT_PIPE_WAIT);
     }
     int wait = p && p->building && !pipe_load(p);
-    if (wait) P.stats.pending_skips++;
+    if (wait && pending) P.stats.pending_skips++;
     VkPipeline pipe = p ? pipe_load(p) : VK_NULL_HANDLE;
     plat_mutex_unlock(&P.lock);
-    if (wait) {
-        perf_count(PERF_CNT_PIPE_SKIP);
-        if (pending) *pending = 1;
+    if (wait) {   // without pending the caller only looks whether it is built, and draws something else (water)
+        if (pending) perf_count(PERF_CNT_PIPE_SKIP), *pending = 1;
         return VK_NULL_HANDLE;
     }
     if (!p) return VK_NULL_HANDLE;
@@ -3097,7 +3097,7 @@ void vk_pipeline_save(void) {
                    (unsigned long long)P.g.pre_used[LIB_FS], (unsigned long long)LB.cs_draw);
     }
     gfx_shader_record_flush(1);
-    if (!P.ready || !P.cache || !P.cache_path[0]) return;
+    if (!P.ready || !P.cache || !P.cache_path[0] || coop_couch_guest()) return;   // the first game's file
     // Not under P.lock: the driver synchronises P.cache, and holding P.lock through the copy and the file write (about
     // 60 ms on the 1.4.3 fight) stopped every pipeline lookup of the replay, a freeze at each 20 s autosave.
     plat_mutex_lock(&save_lock);

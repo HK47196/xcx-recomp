@@ -12,6 +12,7 @@ void ikb_mouse_take(int32_t *dx, int32_t *dy);   // raw mouse motion since the l
 void ikb_intent_mouse_take(int32_t *dx, int32_t *dy); // separate genuine relative-motion observation; never consumes gameplay motion
 void ikb_cursor_update(void);                 // what input_cursor_allowed says may have changed
 void ikb_menu_closed(void);                   // the menu closed: a capture that Esc gave up comes back
+void ikb_cursor_claim(void);                  // the player asked for the mouse: captured without a click first
 
 // ---- what input.c provides the back end
 int input_cursor_allowed(void);               // no text entry or menu open, the mouse camera on, input not disabled

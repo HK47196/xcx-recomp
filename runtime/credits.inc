@@ -21,9 +21,9 @@ CREDIT_COLLABORATOR("TechnoOerba", "Mods that work together: Nexus Mods installs
                     "tables, map pieces, file patches), and mods that add regions, enemies and collectibles of their own, "
                     "with the region mod guide. Simulated online and the Online modes. Draw distance (grass, objects, "
                     "crowds), ambient occlusion, bloom, depth of field, rain droplets, day and night, shader preparation, "
-                    "stick dead zones, battle results, battle spoils and battle music, and frame-rate fixes above 30 fps. Test "
-                    "hooks that let scripts drive the game: menus, warps, weather, time of day, game state and "
-                    "performance")
+                    "water reflections, stick dead zones, battle results, battle spoils and battle music, and "
+                    "frame-rate fixes above 30 fps. Test hooks that let scripts drive the game: menus, warps, "
+                    "weather, time of day, game state and performance")
 CREDIT_COLLABORATOR("WarpedEdge", "Co-op from its first working version, the co-op add-on, and Lua mod support with "
                     "hooks into the game's own Online and squad screens. The name entry and controller keyboard, button "
                     "icons and their styles, Data > Load in the F1 menu, hair sparkle fixes, and the character creator's hairstyles "

@@ -57,6 +57,7 @@ void rt_log(const char *fmt, ...) {
     printf("\n");
 }
 void rt_mods_shutdown(void) {}
+void coop_couch_plain(void) {}
 static int restart_started;
 int rt_restart_started(void) { return restart_started; }
 int rt_restart_claim(void) { return restart_started ? 0 : (restart_started = 1); }

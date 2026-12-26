@@ -28,7 +28,9 @@ leave the cell at the left, as it does in the game's own beard cell.
 ## The packed files
 
 `mustache.bc7` and `beard.bc7` hold the same pictures as BC7 blocks, the format of the game's icon sheets, so the program
-can copy them into those sheets without encoding anything. The PNGs are the source. Nothing reads the two files yet.
+can copy them into those sheets without encoding anything. The PNGs are the source. The program builds the two files in
+and shows them in the creator ([docs/character-creator-beards.md](../../docs/character-creator-beards.md), "The
+pictures"); after a change of them, build the program again.
 
 - Order: face by face (0 to 6), and in each face by style: 0 ("none") first, then 1 up, as the grid lists them. Picture
   `n` of face `f` is number `f * 5 + n` in `mustache.bc7` (35 pictures) and `f * 9 + n` in `beard.bc7` (63).

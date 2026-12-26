@@ -46,6 +46,7 @@
    | Bloom | `bloom` | your taste | no measurable cost (Off, Strong and Intense measured) |
    | Depth of field | `bokeh` | your taste | about 1 ms of GPU time and under 1 fps, any mode |
    | Camera rain droplets | `rain_droplets` | On (the default) | not measured on the Deck (the runs are in clear weather); Off only leaves draws out |
+   | Water reflections | `water_reflections` | your taste | measured on its own: holds the 40 fps limit at sea, at a lake and at a river; at that limit 0.4 to 0.9 ms of GPU time at the lake and the river, and *All water* about 1.5 ms at sea |
 
    ```ini
    [graphics]
@@ -73,7 +74,8 @@ GPU gets none.
 On 2026-11-27 and 2026-11-28 on a Steam Deck OLED (SteamOS 3.9.5, build 20261023.100; Mesa 26.2 RADV) with commit
 2fafc91 built as the release builds it, no mods and no `xcx.ini`: every setting is the device profile's except the
 ones named, and `vk_recorder` off except in its own section. The game ran in gamescope's headless backend at
-1280x800, with the screen off. The LCD model is not measured yet.
+1280x800, with the screen off. The LCD model was measured for water reflections only, at the end of
+[Graphics rows](#graphics-rows).
 
 Two places in clear daylight: an open field in Primordia and New Los Angeles' commercial district. Each value is the
 mean of three boots, over 1800 frames from about 40 s after the save loaded (45 s at 40 fps), after a warm-up boot for
@@ -159,6 +161,24 @@ and power are against the default:
 | Anisotropic filtering | 4x / 16x | -0.2 / -0.1 | | +0.5 / +0.7 ms |
 | Bloom | Off / Strong / Intense | within 0.6 | | none |
 
+**Water reflections** were measured at water instead, on 2026-12-23 on an OLED and an LCD Deck: the device profile's
+settings (which now turn `replay_async` and `vk_recorder` on), clear weather at noon, a development build without the
+profile-guided optimization, one boot per Deck and limit that switches the row while the game runs, three rounds of
+10 s per value. With `fps_limit` 144, above what these views average, so that a cost shows as frames (OLED / LCD):
+
+| View | Off | Lakes and rivers | All water |
+|---|---|---|---|
+| Open sea, camera nearly level | 125 / 116 fps | 121 / 114 fps | 114 / 108 fps |
+| Open sea, camera pitched down | 136 / 128 fps | 135 / 126 fps | 119 / 114 fps |
+| Biahno Lake | 89 / 84 fps | 87 / 81 fps | 87 / 82 fps |
+| Biahno River | 81 / 77 fps | 80 / 75 fps | 79 / 77 fps |
+
+At the lake and the river the rounds of one value differ by up to 5 fps, so the two steps can't be told apart there.
+
+At the profile's 40 fps limit every view held 40.0 fps at every value on both Decks. There *All water* took about
+1.5 ms more GPU time at sea, and either value 0.4 to 0.9 ms more at the lake and the river. APU power moved by less than
+1 W.
+
 ### The device profile's settings, `replay_async` off
 
 A separate run from the table above, so the same settings read 37.5 rather than 37.6 and 33.4 rather than 33.3.
@@ -230,7 +250,7 @@ variants). If it ran that way, run `xcx --warm-shaders` once after turning them 
    named.
 2. A long session on battery in Game Mode: the frame rate and temperatures after half an hour, and the battery drain.
    The overlay's full panel shows the APU's power, temperature and graphics clock (from amdgpu's hwmon files).
-3. An LCD Deck's numbers in the places above.
+3. An LCD Deck's numbers in the open field and in New Los Angeles.
 4. LCD or OLED, the SteamOS version (Settings > System, or `/etc/os-release`), and the game update.
 5. Anything that looks stretched or cut off: the game draws 16:9 only, so the profile keeps black bars above and
    below; `picture_fit = stretch` fills the screen instead.

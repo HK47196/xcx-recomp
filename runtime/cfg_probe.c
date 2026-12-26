@@ -28,7 +28,7 @@ int probe_cfg(void) {
         "; another comment\r\n"
         "[frame rate]\r\n"
         "  fps60 = 0  \r\n"
-        "Realtime=0\r\n"
+        "Fps_Unlock=0\r\n"
         "[Display]\r\n"
         "GPU_name = \"My GPU 1\"\r\n"
         "XCX_Locale = de-DE\r\n"
@@ -40,15 +40,17 @@ int probe_cfg(void) {
         "last = no newline at the end";
     plat_setenv("XCX_LOCALE", NULL);
     plat_setenv("XCX_FPS60", NULL);
+    plat_setenv("XCX_FPS_UNLOCK", NULL);
+    plat_setenv("XCX_CUTSCENE_30", NULL);
     CHECK(plat_file_write(path, ini, sizeof ini - 1), "write the probe ini");
     CHECK(cfg_load(path) == 1, "load the probe ini");
     CHECK(EQ(cfg_get("XCX_FPS60"), "0"), "value read, whitespace trimmed, lower-case key");
-    CHECK(EQ(cfg_get("XCX_REALTIME"), "0"), "key without spaces, mixed case");
+    CHECK(EQ(cfg_get("XCX_FPS_UNLOCK"), "0"), "key without spaces, mixed case");
     CHECK(EQ(cfg_get("XCX_GPU_NAME"), "My GPU 1"), "quoted value, section ignored");
     CHECK(EQ(cfg_get("XCX_LOCALE"), "de-DE"), "XCX_ prefix accepted in the file");
     CHECK(cfg_get("XCX_LANG") == NULL, "empty value is unset");
     CHECK(EQ(cfg_get("XCX_TRACE"), "b"), "later line wins");
-    CHECK(cfg_get("XCX_CLOTH_REALTIME") == NULL, "absent key is NULL");
+    CHECK(cfg_get("XCX_CUTSCENE_30") == NULL, "absent key is NULL");
     CHECK(cfg_get("XCX_comment") == NULL, "comment is not a key");
     CHECK(EQ(cfg_get("XCX_NO_SUCH_SETTING"), "1"), "unknown key is still readable");
     plat_setenv("XCX_FPS60", "1");

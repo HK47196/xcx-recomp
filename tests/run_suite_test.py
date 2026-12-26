@@ -5,7 +5,9 @@ launcher (a failed maker skips the units that start from its state), judges and 
     python tests/run_suite_test.py
 """
 import json
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -63,6 +65,20 @@ class UnitFields(unittest.TestCase):
 
     def test_new_game_is_not_a_state_to_make(self):
         self.refused('empty profile', makes='new-game')
+
+    def test_prepare_and_inputs(self):
+        self.refused('prepare must be a function', prepare='x')
+        self.refused('no prepare', env={'XCX_DEV_STATE': '{prepared}/state.txt'})
+        self.refused('input tools/nothing-here not found', inputs=['tools/nothing-here'])
+        self.refused('outside the repository', inputs=[str(ROOT.parent)])
+        self.refused('inputs must be a list', inputs='tools/input')
+        for bad in (None, 3, ''):
+            self.refused('inputs must be a list of paths', inputs=[bad])
+        u = unit(inputs=['tools/run_suite.py', 'tools/suites'])
+        files = rs.input_files(u.inputs)
+        self.assertEqual(files[0], ROOT / 'tools' / 'run_suite.py')
+        self.assertTrue(all('__pycache__' not in f.parts for f in files))
+        self.assertIn(ROOT / 'tools' / 'suites' / 'smoke.py', files)
 
     def test_defaults(self):
         u = unit()
@@ -134,6 +150,77 @@ class LoadSuites(unittest.TestCase):
         self.write('a.py', 'UNITS = [dict(name="m", plan="x\\ny\\n"), dict(name="m", plan="x\\ny\\n")]\n')
         _, _, errors = rs.load_suites(self.dir)
         self.assertIn('used twice', errors[0])
+
+
+class PrepareAndInputs(unittest.TestCase):
+    """The two fields through real suite files, in a small copy of the repository."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        (self.root / 'tools' / 'suites').mkdir(parents=True)
+        shutil.copytree(ROOT / 'tools' / 'input', self.root / 'tools' / 'input')
+        for name in ('run_suite.py', 'run_game.py'):
+            shutil.copyfile(ROOT / 'tools' / name, self.root / 'tools' / name)
+
+    def suite(self, name, text):
+        (self.root / 'tools' / 'suites' / name).write_text(text, encoding='utf-8')
+
+    def test_an_input_that_changes_makes_the_unit_and_its_state_run_again(self):
+        data = self.root / 'data'
+        data.mkdir()
+        (data / 'a.txt').write_text('1')
+        self.suite('s.py', "UNITS = [dict(name='u', plan='nomenu\\n', start='new-game', makes='st', inputs=['data'])]\n")
+        with unittest.mock.patch.object(rs, 'ROOT', self.root):
+            def load():
+                suites, _, errors = rs.load_suites(self.root / 'tools' / 'suites')
+                self.assertEqual(errors, [])
+                return suites
+            u = load()[0].units[0]
+            passed = ({u.id: {'result': 'pass', 'unit_hash': u.hash}}, {u.id: {'result': 'pass', 'unit_hash': u.hash}})
+            self.assertEqual(rs.pick(load(), 'core', ('', []), passed), [])
+            (data / 'a.txt').write_text('2')
+            self.assertEqual([(p.id, why) for p, why in rs.pick(load(), 'core', ('', []), passed)],
+                             [('s/u', 'it changed since its last pass')])
+            changed = load()[0].units[0].hash
+            self.assertNotEqual(changed, u.hash)
+            (data / 'b.txt').write_text('')   # a new file counts too
+            self.assertNotEqual(load()[0].units[0].hash, changed)
+
+    def test_an_input_that_cannot_be_read(self):
+        (self.root / 'a.bin').write_bytes(b'1')
+        self.suite('s.py', "UNITS = [dict(name='u', plan='nomenu\\n', inputs=['a.bin'])]\n")
+        read = Path.read_bytes
+
+        def refuse(path):
+            if path.name == 'a.bin':
+                raise PermissionError(13, 'Permission denied')
+            return read(path)
+        with unittest.mock.patch.object(rs, 'ROOT', self.root), unittest.mock.patch.object(Path, 'read_bytes', refuse):
+            errors = rs.load_suites(self.root / 'tools' / 'suites')[2]
+        self.assertEqual(len(errors), 1)
+        self.assertIn('s/u: input a.bin: Permission denied', errors[0])
+
+    def test_two_units_never_share_a_folder(self):
+        one = "UNITS = [dict(name='%s', plan='nomenu\\n')]\n"
+        self.suite('a.py', one % 'b-c')
+        self.suite('a-b.py', one % 'c')
+        errors = rs.load_suites(self.root / 'tools' / 'suites')[2]
+        self.assertEqual(len(errors), 1)
+        self.assertIn('run folder a-b-c', errors[0])
+
+    def test_skip_from_the_command_line(self):
+        """The runner started as a script: the Skip a suite imports is the one it catches."""
+        self.suite('s.py', "from run_suite import Skip\n\n\ndef prepare(folder, exe_dir):\n    raise Skip('not here')\n\n\n"
+                           "UNITS = [dict(name='u', plan='nomenu\\n', prepare=prepare)]\n")
+        game = self.root / 'game'
+        game.mkdir()
+        for name in ('xcx.exe', 'xcx'):
+            (game / name).write_bytes(b'x')
+        r = subprocess.run([sys.executable, str(self.root / 'tools' / 'run_suite.py'), str(game), 's/u'],
+                           capture_output=True, text=True, cwd=self.root)
+        self.assertIn('skip s/u: not here', r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 1)
 
 
 class Picking(unittest.TestCase):
@@ -392,6 +479,61 @@ class Running(unittest.TestCase):
         res = r.run([(loop, '')], progress=lambda m: None)
         self.assertEqual(res['s/loop']['result'], 'skip')
 
+    def test_prepare_writes_into_its_own_folder_before_the_game_starts(self):
+        seen = []
+
+        def prepare(folder, exe_dir):
+            seen.append((folder, exe_dir, folder.is_dir(), list(folder.iterdir())))
+            (folder / 'state.txt').write_text('scenario=1\n')
+        u = unit(self.s, name='prep', prepare=prepare, env={'XCX_DEV_STATE': '{prepared}/state.txt'})
+        r = self.runner({})
+        res = r.run([(u, '')], progress=lambda m: None)
+        self.assertEqual(res['s/prep']['result'], 'pass')
+        folder, exe, was_dir, files = seen[0]
+        self.assertEqual((folder, exe, was_dir, files), (self.out / 'prepared' / 's-prep', Path('B'), True, []))
+        args, _ = rs.run_args(u, Path('B'), self.out, None)
+        self.assertIn(f'XCX_DEV_STATE={folder}/state.txt', args)
+
+    def test_prepare_starts_with_an_empty_folder(self):
+        old = self.out / 'prepared' / 's-prep'
+        old.mkdir(parents=True)
+        (old / 'left.txt').write_text('an earlier run')
+        seen = []
+        u = unit(self.s, name='prep', prepare=lambda folder, exe_dir: seen.extend([folder, list(folder.iterdir())]))
+        self.runner({}).run([(u, '')], progress=lambda m: None)
+        self.assertEqual(seen, [old, []])
+
+    def test_an_error_in_prepare_fails_its_unit_only(self):
+        def broken(folder, exe_dir):
+            raise ValueError('no such chapter')
+        a = unit(self.s, name='a', prepare=broken)
+        res = self.runner({}).run([(a, ''), (self.plain, '')], progress=lambda m: None)
+        self.assertEqual((res['s/a']['result'], res['s/a']['note']), ('fail', 'prepare: ValueError: no such chapter'))
+        self.assertEqual(res['s/plain']['result'], 'pass')
+        # the folder itself: a file is where it should go
+        (self.out / 'prepared').rename(self.out / 'moved')
+        (self.out / 'prepared').write_text('')
+        res = self.runner({}).run([(a, ''), (self.plain, '')], progress=lambda m: None)
+        self.assertEqual((res['s/a']['result'], res['s/plain']['result']), ('fail', 'pass'))
+        self.assertNotIn('no such chapter', res['s/a']['note'])
+
+    def test_prepare_skip_and_refusal(self):
+        def skip(folder, exe_dir):
+            raise rs.Skip('needs a newer Python')
+
+        def refuse(folder, exe_dir):
+            raise SystemExit('no chapter 99')
+        a = unit(self.s, name='a', prepare=skip, makes='st2')
+        b = unit(self.s, name='b', start='st2')
+        c = unit(self.s, name='c', prepare=refuse)
+        r = self.runner({})
+        res = r.run([(a, ''), (b, ''), (c, '')], progress=lambda m: None)
+        self.assertEqual((res['s/a']['result'], res['s/a']['note']), ('skip', 'needs a newer Python'))
+        self.assertEqual((res['s/b']['result'], res['s/b']['note']),
+                         ('skip', 'its start state st2 was not made (s/a was skipped)'))
+        self.assertEqual((res['s/c']['result'], res['s/c']['note']), ('fail', 'prepare: no chapter 99'))
+        self.assertEqual(self.started, [])
+
     def test_broken_judge_fails_the_suite_not_the_run(self):
         self.s.judge = lambda runs: 1 / 0
         r = self.runner({'s-make': 0})
@@ -508,13 +650,13 @@ class OurSuites(unittest.TestCase):
         s = stick_cal.read_step([
             'menu: test step 2/10 drift-walk: x', 'menu: test hook: frame 9: Calibrate',
             'menu: stick centers calibrated over 30 samples: left 8000,0, right none (inside the deadzone)',
-            'menu: test hook: calibration ended: calibrated', 'menu: test hook: Clear stick calibration shown',
+            'menu: test hook: calibration ended: calibrated', 'menu: test hook: Clear stick calibration usable',
             'menu: test probe back: pad 1 raw 3000,0,-20,15 shaped 2900,0,0,0',
             'menu: test step 2/10 drift-walk: done: stick_center_l=8000,0 stick_center_r=none'])
-        self.assertEqual(s['cals'], [dict(end='calibrated', left='8000,0', right='none', n=30, clear='shown')])
+        self.assertEqual(s['cals'], [dict(end='calibrated', left='8000,0', right='none', n=30, clear='usable')])
         self.assertEqual(s['probes']['back']['lx'], 2900)
         self.assertEqual(s['done'], ('8000,0', 'none'))
-        c = dict(cal=[stick_cal.cal('calibrated', '8000,0', 'none', 'shown')], probe={'back': ['lx>0', 'pad=1']},
+        c = dict(cal=[stick_cal.cal('calibrated', '8000,0', 'none', 'usable')], probe={'back': ['lx>0', 'pad=1']},
                  final=('8000,0', 'none'))
         self.assertEqual(stick_cal.check_case('drift-walk', c, s, self.dir), [])
         c['probe'] = {'back': ['lx=0']}
@@ -525,10 +667,10 @@ class OurSuites(unittest.TestCase):
         import stick_cal
         run = self.dir / 'edges'
         run.mkdir()
-        log = ['input: gamepad "XCX fake pad"', 'menu: test hook: Clear stick calibration hidden']
+        log = ['input: gamepad "XCX fake pad"', 'menu: test hook: Clear stick calibration grayed']
         for n in stick_cal.UNIT_CASES['edges']:
             log.append(f'menu: test step 1/1 {n}: x')
-            if n == 'edge-nopad':   # no Clear line in this step: it stays hidden from before
+            if n == 'edge-nopad':   # no Clear line in this step: it stays grayed from before
                 log += ['menu: test hook: frame 1: Calibrate', 'menu: test hook: calibration ended: no pad',
                         'menu: test probe back: pad 1 raw 0,0,0,0 shaped 0,0,0,0']
         (run / 'xcx.log').write_text('\n'.join(log) + '\n', encoding='utf-8')

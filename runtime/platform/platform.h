@@ -230,11 +230,12 @@ void plat_mem_fault_hook(int (*fn)(uint64_t addr));
 // replaces this process with it (Linux). Environment changes made before the call are passed on.
 _Noreturn void plat_reexec(void);
 // Starts another copy of this program (this executable's own path, the same arguments) and returns at once, this
-// process going on; 1 when it started. The copy gets this process's environment with set ("NAME=value", or NULL)
-// added and the names in drop (NULL-terminated, or NULL) removed, built for the copy alone: this process's own
-// environment isn't changed, so threads reading it meanwhile see nothing move. It inherits no handles or descriptors.
+// process going on; 1 when it started. The copy gets this process's environment with set ("NAME=value" each,
+// NULL-terminated, or NULL) added and the names in drop (NULL-terminated, or NULL) removed, built for the copy
+// alone: this process's own environment isn't changed, so threads reading it meanwhile see nothing move. It inherits no
+// handles or descriptors.
 // For a restart: the copy waits for this process to end (plat_wait_process_exit) before it does anything.
-int plat_start_copy(const char *set, const char *const *drop);
+int plat_start_copy(const char *const *set, const char *const *drop);
 // Waits up to ms for process pid to end; 1 when it has (or there is no such process), 0 when it still runs.
 int plat_wait_process_exit(uint32_t pid, uint32_t ms);
 // When process pid was started, in seconds since 1970 (UTC); -1 when no such process runs. A process id is reused soon

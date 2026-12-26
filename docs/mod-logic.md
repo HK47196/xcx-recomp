@@ -1,4 +1,4 @@
-# Mod logic: game events, actions and rules
+# Mod logic: game events, actions, rules and answers
 
 A mod can react to what happens in the game without slowing it down. The game never waits for a mod: it fires an
 event, and carries out the actions mods ask for at one safe point a frame. A mod reacts in one of two ways:
@@ -9,13 +9,18 @@ event, and carries out the actions mods ask for at one safe point a frame. A mod
   events on the mod thread, soon after they happen and in the order they happened (later while a save loads), and
   asks for the same actions. For what rules can't say (a loop over a list, state richer than numbers).
 
+Either way a mod can also answer a question the game asks ([Answers](#answers)): how much better the chests of
+defeated enemies should be right now, for example. The game reads an answer the mod gave ahead of time, so it waits here
+no more than anywhere else.
+
 What a mod may rely on, and what it may not, is in [lua-mods.md](lua-mods.md), "What a mod may rely on".
 
-Code: `runtime/mod_events.c` (events and the action queue), `runtime/mod_rules.c` (rules), `runtime/game_watch.c`
+Code: `runtime/mod_events.c` (events and the action queue), `runtime/mod_rules.c` (rules and answers), `runtime/chest_roll.c`
+(the chest rank roll, which asks for an answer), `runtime/game_watch.c`
 (fast travel, party wipe, zone moves, coming into New LA and a defeat's family, noticed while a mod listens),
 `runtime/game_field.c` (the defeat report and the field's HUD state), `runtime/mod_game.c` (the Lua side). Tests:
 `tests/mod_events_test.py`,
-`tests/mod_rules_test.py`, `tests/game_watch_test.py`, `tests/game_field_test.py`, `tests/mods/test_game.py`.
+`tests/mod_rules_test.py`, `tests/chest_roll_test.py`, `tests/game_watch_test.py`, `tests/game_field_test.py`, `tests/mods/test_game.py`.
 
 ## Events
 
@@ -111,8 +116,8 @@ in order. A rule has no loop and runs no other rule, so an event costs at most i
   toast names an entry of `"texts"`; `{n}` in it is the operand. The text is picked by the game's language: the exact
   code, then the language without its region, then `en`, then the first given. Each text has at least one language; each is UTF-8 without control characters, of 1 to 95 bytes
   with each `{n}` counted as 10 (the longest number), so a toast is never cut.
-- **Shared or local**: `set`, `add`, `sub`, `flag` and `give` change what two games in co-op must agree on (shared);
-  `toast` stays in the game that shows it (local). A mod whose rules only toast may say `"coop": "local"`
+- **Shared or local**: `set`, `add`, `sub`, `flag`, `give` and answers change what two games in co-op must agree on
+  (shared); `toast` stays in the game that shows it (local). A mod whose rules only toast may say `"coop": "local"`
   ([lua-mods.md](lua-mods.md)); one with any shared action should be `"shared"`, the default (nothing checks it yet).
 - A Lua package with the same id reads the values with `host.value(name)` ([lua-mods.md](lua-mods.md)).
 - **Later additions** to rules (an event, a condition, an action) each come with a capability name of their own,
@@ -120,8 +125,8 @@ in order. A rule has no loop and runs no other rule, so an event costs at most i
   lists it in `"requires"`, so an older build leaves the mod out whole instead of failing its rules. Without it, an
   older build fails the rules and says which event or action it lacks.
 
-Limits (this build's): 64 rules, 8 conditions and 8 actions a rule, 32 values, 16 texts of up to 95 bytes in up to 10 languages, 16
-flags of up to 95 bytes; every enabled game-file mod (32) may carry rules. On a game build without the event hooks
+Limits (this build's): 64 rules, 8 conditions and 8 actions a rule, 32 values, 8 tables of 32 rows, 16 texts of up to 95 bytes in up to 10 languages, 16
+flags of up to 95 bytes, 128 answers of scripts; every enabled game-file mod (32) may carry rules. On a game build without the event hooks
 the rules load but no event fires.
 
 The rules are the mod's by its `mod.json` `"id"`, as the mod state counts it: their kept values and flags are that
@@ -140,6 +145,55 @@ The rules listen only to the events a loaded mod's rules name (and `save.loaded`
 stays idle; an event a mod's rules once named stays listened to until the next start, even after that mod is turned
 off. A flag a rule names is read from the mod state at most once an event, and a kept value is written there once an
 event, only when it changed.
+
+## Answers
+
+Some things the game decides at one moment, with no time to ask a mod: it asks for a number and goes on. A mod gives
+its number ahead of time, and the answers of all mods are added up.
+
+| Question | The number | Limit |
+|---|---|---|
+| `chest-bonus` | percentage points added to the chance of each rank a defeated enemy's chest can have | 30, all mods together |
+
+`chest-bonus` is asked each time the game rolls the rank of a chest a defeated enemy leaves (an enemy can leave several).
+The game rolls as it always does, with the points on top of the bonus the roll already has: a rank the enemy can't drop
+stays at 0, and no chance goes past 100. A chest that is already on the ground keeps its rank.
+
+A mod answers in its rules, with one of its values as it is or through a table:
+
+```json
+"logic": {
+  "values":  {"kind": {}, "chain": {"max": 999}},
+  "tables":  {"levels": [[0, 0], [5, 5], [10, 10], [20, 15], [35, 20]]},
+  "answers": {"chest-bonus": {"from": "chain", "through": "levels"}},
+  "rules": [
+    {"on": "enemy.defeated", "if": ["chain > 0", "kind == event.kind"], "do": ["add chain 1"],
+     "else": ["set kind event.kind", "set chain 1"]},
+    {"on": ["party.wiped", "fast.traveled", "zone.moved", "city.entered"], "do": ["set chain 0"]}
+  ]
+}
+```
+
+- **Tables** turn a value into another number. Each row is `[from, answer]`: the first starts at 0, each `from` is higher
+  than the one before, and a value gets the answer of the last row it reaches. Here a chain of 5 to 9 gives 5, and 35 or
+  more gives 20. A table's name follows the rules of a value's.
+- **The answer follows the value.** The rules of a defeat run before the game rolls that enemy's chests, so the defeat
+  that makes a chain 5 already has the better chests.
+- **`"requires": ["mod-rules", "answer-chest-bonus"]`** in the `mod.json` keeps the mod whole: each question comes with a
+  capability of its own, on where the game asks it (the 2.0.0 update). A build without it leaves the mod out. Without the
+  line, a build that knows rules but no answers leaves all of the mod's rules out and logs the part it doesn't know; a
+  build older than rules (0.2) ignores them without a word.
+- **A Lua mod** answers with `host.answer.set(question, number)` ([lua-mods.md](lua-mods.md)). It runs a moment after the
+  event, so that enemy's chests may be rolled with its answer from before. Where the exact defeat matters, use rules.
+- **A mod that is off answers nothing.** Its number is out of the sum as soon as it is switched off in the Mods tab, its
+  rules break, or its script stops with an error. A Lua mod that isn't in the list of game-file mods
+  (`romfs-enabled.txt`) is the exception: it runs, and answers, until the next start. With no mod answering, the game rolls exactly as it does without mods.
+- **After a load** the rules answer with the new save's values, as soon as those are in place, never with the last save's.
+  A script's answer stands until the script changes it.
+- **In co-op** a mod's answer changes only the rolls of the game it runs in.
+
+`examples/mods/kill-chain-rules/mod.json` is the mod above with notices: Kill Chain in its simplest form, with no counter on
+the screen. Copy its folder into `mods/` and turn on `kill-chain-rules` in the Mods tab. A mod of rules alone needs no `romfs` folder.
 
 ## What it costs
 
@@ -160,7 +214,7 @@ Per `enemy.defeated`, on the thread that fired it:
 | | Desktop | Steam Deck |
 |---|---|---|
 | no mod listening | 3 ns | 10 ns |
-| a chain of defeats as rules (the 2 rules of the streak above) | 20 ns | 60 ns |
+| a chain of defeats as rules (the 2 rules above, without the answer) | 20 ns | 60 ns |
 | one mod of 64 rules, each with 8 conditions and 8 actions | 2.1 us | 5.7 us |
 | 16 such mods | 34 us | 85-92 us |
 | the most a build takes: 32 such mods | 84-90 us | 190-206 us |
@@ -173,6 +227,9 @@ the mod state: a short lock in `runtime/mod_state.c` each, and a search of that 
 
 The costliest frame is a give: each item added is a call of the game's own add, so a frame that adds its 8 took
 0.13-0.23 ms on a desktop in the game (0.5 ms for the first give after a start).
+
+A question costs the game one read of a number (about 1 ns), a few times per defeated enemy. While a mod's rules answer, each
+event also adds the answers up, and each frame checks whether a save was loaded.
 
 A Lua handler runs on the mod thread, never the game's: a typical one (a count, a table lookup, an action) takes
 3.2 us per event on the Deck, with the mod's memory at 33 KiB of its 1 MiB. In the game a desktop's handler ran
@@ -205,6 +262,6 @@ half is left out, and its script then hears no game event (the log says why). Ra
 
 ## Test keys
 
-- `XCX_MOD_EVENTS_TEST` (`docs/testing.md`): `log` logs every event, and how long each took to reach the Lua
-  handlers that heard it; `toast` also queues a toast on each defeat; `item:<type>:<id>` also gives one of that item at
+- `XCX_MOD_EVENTS_TEST` (`docs/testing.md`): `log` logs every event, how long each took to reach the Lua
+  handlers that heard it, and every chest roll with the mods' part in it; `toast` also queues a toast on each defeat; `item:<type>:<id>` also gives one of that item at
   the first defeat.

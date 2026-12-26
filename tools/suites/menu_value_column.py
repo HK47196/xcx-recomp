@@ -17,6 +17,8 @@ import re
 from run_suite import log_lines, step_lines
 
 TABS = ['display', 'graphics', 'game', 'sound', 'controls', 'advanced', 'cheats']
+# the Controls tab's two device pages (runtime/ui/menu.cpp ctl_pad_page, ctl_keys_page): a row of each, which opens it
+DEVICE_PAGES = {'controls_pad': 'XCX_PAD_LAYOUT', 'controls_keys': 'XCX_MOUSE_SENS'}
 SIZES = {'column': ('2560x1440', 'smoke'), 'r1080': ('1920x1080', 'core'), 'r720': ('1280x720', 'core'),
          'deck': ('1280x800', 'core')}
 LONG_BASE = 'NVIDIA GeForce RTX 4090 Laptop GPU with Max-Q Design and a Much Longer Board Name Here'
@@ -30,6 +32,9 @@ def tabs_plan(lang):
     p = [f'set XCX_MENU_LANG={lang}', 'tab sound', 'wait 10']
     for t in TABS:
         p += [f'tab {t}', 'wait 12', f'shot {t}-{lang}']
+        if t == 'controls':
+            for page, row in DEVICE_PAGES.items():
+                p += [f'focus {row}', 'wait 12', f'shot {page}-{lang}']
     return p
 
 
@@ -121,7 +126,7 @@ def check_tabs(lines):
                 f.append(f"{page}: {r['key']}'s label cut at {r['label_size']} % (cut only at 75 %)")
             if r['label_width'] > r['label_room'] + 0.5:
                 f.append(f"{page}: {r['key']}'s label is {r['label_width']} px in {r['label_room']} px of room")
-    f += [f'no rows logged for the {t} tab' for t in TABS if t not in seen]
+    f += [f'no rows logged for the {t} page' for t in [*TABS, *DEVICE_PAGES] if t not in seen]
     return list(dict.fromkeys(f))
 
 

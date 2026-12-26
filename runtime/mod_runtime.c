@@ -75,6 +75,8 @@ static void retire_native(ModState *m) {
 }
 static const char *phase_names[]={"state","setup","load","chunk","descriptor","init","event","shutdown","close","settings","action","provider","game"};
 static ModState *owner(lua_State *L) { return *(ModState **)lua_getextraspace(L); }
+// A mod that faulted: what it registered goes, and the game's questions are answered without it.
+static void stopped(ModState *m) { m->failed=1; mod_game_answers_drop(m->package->id); retire_native(m); }
 static void message(ModState *m,const char *kind,const char *s,size_t n) {
     char line[512];
     int at=snprintf(line,sizeof line,"mods: %s %s %s: ",m->package->id,kind,phase_names[m->phase]);
@@ -83,7 +85,7 @@ static void message(ModState *m,const char *kind,const char *s,size_t n) {
     line[at]=0; m->runtime->log(line);
     if(!strcmp(kind,"error")) {m->view.status=MOD_FAULTED;snprintf(m->view.diagnostic,sizeof m->view.diagnostic,"%s",line);mod_ui_publish(&m->view);}
 }
-static void fail(ModState *m,const char *s) { message(m,"error",s,strlen(s)); m->failed=1; m->game_fault|=m->phase==12; retire_native(m); }
+static void fail(ModState *m,const char *s) { message(m,"error",s,strlen(s)); m->game_fault|=m->phase==12; stopped(m); }
 static void *allocate(void *context,void *ptr,size_t old,size_t n) {
     ModState *m=context; Allocation *block=ptr?(Allocation *)ptr-1:NULL;
     size_t capacity=block?block->capacity:0; (void)old;
@@ -156,7 +158,7 @@ static int provider_status(lua_State *L);
 static int provider_submit(lua_State *L);
 static int ui_status(lua_State *L);
 static int ui_enable(lua_State *L);
-static void newer_note(ModState *m);static int flag_get(lua_State *L);static int value_get(lua_State *L);static int host_has(lua_State *L);static void push_limits(lua_State *L);static int action_flag(lua_State *L);static int action_give(lua_State *L);static int action_toast(lua_State *L);
+static void newer_note(ModState *m);static int flag_get(lua_State *L);static int value_get(lua_State *L);static int host_has(lua_State *L);static void push_limits(lua_State *L);static int answer_set(lua_State *L);static int action_flag(lua_State *L);static int action_give(lua_State *L);static int action_toast(lua_State *L);
 static void sync_view(ModState *m) {
     ModServiceView v;mod_provider_view(m->runtime->providers,(uint64_t)(m->package-m->runtime->plan->mods)+1,&v);
     m->view.provider_available=v.available;m->view.provider_pending=v.pending;snprintf(m->view.provider_note,sizeof m->view.provider_note,"%s",v.text);
@@ -187,6 +189,7 @@ static int setup(lua_State *L) {
     lua_newtable(L);lua_pushcfunction(L,native_ui_report);lua_setfield(L,-2,"report");lua_pushcfunction(L,native_ui_details_status);lua_setfield(L,-2,"details_status");lua_pushcfunction(L,native_ui_toast);lua_setfield(L,-2,"toast");lua_setfield(L,-2,"native_ui");
     lua_newtable(L);lua_pushcfunction(L,online_register_addon);lua_setfield(L,-2,"register_addon");lua_setfield(L,-2,"online");
     if(owner(L)->package->api>=2){ // api=2: actions on the game, all checked and queued (mod_game.h), and the package's own flags
+        lua_newtable(L);lua_pushcfunction(L,answer_set);lua_setfield(L,-2,"set");lua_setfield(L,-2,"answer");
         lua_newtable(L);lua_pushcfunction(L,action_flag);lua_setfield(L,-2,"flag");lua_pushcfunction(L,action_give);lua_setfield(L,-2,"give");lua_pushcfunction(L,action_toast);lua_setfield(L,-2,"toast");lua_setfield(L,-2,"action");
         lua_pushcfunction(L,flag_get);lua_setfield(L,-2,"flag");lua_pushcfunction(L,value_get);lua_setfield(L,-2,"value");
         lua_pushcfunction(L,host_has);lua_setfield(L,-2,"has");push_limits(L);lua_setfield(L,-2,"limits");
@@ -267,7 +270,7 @@ static int call(ModState *m,lua_CFunction fn,int args,int results,int phase) {
     if (m->cut) { m->cut=0; if (status!=LUA_OK) lua_pop(m->L,1); else if (results) lua_pop(m->L,results); budget_cut(m); return 0; }
     if (status!=LUA_OK) {
         size_t n=0; const char *s=lua_type(m->L,-1)==LUA_TSTRING?lua_tolstring(m->L,-1,&n):NULL;
-        message(m,"error",s?s:"non-string error",s?n:16); m->failed=1; m->game_fault|=phase==12; lua_pop(m->L,1); retire_native(m);
+        message(m,"error",s?s:"non-string error",s?n:16); m->game_fault|=phase==12; lua_pop(m->L,1); stopped(m);
     }
 #ifdef XCX_MOD_TESTING
     char line[160]; snprintf(line,sizeof line,"alloc %s %s attempts=%zu denied=%zu",m->package->id,phase_names[phase],m->attempts,m->denied); m->runtime->log(line);
@@ -405,7 +408,7 @@ static int author_take(ModRuntime *rt,ModGameEvent *e) {
 // kept something only in Lua variables finds it gone; flags, rules values and settings stay.
 static void restart_state(ModRuntime *rt,ModState *m) {
     if (!m->initialized || m->failed || !m->L || m->package->api<2) return;
-    lua_close(m->L); m->L=NULL;
+    lua_close(m->L); m->L=NULL; mod_game_answers_drop(m->package->id);
     for (int r=0;r<6;++r) m->refs[r]=LUA_NOREF;
     for (int r=0;r<MOD_GAME_KINDS;++r) m->game_refs[r]=LUA_NOREF;
     m->needs[0]=0; m->L=lua_newstate(allocate,m,0);
@@ -782,6 +785,8 @@ static int let_in(ModState *m){
     return m->let_ok;
 }
 static uint32_t whole(lua_State *L,int i){lua_Integer v=luaL_checkinteger(L,i);if(v<0||v>4294967295LL)luaL_error(L,"a whole number from 0 to 4294967295");return (uint32_t)v;}
+// host.answer.set(question, value): a question the game doesn't ask is an error (host.has("answer.<question>") tells).
+static int answer_set(lua_State *L){ModState *m=owner(L);const char *name=luaL_checkstring(L,1);uint32_t v=whole(L,2);if(!mod_game_question(name))return luaL_error(L,"the game asks no such question");lua_pushboolean(L,let_in(m)&&mod_game_answer(m->package->id,name,v)>0);return 1;}
 static int action_flag(lua_State *L){ModState *m=owner(L);const char *name=luaL_checkstring(L,1);uint32_t v=whole(L,2);lua_pushboolean(L,let_in(m)&&mod_game_flag(m->package->id,name,v));return 1;}
 static int action_give(lua_State *L){ModState *m=owner(L);uint32_t t=whole(L,1),id=whole(L,2),n=whole(L,3);lua_pushboolean(L,let_in(m)&&mod_game_give(m->package->id,t,id,n));return 1;}
 static int action_toast(lua_State *L){ModState *m=owner(L);size_t n;const char *text=luaL_checklstring(L,1,&n);if(!n||n>MOD_GAME_TOAST_BYTES||!mod_text_valid(text,n))return luaL_error(L,"a toast is 1 to 95 bytes of text");lua_pushboolean(L,let_in(m)&&mod_game_toast(m->package->id,text));return 1;}
@@ -797,9 +802,9 @@ static int host_has(lua_State *L){
     static const char *const names[]={"host.api","host.id","host.log","host.settings.register","host.settings.get","host.provider.status",
         "host.provider.submit","host.ui.status","host.ui.enable","host.menu.register","host.native_ui.report",
         "host.native_ui.details_status","host.native_ui.toast","host.online.register_addon",
-        "host.has","host.limits","host.flag","host.value","host.action.flag","host.action.give","host.action.toast",
+        "host.has","host.limits","host.flag","host.value","host.answer.set","host.action.flag","host.action.give","host.action.toast",
         "event.seq","event.time","save.loaded.saved_version",NULL};
-    int has=n>5&&n<29&&!memcmp(s,"game.",5)&&mod_game_kind(s+5);
+    int has=(n>5&&n<29&&!memcmp(s,"game.",5)&&mod_game_kind(s+5))||(n>7&&!memcmp(s,"answer.",7)&&mod_game_question(s+7));
     for(int i=0;!has&&names[i];++i)has=!strcmp(s,names[i]);
     lua_pushboolean(L,has);return 1;
 }

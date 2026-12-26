@@ -459,7 +459,10 @@ static void rebuild(const char *list) {
                     heads[mods] = (uint8_t)head_mod_unserved(line);
                     mods++;
                 } else {
-                    rt_log("romfs mods: %s has no romfs folder", line);
+                    char json[4300];
+                    snprintf(json, sizeof json, "%s/%s/mod.json", root, line);
+                    if (plat_fs_kind(json) == PLAT_FS_FILE) rt_log("romfs mods: %s: data or rules alone, no files of the game's", line);
+                    else rt_log("romfs mods: %s has no romfs folder", line);
                 }
             } else {
                 rt_log("romfs mods: romfs-enabled.txt has an invalid id");

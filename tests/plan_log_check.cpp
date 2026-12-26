@@ -228,6 +228,13 @@ int main(void) {
     CHECK(!plan_log_term_check(("log:" + std::string(101, 'a')).c_str()));
     CHECK(plan_log_terms("flag:2:5==1|event>=2") == 0);
     CHECK(plan_log_terms("log:a|log:b|log:c/5") == 3);
+    CHECK(plan_log_terms("battle==1&log:a|log:b&event==0/5") == 2);
+
+    // terms joined by '&' are watched one by one; a regex writes its own '&' as \\x26
+    plan_log_arm("battle==1&log:one|log:two\\x26three&log:four/5");
+    feed("[host] two&three\n[host] four\n");
+    CHECK(!plan_log_hit("one") && plan_log_hit("two\\x26three") && plan_log_hit("four"));
+    plan_log_disarm();
 
     // a regex that does not compile is left out of the watch, never a crash
     plan_log_arm("log:(bad|log:good");

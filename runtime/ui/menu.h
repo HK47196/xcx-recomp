@@ -32,6 +32,7 @@ void menu_perf_cycle(void);               // F10: the performance overlay off, f
 // mode, the next presentation. They act at the next present, and not over a text entry, a prompt or a key being bound.
 enum { MENU_KEY_CHEATS = 1, MENU_KEY_WINDOW, MENU_KEY_PRESENT };
 void menu_hotkey(int which);
+void menu_pads_prompt(void);              // asks which controller plays on which half of the screen (coop_couch.h)
 void menu_quit_prompt(void);              // L+R+ZL+ZR held on the pad: "Quit the game?" with No first
 void menu_deck_keys_tip(void);            // the Steam Deck Desktop Layout tip (deck_keys.h), shown for a while
 

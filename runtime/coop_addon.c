@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include "cfg.h"
+#include "coop_couch.h"
 #include "coop_game.h"
 #include "coop_invite.h"
 #include "coop_session.h"
@@ -32,6 +33,7 @@ static const char addon_name[] = "co-op";
 // What names a room: a port on this computer, or with a `count` in it an invite.
 typedef struct {
     unsigned port;
+    unsigned capacity;      // a room this game creates: its seats
     CoopInvite invite;
 } Room;
 
@@ -40,6 +42,10 @@ static struct {
     CoopSession *session;
     int registered;         // online_addon_register accepted this add-on
     atomic_int start_read;  // the setting coop_start was read (once, at the first poll); written under the lock
+    uint64_t up_at;         // when the session that is up began, ms; 0 none
+    unsigned couch_wait;    // split screen: the wait before the last new try, ms; it grows while rooms do not last
+    uint64_t again;         // split screen: when the settings' room is tried once more, ms; 0 never
+    unsigned couch_port;    // and the port its first game keeps for it
     unsigned wait;          // the card wait this attempt answers (online_addon_wait); 0: none, or it has its answer
     int show_invite;        // the settings made this room: no details screen shows its invite
     int told_on;            // online_ext_session(1) was called for the session that is up
@@ -118,11 +124,24 @@ static int room_of(const char *passcode, Room *room) {
 // it, so until the screen has taken a count the poll sends one that differs from the answer's (count_due).
 static void show_count(void) {
     char status[ONLINE_ADDON_STATUS_MAX + 1];
-    snprintf(status, sizeof status, "%u / %u", coop_roster_count(g.session), (unsigned)COOP_MAX_PEERS);
+    snprintf(status, sizeof status, "%u / %u", coop_roster_count(g.session), coop_session_capacity(g.session));
     if (online_addon_details_status(status)) {
         g.count_due = 0;
         rt_log("coop: the details screen shows %s", status);   // for a test's --expect, in place of a picture
     }
+}
+
+// Split screen (coop_couch.h): a room that ended without this player leaving it, such as on the way to the title, is made
+// or joined again, on the same port, until it works. Everywhere else coop_start is read once. A room that does not last
+// (the game may hold the last play session until the title) is tried less and less often, with one toast for them all.
+enum { COUCH_AGAIN_MS = 5000, COUCH_AGAIN_MAX_MS = 40000, COUCH_LASTS_MS = 60000 };
+static int couch_brief(void) { return g.couch_wait && (!g.up_at || plat_now_ms() - g.up_at < COUCH_LASTS_MS); }
+static void couch_again(void) {
+    if (!coop_couch_half() || g.leaving) return;
+    unsigned longer = g.couch_wait * 2 < COUCH_AGAIN_MAX_MS ? g.couch_wait * 2 : COUCH_AGAIN_MAX_MS;
+    g.couch_wait = couch_brief() ? longer : COUCH_AGAIN_MS;
+    g.again = plat_now_ms() + g.couch_wait;
+    atomic_store(&g.start_read, 0);
 }
 
 static void on_session(void *context, int started, unsigned reason) {
@@ -131,12 +150,12 @@ static void on_session(void *context, int started, unsigned reason) {
         const CoopPeer *me = coop_peer(g.session, coop_session_self(g.session));
         g.port = coop_session_port(g.session);
         rt_log("coop: session started: room on port %u, generation %u, this game is peer %u at station %u, the owner "
-               "is peer %u", g.port, coop_session_generation(g.session), coop_session_self(g.session),
-               me ? me->station : 0u, coop_auth_owner(g.session, COOP_DOMAIN_WORLD));
+               "is peer %u, %u seats", g.port, coop_session_generation(g.session), coop_session_self(g.session),
+               me ? me->station : 0u, coop_auth_owner(g.session, COOP_DOMAIN_WORLD), coop_session_capacity(g.session));
         if (g.wait) {
             char passcode[ONLINE_ADDON_PASSCODE_MAX + 1], status[ONLINE_ADDON_STATUS_MAX + 1];
             passcode_of(&g.room, passcode, sizeof passcode);
-            snprintf(status, sizeof status, "%u / %u", coop_roster_count(g.session), (unsigned)COOP_MAX_PEERS);
+            snprintf(status, sizeof status, "%u / %u", coop_roster_count(g.session), coop_session_capacity(g.session));
             OnlineAddonDetails details = {.passcode = passcode, .mode = ONLINE_ADDON_MODE_DEFAULT,
                                           .label = ui_text(UI_COOP_PLAYERS), .status = status,
                                           .field = g.room.invite.count ? ui_text(UI_COOP_COPIED) : NULL};
@@ -154,15 +173,20 @@ static void on_session(void *context, int started, unsigned reason) {
         }
         g.show_invite = 0;
         g.told_on = 1;
+        g.up_at = plat_now_ms();
         online_ext_session(1);
         coop_game_room(1, me ? me->station : 0);
+        if (!g.room.invite.count && me && me->id == coop_auth_owner(g.session, COOP_DOMAIN_WORLD)) {
+            if (coop_couch_split()) g.couch_port = g.port;
+            coop_couch_room(g.port);
+        }
         return;
     }
     rt_log("coop: session ended: %s (reason %u), room on port %u", reason_words(reason), reason, g.port);
     if (g.wait) {   // the card is still waiting: this create or join never got its seat
         online_addon_report(g.wait, ONLINE_ADDON_FAILED, failure_text(reason));
         g.wait = 0;
-    } else if (g.told_on && !g.leaving) {
+    } else if (g.told_on && !g.leaving && !couch_brief()) {
         online_addon_toast(ui_text(reason == COOP_HUB_KICKED ? UI_COOP_REMOVED : UI_COOP_ENDED));
     }
     if (g.told_on) {
@@ -172,6 +196,8 @@ static void on_session(void *context, int started, unsigned reason) {
     g.told_on = 0;
     g.count_due = 0;
     g.port = 0;
+    couch_again();
+    g.up_at = 0;
     atomic_store(&g.live, 0);
 }
 
@@ -239,7 +265,7 @@ static int begin(int create, const Room *room, unsigned wait) {
     CoopTpConfig config = addon_times;
     const CoopInvite *invite = &room->invite;
     config.backend = COOP_TP_LOOPBACK;
-    config.capacity = COOP_MAX_PEERS;
+    config.capacity = (uint8_t)room->capacity;     // a join takes the room's
     config.port = (uint16_t)room->port;
     if (*invite->secret) config.backend = COOP_TP_DTLS, config.secret = invite->secret,
                          config.secret_size = COOP_INVITE_SECRET;
@@ -266,6 +292,7 @@ static int begin(int create, const Room *room, unsigned wait) {
         exit_ready = plat_thread_spawn(exit_main, NULL, "coop exit", PLAT_STACK_MIN);
         if (!exit_ready) rt_log("coop: no thread for the leave at the game's end: the others would see a lost game");
     }
+    if (g.again) atomic_store(&g.start_read, 1);   // a room is up, whoever asked for it
     atomic_store(&g.live, 1);
     return 1;
 }
@@ -282,10 +309,20 @@ static unsigned create_port(void) {
     return port;
 }
 
-// The room the settings have this game create.
+// The seats of a room this game creates: the setting coop_players. The room keeps them until it ends.
+static unsigned create_capacity(void) {
+    const char *set = cfg_value("XCX_COOP_PLAYERS");
+    if (set[0] >= '2' && set[0] <= '0' + COOP_MAX_PEERS && !set[1]) return (unsigned)(set[0] - '0');
+    rt_log("coop: coop_players %s is not 2 to %d: 2", set, COOP_MAX_PEERS);
+    return 2;
+}
+
+// The room the settings have this game create, by the card too. The split screen's first game keeps one port, any free one
+// at first: its second game knows the room by it. The lock is held.
 static void room_new(Room *room) {
     memset(room, 0, sizeof *room);
-    room->port = create_port();
+    room->port = coop_couch_split() ? g.couch_port : create_port();
+    room->capacity = create_capacity();
     const char *network = cfg_get("XCX_COOP_NETWORK"), *secret = cfg_get("XCX_COOP_SECRET");
     if (!network || strcmp(network, "1")) return;
     if (secret && *secret && coop_invite_secret_get(secret, room->invite.secret)) return;
@@ -299,13 +336,13 @@ static void room_new(Room *room) {
 static int addon_create(char *passcode, int passcode_cap) {
     Room room;
     if (passcode && passcode_cap > 0) passcode[0] = 0;
-    room_new(&room);
     plat_mutex_lock(&g.lock);
+    room_new(&room);
     int ok = 0;
     if (g.session && coop_session_state(g.session) != COOP_SESSION_IDLE) {
         rt_log("coop: create refused: this game is already in the room on port %u", g.port);
     } else if (!begin(1, &room, online_addon_wait())) {
-        rt_log("coop: create failed: the room's port could not be opened (is coop_port in use?)");
+        rt_log("coop: create failed: port %u (0: any free one) could not be opened (is it in use?)", room.port);
     } else {
         // the same passcode the answer carries, for a caller that reads the buffer
         if (passcode && passcode_cap > 0) passcode_of(&g.room, passcode, (size_t)passcode_cap);
@@ -362,6 +399,8 @@ static void addon_start(void) {
     plat_mutex_unlock(&g.lock);
 }
 
+int coop_addon_registered(void) { return g.registered; }
+
 void coop_addon_init(void) {
     const char *set = cfg_get("XCX_COOP_ADDON");
     if (!set || !*set || !strcmp(set, "0")) return;
@@ -399,10 +438,13 @@ static void start_from_settings(void) {
     if (!strcmp(set, "create")) {
         room_new(&room);
         if (begin(1, &room, 0)) rt_log("coop: coop_start: creating a room on port %u%s", g.port, kind_words());
-        else rt_log("coop: coop_start: create failed: the room's port could not be opened (is coop_port in use?)");
+        else {
+            rt_log("coop: coop_start: create failed: the room's port %u could not be opened (is it in use?)", room.port);
+            couch_again();
+        }
     } else if (room_of(set, &room)) {
         if (begin(0, &room, 0)) rt_log("coop: coop_start: joining the room on port %u%s", g.port, kind_words());
-        else rt_log("coop: coop_start: join failed: no socket could be opened");
+        else rt_log("coop: coop_start: join failed: no socket could be opened"), couch_again();
     } else {
         rt_log("coop: coop_start is not create, an invite or a room's port (1 to 65535): ignored");
     }
@@ -414,7 +456,8 @@ void coop_addon_poll(void) {
         !atomic_load_explicit(&g.live, memory_order_relaxed))
         return;
     plat_mutex_lock(&g.lock);
-    if (!atomic_load(&g.start_read)) atomic_store(&g.start_read, 1), start_from_settings();
+    if (!atomic_load(&g.start_read) && !atomic_load(&g.live) && plat_now_ms() >= g.again)
+        atomic_store(&g.start_read, 1), start_from_settings();
     if (g.session) coop_session_poll(g.session);
     if (g.count_due && g.session && coop_roster_count(g.session) != g.count_shown) show_count();
     plat_mutex_unlock(&g.lock);

@@ -25,10 +25,12 @@ SKIP = {'test_hooks.c', 'test_hooks.h'}
 # (static functions, so the names count only in their file).
 HOOK_API = re.compile(r'^(test_hooks_\w+|test_plan_\w+|test_world_loaded|input_fake_pad_\w+|input_script_done'
                       r'|opt_row_arrow|test_time_init|test_weather_init|test_world_probe_init|world_probe_\w+|test_draw_\w+'
+                      r'|test_fight_lab_init|fight_lab_frame'
                       r'|vk_dump_poll|test_perf_init|rt_perf_step_\w+'
                       r'|test_traces_init|test_fnrec_hit|test_romfs_trace|rt_watch_arm'
                       r'|test_avatar_init|test_avatar_frame|avatar_beard_test_\w+'
-                      r'|test_dev_grant_init|dev_grant_frame|test_save_meta_init|save_meta_committed|save_meta_flush)$')
+                      r'|test_dev_grant_init|dev_grant_frame|test_save_meta_init|save_meta_committed|save_meta_flush'
+                      r'|test_game_menu_init|game_menu_\w+)$')
 HOOK_LOCAL = {
     'input.c': re.compile(r'^fake_\w+$'),                                    # XCX_FAKE_PAD
     'menu.cpp': re.compile(r'^(plan_\w+|seen_\w+|ImGuiTestEngine\w*|perf_log_\w+|perf_step_draw)$'),   # the test plan,
@@ -37,6 +39,7 @@ HOOK_LOCAL = {
     'time_of_day.c': re.compile(r'^\w+$'),                                      # all of it: XCX_TIME_OF_DAY
     'weather.c': re.compile(r'^\w+$'),                                          # all of it: XCX_WEATHER
     'world_probe.c': re.compile(r'^\w+$'),                                      # all of it: the world probe
+    'plan_challenge.c': re.compile(r'^\w+$'),                                   # all of it: the plan line challenges
     'test_avatar.c': re.compile(r'^\w+$'),                                      # all of it: the plan lines face and facialhair
     'avatar_beard.c': re.compile(r'^(test_note_ctl|avatar_beard_test_\w+)$'),        # the plan line facialhair
     'perf_step.c': re.compile(r'^\w+$'),                                        # all of it: the perf stepper
@@ -45,7 +48,9 @@ HOOK_LOCAL = {
     'test_traces.c': re.compile(r'^\w+$'),                                      # all of it: the debug traces
     'mods_page.cpp': re.compile(r'^nav_trace$'),                                # XCX_NAV_TRACE
     'dev_grant.c': re.compile(r'^\w+$'),                                        # all of it: XCX_DEV_GRANT
+    'fight_lab.c': re.compile(r'^\w+$'),                                        # all of it: the plan line lab
     'save_meta.c': re.compile(r'^\w+$'),                                        # all of it: XCX_SAVE_META
+    'game_menu.c': re.compile(r'^\w+$'),                                        # all of it: the game's main menu
 }
 # Calls outside the gate, each with why it costs nothing idle.
 ALLOWED = {
@@ -150,7 +155,9 @@ class TestHooksGate(unittest.TestCase):
             ('ui/menu.cpp', 'plan_frame'),                # per menu frame
             ('ui/option_rows.cpp', 'geom_page'),          # per menu page drawn
             ('dev_warp.c', 'dev_grant_frame'),            # per game frame update
+            ('dev_warp.c', 'fight_lab_frame'),            # per game frame update: the plan line "lab"
             ('dev_warp.c', 'test_avatar_frame'),          # per game frame update: the plan line "face"
+            ('load_menu.c', 'game_menu_update'),          # per frame the game's main menu is up
             ('fs_host.c', 'save_meta_committed'),         # per save the game writes
         ]
         for rel, name in sites:

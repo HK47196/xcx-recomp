@@ -121,6 +121,8 @@ static void cursor_update(HWND h) {
         InterlockedExchange(&cur_captured, 0);
     }
     ReleaseSRWLockExclusive(&cur_lock);
+    // split screen: a half played on a controller does not stay in front of the keyboard player's
+    if (h && input_keys_off() && !menu_is_open() && GetForegroundWindow() == h) gfx_window_give_focus();
 }
 
 int input_cursor_released(void) { return (cur_rel & CUR_REL) != 0; }
@@ -223,6 +225,8 @@ void ikb_mouse_take(int32_t *dx, int32_t *dy) {
 void ikb_cursor_update(void) { cursor_update(gfx_window_handle()); }
 
 void ikb_menu_closed(void) { cur_rel_update(rel_menu_closed); }
+
+void ikb_cursor_claim(void) { cur_rel_update(rel_clear); }
 
 void ikb_intent_mouse_take(int32_t *dx, int32_t *dy) {
     *dx = InterlockedExchange(&intent_dx, 0); *dy = InterlockedExchange(&intent_dy, 0);

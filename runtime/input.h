@@ -13,6 +13,20 @@ void input_block(int on);
 // The in-game menu (ui/menu.h): input_menu(1) when it opens (input_poll reports nothing, the cursor is released), (0) when
 // it closes (nothing until every button and stick direction is released). Independent of input_block.
 void input_menu(int open);
+// Two games on one computer (coop_couch.h): the controller this game uses from now on, and the other game's, as
+// pad_choice.h writes them; "" for mine goes back to the first one. Any thread, also before the first poll.
+void input_pad_choose(const char *mine, const char *other);
+int input_keys_off(void);   // 1 while this game was given a controller: the keyboard and mouse are the other game's
+int input_pad_here(void);   // 1 while this game has a controller open
+// Every connected controller at once, for the prompt that asks who plays with which (ui/menu.cpp). input_pads_done
+// lets go of them.
+typedef struct {
+    uint32_t dev;            // SDL's id: the same while it stays connected
+    int held, back;          // any button held; its Back, View or Minus button held
+    char name[64], choice[512];   // PAD_CHOICE_MAX (pad_choice.h)
+} InputPad;
+int input_pads_see(InputPad *out, int max);
+void input_pads_done(void);
 // The gamepad alone, for the menu: Switch button bits and the left stick (up +y). 0 without a connected gamepad.
 // Minus+Plus combo and the neutral pad while the menu is open (input_map.c, window-system free): *held is the caller's memory
 // of the combo, sticks are lx, ly, rx, ry. Returns 1 in the poll where the combo goes down (toggle the menu once).

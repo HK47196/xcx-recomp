@@ -15,7 +15,7 @@ Two kinds of mod, as the library's index-3.json lists them (INDEX_FILE):
          region map, zone/zone0001.atr, and combines placement files, gimmick/<zone>/arrangement_*.gimk, instead:
          runtime/bdat_merge.c, runtime/gimk_merge.c); a mod turned on goes last, at the lowest priority (as in the
          game's Mods tab), and is
-         moved up there if it should win.
+         moved up there if it should win. A mod.json without a romfs folder (rules or data alone) is one too.
 A game-file mod comes from its author's page as a zip or RAR (installer/archive.py), ideally in the Switch layout:
 romfs/<path>, or romfs/mod/<path> for mods made for the XCXDE mod loader, possibly inside top folders
 (atmosphere/contents/<title id>/romfs). exefs/ (Switch code) is not used. An archive without a romfs folder is read by
@@ -154,7 +154,39 @@ def kind_of(root, mid, record=None):
         return 'romfs'
     if (folder / 'mod.ini').is_file() or script_mod(folder):
         return 'lua'
-    return None
+    return 'romfs' if data_only(folder) else None
+
+
+def data_only(folder):
+    """A mod without files of the game's, such as one of rules alone (docs/mod-logic.md): a mod.json that names no
+    script, no mod.ini, and no romfs folder below it (one that normalise could not use: it says why). A link is not
+    followed, as the game follows none here: a linked mod.json is none, a linked romfs is one that can't be used. It switches in
+    romfs-enabled.txt as a game-file mod does. runtime/mod_library.c, data_only, is the same."""
+    card, romfs = folder / 'mod.json', folder / 'romfs'
+    return (not (folder / 'mod.ini').is_file() and card.is_file() and not card.is_symlink() and not script_mod(folder)
+            and not romfs.is_symlink() and not find_romfs(folder))
+
+
+JSON_TOKEN = re.compile(rb'"((?:\\.|[^"\\])*)("?)|[{}\[\]]', re.DOTALL)
+JSON_SCRIPT = re.compile(rb'[ \t\r\n]*:[ \t\r\n]*"([^"\\]*)"')
+JSON_MEMBER = re.compile(rb'[ \t\r\n]*:')
+
+
+def names_script(data):
+    """Whether the bytes of a mod.json name a script, found as the game finds it (runtime/mod_json.h, json_names_script):
+    the first top-level "script" counts, and neither a byte order mark nor JSON that is wrong elsewhere hides it. A
+    strict reader here would call a mod harmless whose code the game runs."""
+    depth = at = 0
+    while token := JSON_TOKEN.search(data, at):
+        at = token.end()
+        if token[1] is None:
+            depth += 1 if token[0] in b'{[' else -1
+        elif not token[2]:   # a string without its end
+            return False
+        elif depth == 1 and token[1] == b'script' and JSON_MEMBER.match(data, at):
+            value = JSON_SCRIPT.match(data, at)
+            return bool(value) and len(value[1]) >= 5 and value[1].endswith(b'.lua')
+    return False
 
 
 def script_mod(folder):
@@ -169,14 +201,7 @@ def script_mod(folder):
         data = (folder / 'mod.json').read_bytes()
     except OSError:
         return False
-    if len(data) > 65536 or b'\0' in data:
-        return False
-    try:
-        top = json.loads(data.decode('utf-8'))
-    except ValueError:   # not UTF-8 or not JSON: the Lua host refuses it too
-        return False
-    script = top.get('script') if isinstance(top, dict) else None
-    return isinstance(script, str) and len(script) >= 5 and script.endswith('.lua')
+    return len(data) <= 65536 and b'\0' not in data and names_script(data)
 
 
 LISTS = {'romfs': 'romfs-enabled.txt', 'lua': 'enabled.txt'}
@@ -326,6 +351,10 @@ def normalise(root):
                 if script_mod(top):   # a Lua mod described by its mod.json: left where it is
                     if not valid_id(name):
                         notes.append(('mods.skip_lua_name', {'folder': name}))
+                    continue
+                if data_only(top):   # a mod of data or rules alone: the same
+                    if not valid_id(name):
+                        notes.append(('mods.skip_data_name', {'folder': name}))
                     continue
                 notes.append(('mods.skip_no_romfs', {'folder': name}))
                 continue

@@ -1,0 +1,6 @@
+{
+  "name": "full-roster",
+  "about": "Story finished, every member recruitable",
+  "after": "12",
+  "members": ["natural", "all"]
+}

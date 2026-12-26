@@ -22,9 +22,13 @@ It is off unless asked for, and the game runs as before without it.
 | `coop_address` | `XCX_COOP_ADDRESS` | `a.b.c.d` or `a.b.c.d:port`, up to three | unset | addresses for the invite besides this computer's own: the router's, or one on a private network |
 | `coop_secret` | `XCX_COOP_SECRET` | 8 letters and digits (no `U`) | unset | the room's secret; unset: a new one for each room. With `coop_port` set too, the invite is the same every time |
 | `coop_start` | `XCX_COOP_START` | `create`, or a passcode | unset | makes or joins a room at start, with no card |
+| `coop_players` | `XCX_COOP_PLAYERS` | `2`, `3`, `4` | `2` | the seats of a room this game creates, this game included. A join takes the room's |
 
-They are read at start, but for `coop_address` and `coop_secret`, read when a room is made. They have rows in the settings table (`runtime/cfg_rows/coop.inc`) and no row in the F1
-menu and no line in `xcx.ini.example` yet: until a room shares the world there is nothing for a player in them.
+They are read at start, but for `coop_address`, `coop_secret` and `coop_players`, read when a room is made. They have
+rows in the settings table (`runtime/cfg_rows/coop.inc`). `coop_players` alone has a line in `xcx.ini.example` and a row
+in the F1 menu, **Co-op players** on the Game tab under Online mode: the game's own create window has no choice of room
+size. The row shows only with the add-on registered, and is grayed in Online mode Off and Simulated. A room keeps its
+seats until it ends; a join past them is turned away as a full room.
 
 With `coop_addon = 1` and `online_mode = coop` (or `hybrid`), the log at start shows:
 
@@ -46,11 +50,11 @@ owner.
 | The player | The add-on | The screens and the log |
 |---|---|---|
 | confirms Create Private Squad | opens a room (`coop_session_create`) and answers 2, pending | the game's busy window |
-| | the session reports its start | the details screen opens with the passcode and `Players: 1 / 4`; `online_ext_session(1)`; `coop: session started: ...`; `coop: the details screen shows 1 / 4` |
+| | the session reports its start | the details screen opens with the passcode and `Players: 1 / 2` (the second number is the room's seats); `online_ext_session(1)`; `coop: session started: ...`; `coop: the details screen shows 1 / 2` |
 | confirms Play in Private Squad and types a passcode | joins the room it names (`coop_session_join`) and answers 2 | the busy window |
 | | the seat comes | the details screen, as above; the members already there follow as joins, and the count they make reaches the screen once it is open |
 | | the room does not answer, or is full | the game's failure window: its own "squad not found" message for no answer, "The squad is full." for a full room; no session |
-| | another game joins or leaves | the count on the details screen changes; `coop: peer 2 joined at station 2 ...`; `coop: the details screen shows 2 / 4` |
+| | another game joins or leaves | the count on the details screen changes; `coop: peer 2 joined at station 2 ...`; `coop: the details screen shows 2 / 2` |
 | presses Leave on the details screen | leaves the room (`coop_session_leave`); the creator's leaving ends it for everyone | `online_ext_session(0)`; `coop: session ended: left (reason 1) ...` |
 | presses Start | nothing yet: a room has nothing to start | `coop: Start pressed with 2 in the room (members 0x3)`; the screen closes as the game's own does |
 | | the room ends from the other side | a toast ("The squad has ended."), `online_ext_session(0)`, the end and its reason in the log. If the details screen is up, the game also shows its own window for a squad that ended and closes the screen |
@@ -93,7 +97,8 @@ it, a toast is not shown, and a full room gets the game's own message for a squa
 `coop_start = create` makes a room at the first controller read, `coop_start = <passcode>` joins one, as the cards
 would, with no card answered. It is for a second copy started beside the first and for runs with no player. It applies
 only in Online mode Co-op or Hybrid with this add-on registered, and it is read once: a room that ended is not made
-again. With `coop_network = 1` no screen shows the invite of such a room, so it is put on the clipboard.
+again. The one exception is the [split screen](../split-screen.md), which both games start this way: a room that ended
+without its player leaving is made again on the same port, and joined again, every five seconds until it works. With `coop_network = 1` no screen shows the invite of such a room, so it is put on the clipboard.
 
 Two copies on one computer, each with its own `xcx.ini` or environment:
 
@@ -102,12 +107,14 @@ copy 1: online_mode = coop, coop_addon = 1, coop_start = create, coop_port = 248
 copy 2: online_mode = coop, coop_addon = 1, coop_start = 24872
 ```
 
+For a third or fourth copy, copy 1 also sets `coop_players` to 3 or 4.
+
 ```text
 copy 1: coop: coop_start: creating a room on port 24872
-        coop: session started: room on port 24872, generation 40218, this game is peer 1 at station 1, the owner is peer 1
+        coop: session started: room on port 24872, generation 40218, this game is peer 1 at station 1, the owner is peer 1, 2 seats
         coop: peer 2 joined at station 2 (arrival 2): 2 in the room
 copy 2: coop: coop_start: joining the room on port 24872
-        coop: session started: room on port 24872, generation 40218, this game is peer 2 at station 2, the owner is peer 1
+        coop: session started: room on port 24872, generation 40218, this game is peer 2 at station 2, the owner is peer 1, 2 seats
         coop: peer 1 joined at station 1 (arrival 2): 2 in the room
 ```
 
@@ -147,6 +154,8 @@ a room are sessions the test opens beside the add-on's. No game files.
 - `coop_port`: the room's port, a taken port fails at once, a value that is no port means any free port;
 - the join card: into another game's room; the room's end reaches the screens; a second session in the same process;
 - passcodes that name no room, a room that does not answer (the game's own message) and a full room (its words);
+- `coop_players`: the default of two seats turns a third game away, a joiner shows the seats of the room it joined, a
+  value that is no room size means two;
 - a room by invite: its addresses, the card's answer, another game joining by it, another secret refused, the join card
   with an invite typed small and without hyphens whose first two addresses do not answer, the settings' own secret, the
   clipboard, and no invite in the log;
@@ -155,6 +164,7 @@ a room are sessions the test opens beside the add-on's. No game files.
   go and for a value that is neither;
 - the game adapter's side: it is told of the room, the members and their messages, sends by station, and the return to
   the title leaves the room;
+- the split screen's room: made again on its port after the return to the title, and not after a leave;
 - the game's end tells the members: by the close, and by the exit hook in a process that ends through `plat_exit`, with
   code 0 and with a crash's; an exit during a poll waits its turn, and one on the thread that holds the lock comes back
   after half a second.

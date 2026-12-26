@@ -51,8 +51,8 @@ def runtime_checks():
     out.mkdir(parents=True, exist_ok=True)
     for game in ('2.0.0', '1.2.1'):
         exe = out / ('test-' + game)
-        subprocess.run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-fsanitize=undefined', f'-DTEST_GAME="{game}"', '-Iruntime',
-                        'tests/menu/load_menu.c', 'runtime/load_menu.c', '-o', str(exe)], cwd=ROOT, check=True)
+        subprocess.run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-fsanitize=undefined', f'-DTEST_GAME="{game}"',
+                        '-DXCX_NO_TEST_HOOKS', '-Iruntime', 'tests/menu/load_menu.c', 'runtime/load_menu.c', '-o', str(exe)], cwd=ROOT, check=True)
         subprocess.run([str(exe)], cwd=ROOT, check=True, env={'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'})
 
 

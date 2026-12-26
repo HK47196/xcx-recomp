@@ -34,6 +34,7 @@
 #include "fs.h"
 #include "host.h"
 #include "mod_ids.h"
+#include "mod_rules.h"
 #include "mod_state.h"
 #include "mod_variants.h"
 #include "platform/platform.h"
@@ -672,6 +673,8 @@ int mod_whole_check_all(void) {
     mod_capability_set("game-events", dev_warp_available());
     // rules in a mod.json's "logic" (runtime/mod_rules.c): they run on the same events
     mod_capability_set("mod-rules", dev_warp_available());
+    // the questions the game asks mods ("tables" and "answers" in "logic", host.answer.set)
+    mod_rules_capabilities(dev_warp_available());
     // the mods that are on, as a start judges them: an off mod gets no numbers, so its names couldn't be checked
     static char ids[ROMFS_MODS_MAX][65];
     int n = romfs_mods_priority(ids, ROMFS_MODS_MAX), checked = 0, bad = 0, untold = 0;

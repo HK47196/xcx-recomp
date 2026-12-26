@@ -12,13 +12,13 @@ The output holds parts of the game's models, so it stays on your machine. Don't 
 
 - The update's RomFS, extracted: the folder with `index.json` and `romfs.bin` that `tools/extract.py` writes (see [building.md](building.md), step 3). Use the update's folder, not the base game's.
 - Python 3.14 or newer. The game's archive is compressed with zstd, which Python 3.14 reads with `compression.zstd`. The tool says so and stops if your Python is older.
-- numpy and scipy for the default placement of borrowed styles. Install them in the same Python:
+- numpy, in the same Python:
 
   ```
-  python -m pip install numpy==2.5.4 scipy==1.17.1
+  python -m pip install numpy==2.5.4
   ```
 
-  They're also in `tools/requirements-py314.txt`, so the `.venv-py314` environment from [building.md](building.md) has them. With `--smooth 0` the tool needs neither, but each vertex is then placed on its own, and borrowed beards can come out stretched into streaks behind the jaw with cracks along their lower rim.
+  It's also in `tools/requirements-py314.txt`, so the `.venv-py314` environment from [building.md](building.md) has it.
 
 ## Building the mod
 
@@ -26,7 +26,7 @@ The output holds parts of the game's models, so it stays on your machine. Don't 
 python tools/beard_mod.py --romfs build/extracted/<version>/romfs --out mods/beards
 ```
 
-`--out` is the mod folder. Each head file pair comes to about 650 KB, so the seven take about 4.5 MB, and the run takes roughly two minutes per head, mostly in the placement of borrowed shapes. You'll see one line per head with the number of added draws, aliases, materials and textures.
+`--out` is the mod folder. Each head file pair comes to about 650 KB, so the seven take about 4.5 MB, and building all seven takes one to two minutes (measured on an i7-12700K, one thread), mostly in the placement of borrowed shapes. A CPU without AVX2 can place a few vertices differently (up to a few millimetres), because numpy's maths library uses other code there. You'll see one line per head with the number of added draws, aliases, materials and textures.
 
 To build only some heads, or fewer styles, while you're trying things:
 
@@ -51,7 +51,7 @@ The defaults are the ones the styles were tuned with. `python tools/beard_mod.py
 | Option | Default | What it does |
 |---|---|---|
 | `--wrap` | 0.0012 | Lays a borrowed shape on the recipient's skin at the distance it had from the donor's skin plus this many metres (0 to 0.01). |
-| `--smooth` | 1e-5 | Smoothing of the field that carries a shape to another face (0 to 1). 0 moves the vertices to their own places and needs no numpy or scipy. |
+| `--smooth` | 1e-5 | Smoothing of the field that carries a shape to another face (0 to 1). 0 moves the vertices to their own places; borrowed beards can then come out stretched into streaks behind the jaw with cracks along their lower rim. |
 | `--subdivide` | 2 | Cuts every borrowed triangle into 4 to the power n (0 to 3) so the shape follows the curve of the face. At 2 each head grows by about 600 KB. |
 | `--beard-shrink` | 0.98 | Multiplies a beard's height above the chin (0.5 to 1.5). |
 | `--end-trim` | 0.004 | Cuts this many metres off the rear end of every beard (0 to 0.05). |
@@ -131,7 +131,7 @@ Almost all game data is in `sts.arh` and `sts.ard` inside the RomFS image. `romf
 | Message | What to do |
 |---|---|
 | needs Python 3.14 or newer | Run it with a newer Python, for example the `.venv-py314` environment. |
-| needs numpy and scipy | Install them as shown above, or add `--smooth 0`. |
+| needs numpy | Install it as shown above. |
 | is not an extracted RomFS folder | `--romfs` must hold `index.json` and `romfs.bin`. |
 | is not in the game archive | The folder isn't the update's RomFS. Point `--romfs` at the update's. |
 | ends inside `<member>` | `romfs.bin` is shorter than `sts.arh` says, so the extraction is cut short. Extract again. |

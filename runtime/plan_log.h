@@ -23,7 +23,7 @@ enum { PLAN_LOG_TERMS = 8 };   // log terms one condition may hold
 // The plan's parse (a plan line is refused when this says no): `term` is one term of a condition, 1 when it is
 // `log:<regex>` with a regex that compiles (ECMAScript syntax, 1 to 100 characters).
 int plan_log_term_check(const char *term);
-// How many terms of the condition are log terms (a condition as the plan reads it: terms joined by '|', an optional
+// How many terms of the condition are log terms (a condition as the plan reads it: terms joined by '|' and '&', an optional
 // trailing /<n>).
 int plan_log_terms(const char *cond);
 

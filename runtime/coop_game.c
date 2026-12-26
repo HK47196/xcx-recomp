@@ -65,6 +65,7 @@ enum {
     STATUS_WORLD = 1,       // this game's player stands in the world
     STATUS_SESSION = 2,     // this game's play session is up and waits for stations
     STATUS_RIDES = 4,       // this game's player rides its Skell (coop_players.c, "riding")
+    STATUS_COMPANIONS = 2,  // shift: bits 3 to 5, the owner's companion in party entry 1 to 3 rides its Skell
 };
 
 typedef struct Message {
@@ -855,15 +856,18 @@ static void run(Cpu *c, uint64_t now) {
         coop_addon_give_up("the game closed the play session");
         return;
     }
-    uint8_t flags = STATUS_WORLD | (coop_players_rides() ? STATUS_RIDES : 0);
+    uint8_t flags = STATUS_WORLD | (coop_players_rides() ? STATUS_RIDES : 0) |
+                    (uint8_t)((coop_players_companions_ride() & 0xeu) << STATUS_COMPANIONS);
     if ((g.flags & STATUS_SESSION) || (coop_provider_ready(g.provider) && coop_start_listening(g.room.self == HOST)))
         flags |= STATUS_SESSION;
     status_tell(flags, now);
     uint64_t actor = world_up(now) ? player_actor() : 0;
     unsigned known = 0, rides = 0;
     for (unsigned s = 1; s <= STATIONS; s++)
-        if (g.room.arrival[s] && (g.room.status[s] & STATUS_WORLD))
+        if (g.room.arrival[s] && (g.room.status[s] & STATUS_WORLD)) {
             known |= 1u << s, rides |= (g.room.status[s] & STATUS_RIDES) ? 1u << s : 0;
+            coop_players_companion_reports(s, (g.room.status[s] >> STATUS_COMPANIONS) & 0xeu);
+        }
     coop_players_reports(known, rides);
     stations(c, actor, now);
     receive(c);

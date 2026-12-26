@@ -1,7 +1,7 @@
 # Effects
 
-Four settings change effects the game draws. They are the **Effects** group on the F1 menu's Graphics tab and the
-`[graphics]` section of `xcx.ini`. All four apply at once while playing, change no game files and save nothing, and
+Five settings change effects the game draws. They are the **Effects** group on the F1 menu's Graphics tab and the
+`[graphics]` section of `xcx.ini`. All five apply at once while playing, change no game files and save nothing, and
 need game version 2.0.0: on another version the rows stay in the menu, grayed out with "Needs game version 2.0.0.".
 
 | Row | Key | Values | Default |
@@ -12,13 +12,14 @@ need game version 2.0.0: on another version the rows stay in the menu, grayed ou
 | Depth of field | `bokeh` | `off`, `horizon`, `vista`, `portrait` | `off` |
 | ↳ Sky (while on) | `bokeh_sky` | `0` (*Sharp*), `1` (*Soft*) | `0` |
 | ↳ Clouds (while on) | `bokeh_clouds` | `0` (*Sharp*), `1` (*Soft*) | `0` |
+| Water reflections | `water_reflections` | `0` (*Off*), `1` (*Lakes and rivers*), `2` (*All water*) | `0` |
 
 At the defaults none of these run: no pass, no copy, no skipped draw. An unknown word means the default; the words
 are lowercase, as above.
 
-The game's draws these settings change are recognized by a hash of their guest shader code, so they are found the
-same way on every continent, indoors and in cities. On a game version whose shaders differ, nothing is found and the
-game's own picture stays.
+The game's draws these settings change are recognized by a hash of their guest shader code, and the water's by the
+structure of its shaders, so they are found the same way on every continent, indoors and in cities. On another game
+version the game's own picture stays (see [Limits](#limits)).
 
 ## Ambient occlusion
 
@@ -199,10 +200,92 @@ The game projects with an infinite far plane, so the sky is where nothing wrote 
 in their own pass after the sky; with Sky or Clouds at Sharp, the light target is copied just before and after it to
 keep the clouds apart.
 
+## Water reflections
+
+The game's lakes and rivers reflect a small picture of the area made in advance, and its open sea a flat picture of
+the sky. Neither shows what is around you. This row makes the water mirror what is on screen: the sky, the clouds,
+cliffs, waterfalls, and creatures and people on the shore. Two steps, because the two change the picture in different
+ways:
+
+- *Lakes and rivers* adds what stands around the water to a reflection that is already there. The open sea stays the
+  game's own.
+- *All water* does the open sea too. It takes the colors of the sky toward the horizon and stays the game's dark blue
+  where you look down into it.
+
+![A river with the game's own dark water under rock pillars.](images/effects-water-river-off.webp)
+*Water reflections Off, Biahno River*
+
+![The same river mirroring the rock pillars and the cliffs behind them.](images/effects-water-river-on.webp)
+*Lakes and rivers, Biahno River*
+
+![The open sea at dusk, evenly dark under an orange sky.](images/effects-water-sea-off.webp)
+*Water reflections Off, the open sea at 17:30*
+
+![The same sea, orange toward the horizon and dark blue up close.](images/effects-water-sea-on.webp)
+*All water, the open sea at 17:30*
+
+![The sea at night under a cliff, evenly dark blue.](images/effects-water-moon-off.webp)
+*Water reflections Off, the camera pitched down until the moon leaves the top of the picture*
+
+![The same sea with the moon's bright streak on it.](images/effects-water-moon-on.webp)
+*All water, the same view: the moon's streak stays*
+
+![A river between orange cliffs that ends in spray, with the dark sea behind it at dusk.](images/effects-water-mouth-off.webp)
+*Water reflections Off, a river mouth in Oblivia at 17:30*
+
+![The river mirrors the cliffs; the sea behind the spray is still dark.](images/effects-water-mouth-inland.webp)
+*Lakes and rivers, the same river mouth: the sea is the game's own*
+
+![The river mirrors the cliffs, and the sea takes some of the evening sky's color.](images/effects-water-mouth-all.webp)
+*All water, the same river mouth*
+
+<details>
+<summary>Two lakes</summary>
+
+![Lake Ciel with the game's own reflection.](images/effects-water-ciel-off.webp)
+*Water reflections Off, Lake Ciel*
+
+![The same lake mirroring the pale trunks and the trees behind it.](images/effects-water-ciel-on.webp)
+*Lakes and rivers, Lake Ciel*
+
+![Biahno Lake with the game's own reflection.](images/effects-water-lake-off.webp)
+*Water reflections Off, Biahno Lake*
+
+![The same lake mirroring the creature in it, the waterfalls and the sky.](images/effects-water-lake-on.webp)
+*Lakes and rivers, Biahno Lake*
+
+</details>
+
+- **Lakes and rivers** keep part of the game's own reflection under the new one, and all of it where the mirrored spot
+  is not on screen.
+- **The open sea** mirrors mostly sky, and the more so the flatter you look across it. Up close only what is brighter
+  than the rest of the sky shines in it: the sun's glow, lit clouds, the moon. Where a reflection would leave the
+  screen it goes on with the sky you have seen in that direction, so the color doesn't break off at the edge of the
+  picture. The moon's streak stays in the water when the camera pitches down and leaves the moon above the picture,
+  and fades over some 20 seconds. A change of time or a fast travel starts that memory over. Land shows faintly, as
+  moving water scatters it.
+
+### How it works
+
+The water's fragment shaders already hold what a reflection needs: the pixel's position, the eye direction, the
+rippled normal, the depth of the scene behind the water and a copy of its color. While the row is not *Off*,
+`runtime/water.c` makes a second version of each such shader, and `runtime/vk_exec_draw.c` draws the water with it
+once its pipeline is built. The new version follows the mirrored eye ray over the screen (24 steps on lakes, 12 at
+sea), compares each step with the scene's depth, and blends the color it hits into the game's reflection before the
+shader's own fresnel, foam and light. The game's own shader stays as it is, and *Off* draws with that one. The open
+sea's shader is told from the others by having no picture of the area to read, only the flat one of the sky; *Lakes
+and rivers* leaves it alone.
+
+The scene copy is made before clouds and spray are drawn. So `runtime/vk_water_hist.c` keeps the last frame's finished
+scene at half size, and the water reads the hit from there, moved to where it was a frame ago. From the same picture
+with *All water* a small compute pass (`runtime/shaders/water_sky.comp`) keeps a map of the sky by direction, which
+the sea reads where its rays leave the screen. One corner of the map holds the sky's average, which tells the shader
+what counts as bright.
+
 ## Cost
 
-Measured on an RTX 4090 at 2560x1440 with a 144 fps limit, the GPU's own time per frame (timestamps), each level
-against the default on the same save:
+Measured on an RTX 4090 at 2560x1440 with a 144 fps limit unless the table names another, the GPU's own time per frame
+(timestamps), each level against the default on the same save:
 
 | Setting | GPU time per frame |
 |---|---|
@@ -213,18 +296,32 @@ against the default on the same save:
 | Depth of field Portrait | +0.17 ms (3.11 → 3.28 ms) |
 | Bloom (any level) | none: three constants of a draw the game makes anyway |
 | Camera rain droplets Off | none (draws left out) |
+| Water reflections, open sea | +0.20 to +0.37 ms (1.97 → 2.34 ms with the camera level), +0.57 ms with no limit (2.04 → 2.61 ms) |
+| Water reflections, a lake | +0.08 ms with no limit (2.53 → 2.61 ms) |
 
-All of them held 144 fps. At the game's 60 fps cap none of them changed the frame rate or the frame time. Depth of
-field's work images (at 1440p about 83 MB, or 44 MB with Sky and Clouds both Soft) and ambient occlusion's (about 11 MB at Light, Medium and Screen-space rays, 44 MB at Strong) are freed when they are turned off.
+All of them held 144 fps. At the game's 60 fps cap none of them changed the frame rate or the frame time. With no
+limit, water reflections took the open sea from 344 to 328 fps and a lake from 251 to 246 fps. Depth of field's work
+images (at 1440p about 83 MB, or 44 MB with Sky and Clouds both Soft), ambient occlusion's (about 11 MB at Light,
+Medium and Screen-space rays, 44 MB at Strong) and water reflections' (about 10 MB) are freed when they are turned
+off.
 
-On a Steam Deck the same rows cost more of the GPU (Ambient occlusion Strong about +4.4 ms, depth of field about +1 ms)
-but hardly any frames. The recommended values and the measurements are in the Steam Deck guide:
-[step 4](steam-deck.md#recommended-setup) and [Graphics rows](steam-deck.md#graphics-rows).
+On a Steam Deck ambient occlusion and depth of field cost more of the GPU (Ambient occlusion Strong about +4.4 ms,
+depth of field about +1 ms) but hardly any frames. At the Deck's 40 fps limit, which it held, water reflections took
+0.4 to 0.9 ms at a lake and a river, and *All water* about 1.5 ms at sea. The recommended values and the measurements
+are in the Steam Deck guide: [step 4](steam-deck.md#recommended-setup) and
+[Graphics rows](steam-deck.md#graphics-rows).
 
 ## Limits
 
 - **Game version 2.0.0 only.** Ambient occlusion, bloom and the rain droplets find the game's shaders by their guest
-  code; on another version nothing is found and the game's own picture stays. Depth of field finds the scene by its
-  targets instead, so on another version it stays off in code too, also when `xcx.ini` or the environment sets it.
+  code; on another version nothing is found and the game's own picture stays. Depth of field and water
+  reflections find what they need another way, so on another version they stay off in code too, also when `xcx.ini` or
+  the environment sets them.
 - **Ambient occlusion** shows most on vegetation and in shade; in sunlit streets and open vistas it changes little.
 - **Depth of field** also softens markers the game draws into the scene (not the HUD).
+- **Water reflections** show only what is on screen: a cliff above the top edge or behind the camera does not mirror.
+  Lakes and rivers fall back to the game's own reflection there, the sea to the sky.
+- **Some water changes little or not at all.** New Los Angeles' water goes with *Lakes and rivers*: in the city it
+  looks much the same, and the water under the city mirrors the pillars. Some colored pools keep the game's look.
+- **The game's own band of light at the horizon**, on the sea and on lakes, comes and goes as the camera tilts, in
+  every setting: it is part of the game's highlight, which this row leaves alone.

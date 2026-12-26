@@ -41,7 +41,7 @@ static void crashed(const PlatCrash *c) {
 enum { GAMES = 4, LOG = 8192, WAIT = 15000 };
 
 typedef struct {
-    uint8_t type, peer, creator, reason, kind, to_all;
+    uint8_t type, peer, creator, reason, kind, to_all, capacity;
     uint32_t size, sum;
 } Seen;
 
@@ -76,7 +76,7 @@ static void seen(void *context, const CoopTpEvent *e) {
     Game *g = context;
     if (g->n == LOG) return;
     Seen *s = &g->log[g->n++];
-    *s = (Seen){e->type, e->peer, e->creator, e->reason, e->kind, e->to_all, (uint32_t)e->size, 0};
+    *s = (Seen){e->type, e->peer, e->creator, e->reason, e->kind, e->to_all, e->capacity, (uint32_t)e->size, 0};
     if (e->type == COOP_TP_MESSAGE) s->sum = tag_of(e->bytes, e->size);
 }
 
@@ -484,6 +484,7 @@ static void test_room(void) {
         ids |= 1u << coop_tp_self(g->tp);
         CHECK(g->log[0].type == COOP_TP_JOINED && count(g, COOP_TP_JOINED, 0) == 1, "game %d: JOINED first, once", i);
         CHECK(coop_tp_creator(g->tp) == 1 && g->log[0].creator == 1, "game %d knows the creator", i);
+        CHECK(g->log[0].capacity == 4, "game %d reads the room's four seats", i);
         CHECK(count(g, COOP_TP_PEER_JOINED, 0) == 3 && !count(g, COOP_TP_PEER_JOINED, coop_tp_self(g->tp)),
               "game %d: each other member joined once", i);
         CHECK(coop_tp_generation(g->tp) == coop_tp_generation(games[0].tp), "game %d has the room's generation", i);

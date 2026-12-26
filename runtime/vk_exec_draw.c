@@ -33,6 +33,7 @@
 #include "appendage_glyph.h"
 #include "vk_exec.h"
 #include "vk_upscale.h"
+#include "water.h"
 #include "platform/platform.h"
 
 #define MAX_BINDINGS 128
@@ -1453,6 +1454,8 @@ static VkDescriptorSet alloc_set(VkExec *ex, VkDescriptorSetLayout layout) {
     return VK_NULL_HANDLE;
 }
 
+_Static_assert(WATER_SUPPORT_OFFSET == SUPPORT_MAX, "the water shaders' fields follow the support buffer");
+static const float *water_in;   // the draw being built has reflecting water: its fields (water.h), else NULL
 static uint8_t sup_last[SUPPORT_MAX];   // the last support buffer's contents, while B.sup_valid
 static uint32_t support_bytes(void) { return grass_bend_on() ? SUPPORT_MAX : SUPPORT_BASE; }   // the same all run
 
@@ -1743,7 +1746,17 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
         if (n_sets == 2 && i == lo[1]) d0[1] = nd;
         VkDescSlot *o = &d[nd];
         int st = nvn_stage_of(b->stage), kind = 0;   // kind: 0 buffer, 1 image, 2 texel buffer view
-        if (b->kind == VK_PIPE_SUPPORT) {
+        if (b->kind == VK_PIPE_SUPPORT && water_in && (b->stages & VK_SHADER_STAGE_FRAGMENT_BIT)) {
+            // a buffer of its own: the draws after it keep theirs
+            float in[3];
+            VkDeviceSize so;
+            support_in(ex, in);
+            uint8_t tmp[WATER_SUPPORT_END] = {0};
+            support_fill(tmp, in[0], in[1], in[2]);
+            memcpy(tmp + WATER_SUPPORT_OFFSET, water_in, WATER_FLOATS * sizeof *water_in);
+            memcpy(scratch(ex, sizeof tmp, &o->buffer.buffer, &so), tmp, sizeof tmp);
+            o->buffer.offset = so, o->buffer.range = WATER_SUPPORT_END;
+        } else if (b->kind == VK_PIPE_SUPPORT) {
             float in[3];
             support_in(ex, in);
             if (!B.sup_valid || memcmp(in, B.sup_in, sizeof in)) {   // support_fill reads only these
@@ -1784,6 +1797,7 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
                     VkImage im = VK_NULL_HANDLE;
                     tex_info(ex, r, h, img, r->separate, &o[k].image, &im);
                     if (vk_ao_swap_image && im == vk_ao_swap_image && !img) vk_ao_swap(&o[k].image);   // Strong (vk_ao.c)
+                    if (slot == GFX_SLOT_WATER_HIST) vk_water_hist_swap(&o[k].image);
                     o[k].w[2] = (uint32_t)o[k].image.imageLayout;   // zero the tail padding
                 }
                 vk_texture_unlock();
@@ -2141,8 +2155,8 @@ int vk_exec_guest_hash(const prog_t *p, int nvn_stage, uint64_t *h, uint32_t *le
 //   that adds it to the scene).
 // The one rule for whether the Effects rows apply on this game build: only the 2.0.0 update was checked, and a build
 // with any of its world-detail sites is taken for it. The menu grays the rows by it; the draws above also need their
-// programs' hashes, which another build would not match, but the depth of field finds its draws by their targets, so
-// vk_bokeh.c read_setting asks this too.
+// programs' hashes, which another build would not match, but the depth of field finds its draws by their targets and the
+// water reflections by the shaders' structure, so vk_bokeh.c read_setting and vk_water_hist.c vk_water_on ask this too.
 int rt_effects_available(void) { return rt_grass_available() || rt_crowd_available() || rt_objlod_available(); }
 
 #define FX_AO_VS 0xabbcb083bd1f3d5full        // the full-screen vertex shader of the occlusion and its blurs
@@ -2354,6 +2368,27 @@ static int light_copy(VkExec *ex, float scale, VkDescriptorBufferInfo *out) {
     return 1;
 }
 
+// The pipeline of state s when it is built already: from the memo tables, else asked for without waiting.
+static int pipe_ready(const VkPipeState *s) {
+    if (pipe_memo_on()) {
+        if (PM.valid && !memcmp(&PM.s, s, sizeof *s)) return 1;
+        const uint32_t i = pmt_idx(s);
+        if (PMT[i].valid && !memcmp(&PMT[i].s, s, sizeof *s)) return 1;
+    }
+    const VkPipeInfo *info = NULL;
+    return vk_pipeline_graphics_async(s, &info, NULL, 0) && info;
+}
+
+// Water reflections (water.c): the fields of a draw whose shader has the version with reflections. 0: no camera.
+static int water_draw_fields(const VkExec *ex, float o[WATER_FLOATS]) {
+    const p_bind_buf *b = &ex->ubo[0][0];   // the vertex camera block (c3), read as vk_bokeh.c vk_bokeh_draw does
+    if (!b->addr || b->size != 0x300) return 0;
+    const float *f = (const float *)vk_usnap_bytes(b->addr, 0x300);
+    VkMemSpan ms;
+    if (!f && vk_mem_resolve(b->addr, 0x300, &ms)) f = (const float *)(uintptr_t)b->addr;
+    return f && vk_water_fields(f, o);
+}
+
 // Pass, shaders, pipeline, fixed state and resources for a draw. 0: the draw is skipped.
 // inst and ind only go to the frame dump: the draw's instance count (direct draws), and an indirect draw's argument
 // address (0 for a direct draw).
@@ -2446,6 +2481,15 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart, uint32
     s.depth_minus_w = (uint8_t)(nvn_depth_minus_w() != 0);
     s.y_flip = 1;
     s.prim_restart = (uint8_t)(restart != 0);
+    // Reflecting water, while the row has its kind on: the rewritten shader, once its pipeline is built; the game's until then.
+    float water[WATER_FLOATS];
+    const int refl = has_fs ? vk_water_on() : 0;
+    const GfxShader *wfs = refl ? gfx_shader_water(fs, refl > 1) : NULL;
+    if (wfs && !water_draw_fields(ex, water)) wfs = NULL;
+    if (wfs) {
+        s.fs = wfs;
+        if (!pipe_ready(&s)) s.fs = fs, wfs = NULL;
+    }
     const VkPipeInfo *info = NULL;
     int pending;
     // A draw of at most 6 vertices over half the render area or more (a full-screen triangle or quad, a tile) waits for
@@ -2536,7 +2580,9 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart, uint32
         mo_ovr[NVN_STAGE_FS][3] = fx_info;
         mo_ovr_on = 1, B.res_valid = 0;
     }
+    if (wfs) water_in = water, B.res_valid = 0;   // its fields and picture change every frame: always built in full
     bind_resources(ex, info);
+    water_in = NULL;
     if (fx_ovr) mo_ovr_on = 0, B.res_valid = 0;   // off again: the entries are unused until the next override sets them
     if ((fbl & ex->fb_dirty) || fb_war) feedback_barrier(ex);
     feedback_written(ex, &s, fb_reads);

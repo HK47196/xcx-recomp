@@ -119,6 +119,7 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
     vk_exec_hide_ui_frame();
     vk_ao_frame();
     vk_bokeh_frame();
+    vk_water_hist_frame();
     grass_bend_frame();
     vk_mvsurvey_frame();
     vk_mvprev_frame();

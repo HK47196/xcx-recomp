@@ -1,0 +1,11 @@
+{
+  "name": "grants-demo",
+  "about": "Every grant key at once: after chapter 10 with flight, three Skells (the last, a level 30 frame, is Cross's), fuel 3000, items, probes, key items, gear on Cross and Elma",
+  "after": "10",
+  "flight": true,
+  "skells": ["formula", "license", 67],
+  "fuel": 3000,
+  "items": ["material:516x10", "collectible:195x3", "precious:1x3", "battle:1x2"],
+  "probes": ["2x5", "3x2"],
+  "gear": ["cross:armor:40", "cross:armor:41", "cross:armor:42", "cross:armor:43", "cross:armor:44", "cross:weapon:18", "cross:weapon:32", "elma:armor:45", "elma:armor:46", "elma:armor:47", "elma:armor:48", "elma:armor:49", "bag:skell-weapon:135"]
+}

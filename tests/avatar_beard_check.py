@@ -1,6 +1,7 @@
 """Build and run tests/avatar_beard_check.c: the character creator's Mustache and Beard styles (runtime/avatar_beard.c) on a
 made-up creator UI object, model controller and head, and the player's own avatar in the field on a made-up game data
-record, with a mod folder and a profile folder under build/test. The plan mode runs the test hooks' "face" and
+record, with a mod folder and a profile folder under build/test. The pictures mode runs the style pictures
+(runtime/avatar_beard_icons.c) with a stand-in for the game's icon sheets. The plan mode runs the test hooks' "face" and
 "facialhair" plan lines (runtime/test_avatar.c) on the same field. One run per mode of the C file; each mode starts from
 empty folders. The ioerr mode runs a second build whose avatar_beard.c reads through tests/avatar_beard_ioerr.h, which
 fails a read of the picks file partway. No game files; the game side is checked in the game
@@ -18,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests' / 'diff'))
 from common import MSYS_BIN, compiler  # noqa: E402
 
-MODES = ('main', 'full', 'skip', 'header', 'toolong', 'field', 'write', 'styles', 'plan')
+MODES = ('main', 'full', 'skip', 'header', 'toolong', 'window', 'field', 'write', 'styles', 'plan', 'pictures')
 IOERR_MODES = ('ioerr',)
 
 
@@ -31,7 +32,8 @@ def main():
         env['PATH'] = str(MSYS_BIN) + os.pathsep + env.get('PATH', '')
     rt = ROOT / 'runtime'
     flags = [compiler(), '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-I', str(rt)]
-    check = [str(ROOT / 'tests' / 'avatar_beard_check.c'), str(rt / 'creator_ui.c'), str(rt / 'test_avatar.c')]
+    check = [str(ROOT / 'tests' / 'avatar_beard_check.c'), str(rt / 'creator_ui.c'), str(rt / 'test_avatar.c'),
+             str(rt / 'avatar_beard_icons.c'), str(rt / 'sha256.c')]
     subprocess.check_call(flags + check + [str(rt / 'avatar_beard.c'), '-o', str(exe)], env=env)
     ioerr_obj = work / 'avatar_beard_ioerr.o'
     ioerr_exe = exe.with_name(exe.stem + '_ioerr' + exe.suffix)

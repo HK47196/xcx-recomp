@@ -151,6 +151,8 @@ void input_cursor_suspend(int on) {
 
 int input_cursor_released(void) { return (cur_rel & CUR_REL) != 0; }
 
+void ikb_cursor_claim(void) { plat_xchg32(&cur_rel, 0); }
+
 void ikb_menu_closed(void) {
     int32_t o = cur_rel;
     if (o & CUR_ESC) plat_cas32(&cur_rel, 0, o);

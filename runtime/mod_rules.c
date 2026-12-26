@@ -8,6 +8,9 @@
 // rule reads is the event's copy, its own values or the mod state, so the same events give the same results on every PC,
 // chance included: a roll is a hash of the save's seed and the rule, never a clock. The rules listen only to the event
 // kinds a loaded mod's rules name (and save.loaded), so with no rules the game watch behind the events stays idle.
+//
+// Answers (what the game asks mods, mod_rules.h) are added up and published under the same lock whenever one may have
+// changed: after an event, when a mod comes or goes, when a save's values are in place. A hook only reads the sum.
 #include "mod_rules.h"
 #include "host.h"
 #include "mod_events.h"
@@ -33,6 +36,22 @@ static int name_ok(const char *s, size_t n) {
     return 1;
 }
 
+// ---- Questions
+static const struct { const char *name; uint32_t most; } questions[MOD_QUESTIONS] = {
+    [MOD_Q_CHEST_BONUS] = {"chest-bonus", 30},   // runtime/chest_roll.c: points on each chest rank's chance
+};
+static _Atomic uint32_t answer_now[MOD_QUESTIONS];
+
+static int question_of(const char *s, size_t n) {
+    for (int q = 0; q < MOD_QUESTIONS; q++)
+        if (strlen(questions[q].name) == n && !memcmp(questions[q].name, s, n)) return q;
+    return -1;
+}
+int mod_question(const char *name) { return name ? question_of(name, strlen(name)) : -1; }
+uint32_t mod_answer(int q) {
+    return q >= 0 && q < MOD_QUESTIONS ? atomic_load_explicit(&answer_now[q], memory_order_relaxed) : 0;
+}
+
 // ---- The compiled form
 enum { O_LIT, O_VAL, O_EV, O_FLAG };
 typedef struct { uint8_t k; uint32_t v; } Opnd;
@@ -49,12 +68,18 @@ typedef struct {
 enum { LANGS = 10, TEXT_MAX = MOD_ACT_TEXT };
 typedef struct { char key[48]; int n; char lang[LANGS][12]; char text[LANGS][TEXT_MAX]; } Text;
 typedef struct { char name[48], key[56]; uint32_t max; uint8_t keep; } ValDef;   // key: "logic/<name>" in the mod state
+typedef struct { char name[48]; int n; uint32_t from[MOD_RULES_TABLE_ROWS], to[MOD_RULES_TABLE_ROWS]; } Table;
+typedef struct { int8_t given, val, table; } Ans;   // table: -1 none
 
 typedef struct {
     char owner[64];   // its mod.json's "id" (runtime/mod_state.c, mod_id_ok: up to 63 bytes)
     ValDef vals[MOD_RULES_VALUES];
     uint32_t cur[MOD_RULES_VALUES];
     int nvals;
+    Table tables[MOD_RULES_TABLES];
+    int ntables;
+    Ans ans[MOD_QUESTIONS];
+    int nans;
     Text texts[MOD_RULES_TEXTS];
     int ntexts;
     char flags[MOD_RULES_FLAGS][96];   // the flag names its rules use
@@ -78,6 +103,13 @@ _Static_assert(MOD_RULES_MODS >= ROMFS_MODS_MAX, "every enabled mod may carry ru
 static PlatMutex rlock = PLAT_MUTEX_INIT;
 static Logic *logics[MOD_RULES_MODS];
 static int nlogics;
+// The scripts' answers, under rlock. off: its mod was on as a game-file mod and is switched off now.
+static struct { char owner[64]; int question; uint32_t value; int off; } scripted[MOD_RULES_SCRIPT_ANSWERS];
+static int nscripted;
+// under rlock: the ids that have been on as game-file mods since the start, and whether they are now
+static struct { char id[64]; int on; } data_mods[4 * ROMFS_MODS_MAX];
+static int ndata_mods;
+static atomic_uint mods_generation;   // mod_rules_mods_generation
 static atomic_uint listening;   // the event kinds the rules listen to: added as logics need them, never taken back
 
 // ---- Event fields: each event's fields by name, at the index of mod_events.h's a[]
@@ -550,28 +582,104 @@ static int texts_obj(Ctx *x, J *j) {
     return !j->bad;
 }
 
-// The parts in the order they depend on each other: values and texts before the rules that name them. A pass that
+static int tables_obj(Ctx *x, J *j) {
+    const char *k; size_t kn;
+    int first = 1;
+    if (!jlit(j, '{')) { FAIL(x, "\"tables\" is an object of names"); return 0; }
+    while (jmember(j, &first, &k, &kn)) {
+        if (!name_ok(k, kn)) { FAIL(x, "table \"%.*s\": not a name", (int)kn, k); return 0; }
+        for (int i = 0; i < x->L->ntables; i++)
+            if (jeq(k, kn, x->L->tables[i].name)) { FAIL(x, "table \"%.*s\" twice", (int)kn, k); return 0; }
+        if (x->L->ntables == MOD_RULES_TABLES) { FAIL(x, "more than %d tables", MOD_RULES_TABLES); return 0; }
+        Table *t = &x->L->tables[x->L->ntables];
+        memset(t, 0, sizeof *t);
+        memcpy(t->name, k, kn);
+        if (!jlit(j, '[')) { FAIL(x, "table \"%s\" is a list of [from, answer] rows", t->name); return 0; }
+        do {
+            if (t->n == MOD_RULES_TABLE_ROWS) { FAIL(x, "table \"%s\": more than %d rows", t->name, MOD_RULES_TABLE_ROWS); return 0; }
+            if (!jlit(j, '[') || !jnum(j, &t->from[t->n]) || !jlit(j, ',') || !jnum(j, &t->to[t->n]) || !jlit(j, ']')) {
+                FAIL(x, "table \"%s\", row %d: [from, answer], two whole numbers", t->name, t->n + 1);
+                return 0;
+            }
+            if (t->n ? t->from[t->n] <= t->from[t->n - 1] : t->from[0] != 0) {
+                FAIL(x, "table \"%s\", row %d: the first row starts at 0 and each row's \"from\" is higher than the last",
+                     t->name, t->n + 1);
+                return 0;
+            }
+            t->n++;
+        } while (jlit(j, ','));
+        if (!jlit(j, ']')) { FAIL(x, "table \"%s\" not closed", t->name); return 0; }
+        x->L->ntables++;
+    }
+    return !j->bad;
+}
+
+static int answers_obj(Ctx *x, J *j) {
+    const char *k, *s; size_t kn, n;
+    int first = 1;
+    if (!jlit(j, '{')) { FAIL(x, "\"answers\" is an object of names"); return 0; }
+    while (jmember(j, &first, &k, &kn)) {
+        const int q = question_of(k, kn);
+        if (q < 0) {
+            FAIL(x, "answer \"%.*s\": the game asks no such question in this build; a newer build's needs its capability in"
+                    " \"requires\"", (int)kn, k);
+            return 0;
+        }
+        if (x->L->ans[q].given) { FAIL(x, "answer \"%.*s\" twice", (int)kn, k); return 0; }
+        int val = -1, table = -1, f2 = 1;
+        const char *k2; size_t kn2;
+        if (!jlit(j, '{')) { FAIL(x, "answer \"%.*s\" is an object ({\"from\": value})", (int)kn, k); return 0; }
+        while (jmember(j, &f2, &k2, &kn2)) {
+            const int from = jeq(k2, kn2, "from");
+            if (!from && !jeq(k2, kn2, "through")) {
+                FAIL(x, "answer \"%.*s\": \"%.*s\" is not a part of an answer (from, through)", (int)kn, k, (int)kn2, k2);
+                return 0;
+            }
+            if (!jstr(j, &s, &n, NULL)) {
+                FAIL(x, "answer \"%.*s\": \"%.*s\" names a %s", (int)kn, k, (int)kn2, k2, from ? "value" : "table");
+                return 0;
+            }
+            int *found = from ? &val : &table;
+            *found = from ? val_index(x->L, s, n) : -1;
+            for (int i = 0; !from && i < x->L->ntables; i++)
+                if (jeq(s, n, x->L->tables[i].name)) *found = i;
+            if (*found < 0) {
+                FAIL(x, "answer \"%.*s\": \"%.*s\" is no %s of this mod", (int)kn, k, (int)n, s, from ? "value" : "table");
+                return 0;
+            }
+        }
+        if (j->bad) return 0;
+        if (val < 0) { FAIL(x, "answer \"%.*s\" has no \"from\"", (int)kn, k); return 0; }
+        x->L->ans[q] = (Ans){.given = 1, .val = (int8_t)val, .table = (int8_t)table};
+        x->L->nans++;
+    }
+    return !j->bad;
+}
+
+// The parts in the order they depend on each other: values, tables and texts before what names them. A pass that
 // can't step over another pass's part stops there: that part's own pass says what is wrong with it.
 static int compile(Ctx *x, const char *json, size_t n) {
-    static const char *const order[] = {"values", "texts", "rules"};
-    for (int pass = 0; pass < 3; pass++) {
+    static const struct { const char *name; int (*reader)(Ctx *, J *); } parts[] = {
+        {"values", values_obj}, {"tables", tables_obj}, {"texts", texts_obj}, {"answers", answers_obj}, {"rules", rules_list}};
+    enum { PASSES = sizeof parts / sizeof *parts };
+    for (int pass = 0; pass < PASSES; pass++) {
         J j = {json, json + n, 0, 0};
         const char *k; size_t kn;
         int first = 1;
         if (!jlit(&j, '{')) { FAIL(x, "\"logic\" is an object"); return 0; }
         while (jmember(&j, &first, &k, &kn)) {
-            if (!jeq(k, kn, order[pass])) {
+            if (!jeq(k, kn, parts[pass].name)) {
                 int known = 0;
-                for (int i = 0; i < 3; i++) known |= jeq(k, kn, order[i]);
-                if (!known) { FAIL(x, "\"%.*s\" is not a part of \"logic\" (values, texts, rules)", (int)kn, k); return 0; }
+                for (int i = 0; i < PASSES; i++) known |= jeq(k, kn, parts[i].name);
+                if (!known) { FAIL(x, "\"%.*s\" is not a part of \"logic\" (values, tables, texts, answers, rules)", (int)kn, k); return 0; }
                 jskip(&j);
                 if (j.bad) break;
                 continue;
             }
-            const int ok = pass == 0 ? values_obj(x, &j) : pass == 1 ? texts_obj(x, &j) : rules_list(x, &j);
-            if (!ok || x->failed) { FAIL(x, "\"%s\" is not readable as JSON", order[pass]); return 0; }
+            const int ok = parts[pass].reader(x, &j);
+            if (!ok || x->failed) { FAIL(x, "\"%s\" is not readable as JSON", parts[pass].name); return 0; }
         }
-        if (j.bad && pass == 2) { FAIL(x, "\"logic\" is not readable as JSON"); return 0; }
+        if (j.bad && pass == PASSES - 1) { FAIL(x, "\"logic\" is not readable as JSON"); return 0; }
 
     }
     return 1;
@@ -720,6 +828,125 @@ static void start_when_ready(Logic *L, uint32_t save_loads) {
     if (!L->started && mod_state_owner_on(L->owner)) start_values(L);
 }
 
+// ---- Answers
+static atomic_int answering;        // how many answers the rules give (a script's depends on no event and no save)
+static uint32_t published_loads;    // under rlock: the save load the published answers are of
+static int unsettled;               // under rlock: a mod answers once its values are this save's
+
+static uint32_t answer_of(const Logic *L, const Ans *a) {
+    const uint32_t v = L->cur[a->val];
+    if (a->table < 0) return v;
+    const Table *t = &L->tables[a->table];
+    int r = 0;
+    while (r + 1 < t->n && v >= t->from[r + 1]) r++;
+    return t->to[r];
+}
+
+// Under rlock, whenever an answer may have changed: each question's sum, ready to be read.
+static void publish(void) {
+    const uint32_t save_loads = mod_state_save_loads();
+    uint64_t sum[MOD_QUESTIONS] = {0};
+    int n = 0, wait = 0;
+    for (int m = 0; m < nlogics; m++) {
+        const Logic *L = logics[m];
+        if (!L->nans) continue;
+        n += L->nans;
+        if (!L->started || L->started_loads != save_loads) { wait = 1; continue; }   // the values are not this save's (yet)
+        for (int q = 0; q < MOD_QUESTIONS; q++)
+            if (L->ans[q].given) sum[q] += answer_of(L, &L->ans[q]);
+    }
+    for (int i = 0; i < nscripted; i++)
+        if (!scripted[i].off) sum[scripted[i].question] += scripted[i].value;
+    for (int q = 0; q < MOD_QUESTIONS; q++)
+        atomic_store_explicit(&answer_now[q], sum[q] < questions[q].most ? (uint32_t)sum[q] : questions[q].most, memory_order_relaxed);
+    published_loads = save_loads, unsettled = wait;
+    atomic_store(&answering, n);
+}
+
+// Every present, while a mod answers: after a load the answers are the new save's as soon as its values are in place,
+// whether or not an event the mod listens to comes.
+static void answers_settle(void) {
+    if (!atomic_load(&answering)) return;
+    const uint32_t save_loads = mod_state_save_loads();
+    plat_mutex_lock(&rlock);
+    if (save_loads != published_loads || unsettled) {
+        const int same_play = mod_state_same_play();
+        for (int i = 0; same_play && i < nlogics; i++)
+            if (logics[i]->nans) start_when_ready(logics[i], save_loads);
+        if (same_play || save_loads != published_loads) publish();
+    }
+    plat_mutex_unlock(&rlock);
+}
+
+// Under rlock: 1 on as a game-file mod, 0 switched off since the start, -1 never on as one (a script alone).
+static int data_mod(const char *owner) {
+    for (int i = 0; i < ndata_mods; i++)
+        if (!strcmp(data_mods[i].id, owner)) return data_mods[i].on;
+    return -1;
+}
+
+int mod_rules_mod_off(const char *owner) {
+    plat_mutex_lock(&rlock);
+    const int off = data_mod(owner) == 0;
+    plat_mutex_unlock(&rlock);
+    return off;
+}
+uint32_t mod_rules_mods_generation(void) { return atomic_load(&mods_generation); }
+
+void mod_rules_capabilities(int on) {
+    for (int q = 0; q < MOD_QUESTIONS; q++) {
+        char name[64];
+        snprintf(name, sizeof name, "answer-%s", questions[q].name);
+        mod_capability_set(name, on);
+    }
+}
+
+int mod_rules_script_answer(const char *owner, const char *name, uint32_t value) {
+    const int q = mod_question(name);
+    if (q < 0) return -1;
+    if (!owner || strlen(owner) >= sizeof scripted[0].owner) return 0;
+    plat_mutex_lock(&rlock);
+    int i = 0;
+    while (i < nscripted && (scripted[i].question != q || strcmp(scripted[i].owner, owner))) i++;
+    const int fresh = i == nscripted, ok = i < MOD_RULES_SCRIPT_ANSWERS && data_mod(owner) != 0;
+    if (ok && fresh) {
+        snprintf(scripted[i].owner, sizeof scripted[i].owner, "%s", owner);
+        scripted[i].question = q, scripted[i].off = 0, nscripted++;
+    }
+    if (ok && (fresh || scripted[i].value != value)) scripted[i].value = value, publish();
+    plat_mutex_unlock(&rlock);
+    return ok;
+}
+
+void mod_rules_script_drop(const char *owner) {
+    plat_mutex_lock(&rlock);
+    const int had = nscripted;
+    for (int i = 0; i < nscripted;)
+        if (!strcmp(scripted[i].owner, owner)) scripted[i] = scripted[--nscripted];
+        else i++;
+    if (nscripted != had) publish();
+    plat_mutex_unlock(&rlock);
+}
+
+// Under rlock, when the enabled mods change: a script runs on until the game restarts, but once its mod is switched off its
+// answer is left out, as its events and actions are (mod_game_let_in), and counts again when the mod is back on. A script
+// without game files (never in the list) answers on.
+static void scripted_mods_changed(void) {
+    for (int i = 0; i < nscripted; i++) {
+        const int on = data_mod(scripted[i].owner);
+        if (on >= 0) scripted[i].off = !on;
+    }
+}
+
+static void data_mod_is_on(const char *id) {   // under rlock
+    int i = 0;
+    while (i < ndata_mods && strcmp(data_mods[i].id, id)) i++;
+    if (i == (int)(sizeof data_mods / sizeof *data_mods))   // full: the place of one that is off (fewer than that are on)
+        for (i = 0; i < ndata_mods - 1 && data_mods[i].on;) i++;
+    if (i == ndata_mods) ndata_mods++;
+    snprintf(data_mods[i].id, sizeof data_mods[i].id, "%s", id), data_mods[i].on = 1;
+}
+
 static void on_event(const ModEvent *e, void *user) {
     (void)user;
     // A load under way: the values are the last save's. A save time the game moved itself (a fast travel, a wipe) is no
@@ -731,6 +958,7 @@ static void on_event(const ModEvent *e, void *user) {
         start_when_ready(logics[m], save_loads);
         run(logics[m], e);
     }
+    if (atomic_load(&answering)) publish();
     plat_mutex_unlock(&rlock);
 }
 
@@ -764,7 +992,7 @@ static int logic_of(const char *owner) {   // under rlock: the owner's logic's i
 static void drop_logic(const char *owner) {
     plat_mutex_lock(&rlock);
     const int i = logic_of(owner);
-    if (i >= 0) free(logics[i]), logics[i] = logics[--nlogics];
+    if (i >= 0) free(logics[i]), logics[i] = logics[--nlogics], publish();
     plat_mutex_unlock(&rlock);
 }
 
@@ -801,7 +1029,8 @@ static int compile_logic(const char *owner, const ModManifest *man, const char *
 
 // Puts a compiled logic in place of what its owner had: 1, or 0 when MOD_RULES_MODS others have one (L is freed).
 static int install(Logic *L) {
-    if (mod_state_same_play()) start_when_ready(L, mod_state_save_loads());   // loaded with a save in place: its kept values now
+    const uint32_t save_loads = mod_state_save_loads();
+    if (mod_state_same_play()) start_when_ready(L, save_loads);   // loaded with a save in place: its kept values now
     const uint32_t on = L->on;
     plat_mutex_lock(&rlock);
     const int i = logic_of(L->owner);
@@ -809,6 +1038,7 @@ static int install(Logic *L) {
     if (i >= 0) free(logics[i]), logics[i] = L;
     else if (nlogics < MOD_RULES_MODS) logics[nlogics++] = L;
     else ok = 0;
+    publish();
     plat_mutex_unlock(&rlock);
     if (!ok) free(L);
     else listen_for(on);
@@ -889,6 +1119,7 @@ void mod_rules_update(void) {
     const uint32_t gen = romfs_mods_generation(), sw = mod_state_switches(), loads = mod_state_loads();
     if (gen == gen_seen && sw == switches_seen) {
         if (loads != loads_seen) loads_seen = loads, left_out_lines();   // another save: its own lines
+        answers_settle();
         return;
     }
     gen_seen = gen, switches_seen = sw, loads_seen = loads;
@@ -930,6 +1161,12 @@ void mod_rules_update(void) {
         if (kept) i++;
         else snprintf(gone[ngone++], sizeof gone[0], "%s", logics[i]->owner), free(logics[i]), logics[i] = logics[--nlogics];
     }
+    for (int i = 0; i < ndata_mods; i++) data_mods[i].on = 0;
+    for (int i = 0; i < n; i++)
+        if (mods[i].id[0]) data_mod_is_on(mods[i].id);
+    scripted_mods_changed();
+    atomic_fetch_add(&mods_generation, 1);
+    publish();
     uint32_t on = 0;   // the kept ones' kinds: listened to again in case the listeners were full before
     for (int i = 0; i < nlogics; i++) on |= logics[i]->on;
     plat_mutex_unlock(&rlock);
@@ -954,6 +1191,7 @@ void mod_rules_update(void) {
         const uint32_t save_loads = mod_state_save_loads();
         plat_mutex_lock(&rlock);
         for (int i = 0; i < nlogics; i++) start_when_ready(logics[i], save_loads);
+        publish();
         plat_mutex_unlock(&rlock);
     }
 }

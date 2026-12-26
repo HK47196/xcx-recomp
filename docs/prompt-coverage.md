@@ -88,7 +88,7 @@ Original retains unchanged game rendering, and Automatic selects the same native
 
 The immutable artwork ID now uses bits 32–38 (seven bits); reserved bits 39–43, generation bits 44–55 and the upper tag remain separate. Fixed capacity is 128, with 75 available images allocated only on demand. The 192-record generation history is unchanged. No new upload/release mechanism or global atlas mutation was introduced. The fifth licensed UV region is Board ZL at (448,64), with exact record hash `7ce0a3a3a806647b28e56f64b57346a6360500bdc5420525ca7e5de94fad4fa9`.
 
-Button layout is existing upstream behavior: upstream `input_map.c` has Nintendo/Xbox physical face-button maps and `menu.cpp:tab_controls` exposes `XCX_PAD_LAYOUT`. That option changes which virtual actions physical buttons emit. Glyph style and appearance change only what verified guides display. This pass does not modify the physical map.
+Button layout is existing upstream behavior: upstream `input_map.c` has Nintendo/Xbox physical face-button maps and `menu.cpp:ctl_pad_page` exposes `XCX_PAD_LAYOUT`. That option changes which virtual actions physical buttons emit. Glyph style and appearance change only what verified guides display. This pass does not modify the physical map.
 
 Upstream was checked again: latest master `feb125c` adds only Division Rewards clock handling in `runtime/ov_system.c` beyond the reviewed `59803d9` baseline. It is unrelated and was not merged or copied into this feature. The conflict-resolution merge and patch table remain intact. Naming documentation stays on its own branch; Windows still uses the native Win32 popup and has no reachable SDL controller grid. No Windows keyboard implementation or Lua changes are included.
 
