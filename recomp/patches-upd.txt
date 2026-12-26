@@ -946,13 +946,16 @@ site xcx60 main 9a7610 52800089 528000a9
 # - main+0x9f1c38 (via main+0x9a80c0): i16 +0x2a vs [0x1d87e60] (60 frames = 2 s normal / 2 frames fast) -> evicts via
 #   9a81d4.
 # Add render-thread whole 30 Hz ticks page[+0xac] instead of 1 (dead scratch regs: x10 at 9f0ac4/9f0d2c/9f1c44,
-# x11 at 9f1590; no flags touched outside 9f15ec).
-site xcx60 main 9f0ac4 11000508 @page:x10 b940ad4a 0b0a0108
+# x11 at 9f1590; no flags touched outside 9f15ec). On the three counters reset to 0 after the sweep on every frame an
+# item is used (9f0abc reset at 9f0edc, 9f157c at a000cc, 9f1c38 at a0003c), cap the step to min(tick, 1) via
+# orr wN, wN, wN, lsr #1 + and wN, wN, #1 (exact for tick 0..3; STEP_MAX_S caps tick <= 2) so a tick == 2 hitch below
+# 30 fps cannot bump an in-use item from age 0 to 2 and evict it under the 2-tick fast limit.
+site xcx60 main 9f0ac4 11000508 @page:x10 b940ad4a 2a4a054a 1200014a 0b0a0108
 site xcx60 main 9f0d2c 11000508 @page:x10 b940ad4a 0b0a0108
-site xcx60 main 9f1590 11000529 @page:x11 b940ad6b 0b0b0129
+site xcx60 main 9f1590 11000529 @page:x11 b940ad6b 2a4b056b 1200016b 0b0b0129
 site xcx60 main 9f15d0 11000509 @page:x10 b940ad4a 1200150b 0b0a0169
 site xcx60 main 9f15ec 6b0a011f 5101012c 5100fd6b 0a2c016b 2a8b7d4a 1200154a 6b0a011f
-site xcx60 main 9f1c44 11000508 @page:x10 b940ad4a 0b0a0108
+site xcx60 main 9f1c44 11000508 @page:x10 b940ad4a 2a4a054a 1200014a 0b0a0108
 
 # Grass distance (runtime/grass.c, XCX_GRASS_DISTANCE). runtime/grass.c writes three floats to the patch page: +0x100
 # the scale, +0x104 the fine window (30 m x scale; 30 m with Far grass Lighter) and +0x108 the minimum range (30 m x
