@@ -107,6 +107,7 @@ Mods that add new content to the game: regions, enemies, collectibles and more. 
 | [Mod state](mod-state.md) | how a mod remembers events, discoveries and collectibles in your save |
 | [Answered flags and options](mod-flag-answers.md) | flags a built-in feature answers or hears, and the numbers a mod gives a feature in `mod.json` |
 | [Settings pages](mod-settings.md) | a settings page for your mod in F1 > Mods, from `mod.json` or Lua: sections, descriptions, translations; conditions in your tables that follow a setting without a restart; variants and table values picked by a setting |
+| [WebAssembly mods](wasm-mods.md) | the builder of mods compiled to WebAssembly: its check, step limit and calls (the game does not load them yet) |
 | [Mod logic](mod-logic.md) | game events and actions: a Lua mod that reacts to defeats, loads and areas without slowing the game |
 | [Collectopedia pictures](collectopedia-pictures.md) | giving each new collectible its own picture |
 | [Mod status lines](mod-status.md) | a short line under a mod's row in the Mods tab about the save you have loaded |

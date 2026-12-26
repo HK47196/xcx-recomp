@@ -126,3 +126,7 @@ jobs:
       - name: Mbed TLS pins
         if: runner.os == 'Linux'
         run: python tools/mbedtls_units.py
+      # deps/wabt against WABT's own release archive, file by file
+      - name: WABT pins
+        if: runner.os == 'Linux'
+        run: python tools/check_wabt_pins.py

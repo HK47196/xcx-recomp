@@ -571,8 +571,10 @@ def build_python(out, llvm, sysroot):
 def collect_licenses(out, sysroot):
     lic = out / 'licenses'
     import build_unpack
+    import build_wasm2c
     import mbedtls_units
     build_unpack.copy_license(lic)
+    build_wasm2c.copy_license(lic)
     mbedtls_units.copy_license(lic)
     lic.mkdir(parents=True, exist_ok=True)
     doc = sysroot / 'usr' / 'share' / 'doc'

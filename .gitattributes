@@ -16,3 +16,7 @@ third_party/fsr4up-vk/** -text linguist-vendored
 # Copied from Mbed TLS's release byte for byte and pinned by SHA-256 in deps/mbedtls/pins.json.
 deps/mbedtls/pristine/** -text
 deps/mbedtls/LICENSE -text
+
+# Copied from WABT's release byte for byte and pinned by SHA-256 in deps/wabt/pins.json.
+deps/wabt/pristine/** -text
+deps/wabt/LICENSE -text
