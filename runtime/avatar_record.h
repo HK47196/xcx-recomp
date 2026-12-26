@@ -9,6 +9,8 @@
 #define BASE_FACES 7
 #define FIELD_READ_GAP 30       // ticks between two reads of the player's record
 #define CTL_FLAGS 0x2bc         // u32 of the model controller: & AVATAR_MASK is AVATAR_MALE or AVATAR_FEMALE on an avatar
+// The player's own controller reads AVATAR_MALE with a female body too, so for the player the flags do not give the
+// gender. A female companion (Elma) reads AVATAR_FEMALE.
 #define AVATAR_MASK 0x1c
 #define AVATAR_MALE 0xc
 #define AVATAR_FEMALE 0x14

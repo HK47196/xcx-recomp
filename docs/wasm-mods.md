@@ -49,6 +49,7 @@ They run on the mod thread, never on the game's. `event_get` reads the event's f
 api 2 with the same checks and limits ([lua-mods.md](lua-mods.md)). What differs:
 
 - **`saved_version`** of a loaded save is not there yet, and `has("save.loaded.saved_version")` is 0.
+- **Answers** ([mod-logic.md](mod-logic.md#answers)) are given by the mod's rules. A module has no call for them yet, and `has("answer.chest-bonus")` is 0.
 - **Before the game has started,** in `init` and `on_started`, flags and values read 0 and actions are refused, with a line in the log. Settings are there.
 - **Settings.** A choice is its place in the list, from 0, where Lua gets its id: adding a choice before another changes what a number means. A setting
   the page does not have is 0 with a line in the log, not a fault. A number below 0 needs a cast to `int32_t`.

@@ -98,6 +98,28 @@ site xcx60 main 2dccec 321c0128 bd402a63 1e2e1002 1e222822 7e22e463 1e26006a 121
 # as every line start reads it unchecked. Replaces `fcmp s0, s1` (s0 the life, s1 1.0, x0 the line); x10, x11, s2 and
 # s3 are free until the function returns.
 site xcx60 main 2e5c74 1e212000 b940080a f0011f6b f946a56b bd401562 bd415003 7e23e442 1e26004b 1301054a 0a0b014a 1e270142 1e217803 2ea21c60 1e212000
+# Cutscene motion expiry (free-camera and unlocked cutscenes): event actor motion components count a motion's frame
+# duration down by the event clock's delta each update and tear down the animation when the remaining time drops below
+# 0.0 (main+0x2b388c slots 0 and 1, main+0x2b461c for full cutscenes, and their companion weight timer main+0x2b7448;
+# teardown dispatches actor vtable+0x1d0 -> main+0x2c08f8 -> main+0x3037d8, clearing [model+0x18] so items without a
+# fallback idle revert to bind pose). On whole 30 fps steps, a duration matching a following evt.wait (e.g. 180 frames
+# before evt_sel.play) lands on 0.0 and stays active while the choice pauses the clock; above 30 fps, the clock's
+# fractional wait overshoot and float32 accumulation drift push remaining slightly negative on the crossing frame,
+# tearing down the pose before evt.wait wakes to pause the clock. Comparing against -1.0 with b.hi (keep active while
+# remaining > -1.0 or unordered, expire at <= -1.0) preserves the exact 30 fps whole-frame expiry decision for integer
+# durations (0.0 stays active, -1.0 expires) while absorbing sub-frame wait overshoot and float32 drift. s16 is a
+# caller-saved scratch register unused in all three functions; intervening stores do not alter NZCV.
+# main+0x2b388c: real-time / free-camera event motion component (slot 0 at +0xb0, slot 1 at +0x150)
+site xcx60 main 2b3994 1e202008 1e3e1010 1e302000
+site xcx60 main 2b399c 540003a5 540003a8
+site xcx60 main 2b3a28 1e202008 1e3e1010 1e302000
+site xcx60 main 2b3a2c 54000185 54000188
+# main+0x2b461c: full-cutscene motion component (+0x24)
+site xcx60 main 2b46c0 1e202008 1e3e1010 1e302000
+site xcx60 main 2b46c8 540000e5 540000e8
+# main+0x2b7448: companion motion weight timer (+0x14, dispatches actor vtable+0x1a0)
+site xcx60 main 2b746c 1e202008 1e3e1010 1e302000
+site xcx60 main 2b7474 54000125 54000128
 
 # The Soul Challenge ring (the timing prompt in battle): its update (around main+0x5c626c) takes a fixed amount per
 # frame, +0x120 of the prompt, off the time left at +0x11c, so above 30 fps the ring shrank fast. The amount is

@@ -25,7 +25,7 @@ struct CoopSession {
     struct {                    // one session; all zero when IDLE
         void *tp;
         unsigned state, port;
-        unsigned self, creator, generation;
+        unsigned self, creator, generation, capacity;
         uint32_t arrivals;
         CoopPeer peer[COOP_MAX_PEERS];      // [id - 1]; id 0: no member
         int ending;             // the session is over as soon as the transport's poll has returned
@@ -114,6 +114,8 @@ static void event(void *context, const CoopTpEvent *e) {
         if (s->now.state != COOP_SESSION_JOINING || !coop_station_of(e->peer, e->creator)) break;
         s->now.state = COOP_SESSION_ACTIVE;
         s->now.self = e->peer, s->now.creator = e->creator;
+        // A transport that does not say (a test's) has the largest room.
+        s->now.capacity = e->capacity >= 2 && e->capacity <= COOP_MAX_PEERS ? e->capacity : COOP_MAX_PEERS;
         s->now.generation = s->last_generation = s->transport.generation(s->now.tp);
         add(s, e->peer);
         if (s->on_session) s->on_session(s->on_session_context, 1, 0);
@@ -186,6 +188,7 @@ unsigned coop_session_self(const CoopSession *s) { return active(s) ? s->now.sel
 unsigned coop_session_creator(const CoopSession *s) { return active(s) ? s->now.creator : 0; }
 unsigned coop_session_generation(const CoopSession *s) { return active(s) ? s->now.generation : 0; }
 unsigned coop_session_port(const CoopSession *s) { return s->now.port; }
+unsigned coop_session_capacity(const CoopSession *s) { return active(s) ? s->now.capacity : 0; }
 
 unsigned coop_roster_mask(const CoopSession *s) {
     unsigned mask = 0;

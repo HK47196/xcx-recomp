@@ -17,14 +17,14 @@ glslangValidator (tools/fsr3lib/build.py), the .NET 10 SDK and Python 3.12+ with
     llvm/      LLVM 23 (clang, lld, llvm-ar, the clang resource headers) and llvm/sysroot: the files of the sniper SDK
                sysroot the game's compile and link read, nothing else (recorded while building the runtime library)
     runtime/   libxcxrt.a and libxcxrt-v2.a (build_game.py --make-runtime-lib --sysroot, --cpu x86-64-v3 and -v2), the
-               runtime headers, romfs.c, patches.c, ov_zstd.c and mod_menu_adapter.c (compiled per install),
+               runtime headers, romfs.c, patches.c and mod_menu_adapter.c (compiled per install),
                xcx.png (the window icon), deps/ (Vulkan headers 1.4.363, VMA, zstd
                built static; SDL3, Opus and libvpx come from the sysroot)
     bin/       xcx_xlate (+ .id), hactool, ninja, xcx-unpack (tools/build_unpack.py), libSDL3.so.0 (the sysroot's;
                the game finds it beside itself), libffx_fsr3_vk.so (AMD's FSR 3.1, built from the FidelityFX SDK's open
                source by tools/fsr3lib/build.py; the setup copies it beside the game for upscaler = fsr3)
     third_party/fsr4up-vk/   fsr4up-vk's source, which the setup's FidelityFX step builds (installer/fsr4up.py)
-    recomp/, tools/, data/, installer/, licenses/, THIRD_PARTY_NOTICES.md, xcx.ini.example, docs/mods/, public API references and examples/mods/hello/, VERSION
+    recomp/, tools/, data/, installer/, licenses/, THIRD_PARTY_NOTICES.md, xcx.ini.example, docs/mods/, public API references and examples/mods/, VERSION
     AppRun, xcx-setup.desktop, xcx-setup.png   the AppImage entry: python/bin/python3 -m installer.gui
     xcx-setup  the start script of the unpacked folder (the tarball): runs AppRun with its arguments
 

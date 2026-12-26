@@ -77,8 +77,31 @@ In the order of the release notes:
 | `Documentation` | `README.md` and the pages under `docs/` about the game, its features, Setup and modding |
 | `Internal` | code changes nobody notices yet, builds, tests, developer tools, how the project is run, and the docs on those |
 
-`Documentation` and `Internal` are not for players: on the release page they are only inside HTML comments (seen while
-editing, not shown), in `CHANGELOG.md` under their own headings, and the "What's new" window leaves them out.
+`Documentation` and `Internal` are not for players: on the release page they are in a collapsed list at the end, in
+`CHANGELOG.md` under their own headings, and the game's "What's new" and update windows leave the lists out. Write
+an `Internal` line for the people who build the project: what they can do now, or what got faster or safer, not only
+what was changed ("Test plans can wait on a line of the game's log", not "Add a regex branch to the plan parser").
+
+## For contributors
+
+The release page has a short section, "For contributors", between the players' part and the collapsed list. It says how
+the project's health improved and what that means for people who contribute, or are thinking about it. The game's
+update window shows it too, below the players' notes: a player who sees that the project is active may want to join in.
+Whoever makes the release writes it from the `Documentation` and `Internal` lines:
+
+- Three to six points, each saying what a contributor gains, with its numbers and credit like any other line.
+- Shorter waits, easier testing, clearer guides and safer changes belong there. Housekeeping (merge-backs, version
+  bumps) and groundwork nobody can use yet do not.
+- Measure a number on release day and compare it with the last release, not with a low point in between.
+- End with a link to the contributing guide for people who are new, as a full address
+  (`https://github.com/jmars125/xcx-recomp/blob/master/CONTRIBUTING.md`): a relative link does not work on a release page.
+  The update window shows only a link's text, so the sentence has to read well without the link.
+- A release with nothing to say there leaves the section out; many patches will.
+
+The game's update window shows nothing below the line `<!-- xcx: window end -->`, which the script prints. Keep it below
+this section and above the collapsed list and the list of pull requests: the window can't collapse anything. The thanks
+to testers and new contributors go above it too. A release with no text above the line needs a sentence there, or the
+window shows no notes. The script's reminder to write this section is a comment, so it does not count.
 
 ## Release notes
 

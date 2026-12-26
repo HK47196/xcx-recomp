@@ -207,6 +207,11 @@ is older than it, even after newer releases without the marker. The marker is an
 GitHub does not show it. The notes are drawn in the window from their Markdown: headings, lists, bold and the text of
 links. HTML comments and tags are dropped, and anything else shows as plain text.
 
+The window shows the notes down to the line `<!-- xcx: window end -->`; without that line it shows all of them. The
+players' part and the short section for contributors are above it. What is below it (the collapsed list of documentation
+and internal changes and the list of pull requests) is only on the release page. `tools/gather_changelog.py` prints the
+line where it belongs (`changelog/README.md`, "For contributors"). An important-fix marker counts wherever it is.
+
 For tests, the environment variable `XCX_UPDATE_FEED` (an https URL or a local file in the shape of GitHub's releases
 API; it is not an `xcx.ini` setting) replaces the GitHub request, and every title screen then checks. The answer, the
 skip and the card then live in `update/state-test.json`, so a test never touches the player's `update/state.json`.

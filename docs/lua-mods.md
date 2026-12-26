@@ -104,11 +104,20 @@ return {
   `true` means the action was accepted, not that it is done: it is applied on the game thread at a later safe point,
   and may still be dropped there (a save load first; the log says so). `false` means it was refused at once (not
   declared, a bad value, queue full, a game build other than 2.0.0); the log says why.
+- `host.answer.set(question, number)` answers a question the game asks mods, such as `chest-bonus` (the list is in
+  [mod-logic.md](mod-logic.md), "Answers"). The answer stands until the next `set`, also across a save load, so set it
+  again in `game.save.loaded`, not only in `init`: a mod that stopped with an error and runs again after a load has none,
+  and in `init` a package whose `mod.json` has `requires` is not let in yet (`false`). While the mod's data half is
+  switched off its answer is left out; switched on again, the last one counts until the next `set`. A mod without a data
+  half answers until the next start.
+  `true` means it was taken; `false` that it wasn't (the mod's data half is switched off, or no room). A question this
+  build doesn't ask is an error: check `host.has('answer.chest-bonus')` first. A handler runs a moment after its event,
+  so a number that must count for that very defeat belongs in rules.
 - `host.flag(name)` reads a flag the package's `mod.json` declares; `nil` when there is no such one. A mod's own
   `host.action.flag` shows in `host.flag` only once the action is applied, so keep what a handler just decided in a
   Lua variable too (as `done` above).
-- `host.has(name)` says whether this build has a capability: `game.<event>`, `host.<call>` (`host.action.give`,
-  `host.log`) or a
+- `host.has(name)` says whether this build has a capability: `game.<event>`, `answer.<question>`, `host.<call>`
+  (`host.action.give`, `host.log`) or a
   field added after the event first shipped (`event.seq`, `event.time`, `save.loaded.saved_version`). A mod written for
   a newer build asks before it uses what it needs.
 - `host.limits` holds this build's limits as numbers: `mods`, `memory` (bytes per mod), `memory_total` (all mods), `steps_per_call`,

@@ -68,6 +68,7 @@ int rt_battle_spoils_hud(Cpu *c);
 void rt_watch_family(Cpu *c);                // game_watch.c: the game counts a defeat for the enemy's family (x0)
 void rt_field_defeat(Cpu *c);                 // game_field.c: the game reported a defeated enemy (w1 = its row)
 void rt_watch_jump(Cpu *c);                  // game_watch.c: the game asks for a map jump (x0 = the request)
+void rt_chest_roll(Cpu *c);                  // chest_roll.c: before the rank roll of a defeated enemy's chest (w2 = bonus)
 void rt_field_notice(Cpu *c);                 // game_field.c: the game's own notice window updates (x0)
 void rt_battle_music_pick(Cpu *c);             // battle_music.c: before the game picks the music layer to play
 void rt_battle_music_lock(Cpu *c, int start);  // battle_music.c: before a battle lock starts or ends
@@ -88,7 +89,10 @@ int rt_coop_topic_subscribe(Cpu *c);
 int rt_coop_topic_publish(Cpu *c);
 int rt_coop_player_read(Cpu *c);        // coop_players.c, the players in the world
 int rt_coop_skell_read(Cpu *c);         // coop_players.c, the players' Skells
+int rt_coop_skell_set(Cpu *c, unsigned at, unsigned n);
 void rt_coop_skell_event(Cpu *c);       // coop_players.c, a Skell's events before it stands
+void rt_coop_skell_ai_event(Cpu *c);    // coop_players.c, an AI-driven Skell's local events (11f)
+int rt_coop_skell_copy_target(Cpu *c);  // coop_players.c, a companion Skell copy's set-target call (11f)
 int rt_coop_record_queue(Cpu *c);
 int rt_coop_behaviour_move(Cpu *c);   // coop_players.c: a behaviour's movement input, left out for a companion's copy
 int rt_coop_record_publish(Cpu *c);   // main+0x4579b0: the action pool's batches go to its publisher (coop_players.c)
@@ -114,7 +118,9 @@ int rt_session_test(Cpu *c);            // session_answers.c: 1 = answered the g
 int rt_sim_connected(Cpu *c);          // sim_online.c: 1 = answered the game's "connected?" (x0) for its receiver and caller
 void rt_dev_warp_frame(Cpu *c);         // dev_warp.c: makes XCX_DEV_WARP's and requested warps, on the game thread
 void rt_dev_console_command(Cpu *c);    // dev_warp.c: logs the barracks console's opening behind TEST_HOOKS_ON() (main+0x3f2cb0)
+void rt_dev_state_load(Cpu *c);         // dev_state.c: applies XCX_DEV_STATE before a load's accepted list is copied
 void dev_grant_frame(Cpu *c);           // dev_grant.c: XCX_DEV_GRANT's grants, from rt_dev_warp_frame behind TEST_HOOKS_ON()
+void fight_lab_frame(Cpu *c);           // fight_lab.c: the plan line "lab"'s changes, the same way
 void test_avatar_frame(Cpu *c);         // test_avatar.c: the plan line "face"'s call, the same way
 int rt_render_job(Cpu *c);                 // render_lists.c: the render job and its command lists against the slot flip
 void rt_render_list_open(Cpu *c);

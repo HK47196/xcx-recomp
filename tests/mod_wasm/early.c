@@ -11,7 +11,7 @@ void MOD_EXPORT(on_enemy_defeated)(void) {
     if (got) action_toast("heard too early");
     if (flag("badge") == 7 && value("kills") == 3) action_toast("found");
     // what no module can ask for is not there; what it can is
-    if (has("save.loaded.saved_version") || has("host.menu.register") || has("host.ui.status") || !has("host.action.give") || !has("game.zone.entered")) action_toast("has");
+    if (has("save.loaded.saved_version") || has("host.menu.register") || has("host.ui.status") || has("answer.chest-bonus") || has("host.answer.set") || !has("host.action.give") || !has("game.zone.entered")) action_toast("has");
     if (setting("way") != 1 || setting("loud") != 1 || setting("later") != 5) action_toast("settings");
     if (limit("memory") != 1u << 20 || limit("nothing")) action_toast("limits");
     if (flag("no such") || flag("nor this")) action_toast("flags");

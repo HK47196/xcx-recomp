@@ -21,11 +21,20 @@ void opt_end(void);
 void opt_reserve_bottom(float h);
 // The next page's first row takes the controller's cursor (opening the menu, switching tabs).
 void opt_focus_first(void);
+// For a page that draws items of its own above its rows: true when opt_focus_first was asked for; the caller gives one of
+// its own items the cursor and the rows leave it alone.
+bool opt_take_focus_first(void);
+// Such a page, before its opt_begin, for each of its own items that has the mouse (hovered) or the cursor: the description
+// pane shows desc. The mouse's item wins over the cursor's, among these and against the rows.
+void opt_desc(UiTextId desc, bool hovered);
 // The row of key (or button id) takes the cursor, scrolled into view, when it is next drawn.
 void opt_focus_key(const char *key);
 bool opt_focus_pending(void);   // opt_focus_key's row has not been drawn yet
+const char *opt_focus_wanted(void);   // that row's key, "" when none is pending
 // The next row is greyed out like one the environment fixes, with note under its label and in its description.
 void opt_disable_next(UiTextId note);
+// The last opt_* row drawn has the cursor or the mouse on it.
+bool opt_row_current(void);
 // The next row is a sub-row of the one above: indented, with a connector from the row above to its left edge.
 void opt_indent_next(void);
 
@@ -70,13 +79,14 @@ void opt_text_raw(const char *text);
 bool opt_slider(const char *key, UiTextId label, float lo, float hi, UiTextId desc, float step = 1,
                 const char *fmt = "%g");
 
-// Binding rows (remapping on the Controls tab): a label and three cells, each selectable on its own (left / right move between them).
-// opt_bind_header: the column titles above them. opt_bind_row: key is the setting's name without XCX_ (BIND_A; the
-// description names it when the environment sets it); a disabled cell shows its text greyed and takes no cursor; note
-// (NULL none) follows the description. Returns the cell A / Enter / a click activated (0..2), 10 + the cell Delete,
-// Backspace or X cleared, or -1. opt_focus_key("<key>#<cell>") puts the cursor on a cell.
-void opt_bind_header(UiTextId c0, UiTextId c1, UiTextId c2);
-int opt_bind_row(const char *key, const char *label, UiTextId desc, const char *const cells[3], const bool enabled[3],
+// Binding rows (remapping on the Controls tab): a label and its cells first..last of 0, 1 (keys) and 2 (the controller),
+// each selectable on its own (left / right move between them). opt_bind_header: the column titles above them.
+// opt_bind_row: key is the setting's name without XCX_ (BIND_A; the description names it when the environment sets it);
+// cells is indexed by the cell's number; note (NULL none) follows the description. Returns the cell A / Enter / a click
+// activated (0..2), 10 + the cell Delete, Backspace or X cleared, or -1. opt_focus_key("<key>#<cell>") puts the cursor
+// on a cell. opt_disable_next grays the row out: its cells only show their description.
+void opt_bind_header(const UiTextId cols[3], int first, int last);
+int opt_bind_row(const char *key, const char *label, UiTextId desc, const char *const cells[3], int first, int last,
                  const char *note = nullptr);
 
 // xcx.ini is written a moment after the last change (a held slider would rewrite it every frame) and when the menu

@@ -213,6 +213,16 @@ int input_map_set_key(InputMap *m, int action, int slot, int key) {
 
 static int same_set(const uint8_t *a, int na, const uint8_t *b, int nb);
 
+void input_map_reset_keys(InputMap *m) {
+    memcpy(m->keys, defaults.keys, sizeof m->keys);
+    m->nkeys = defaults.nkeys;
+}
+
+void input_map_reset_pads(InputMap *m) {
+    memcpy(m->pads, defaults.pads, sizeof m->pads);
+    memcpy(m->npads, defaults.npads, sizeof m->npads);
+}
+
 // Every action has its default gamepad buttons in layout.
 static int pads_at_defaults(const InputMap *m, int layout) {
     for (int a = 0; a < B_SL_LEFT; a++) {
@@ -240,8 +250,7 @@ int input_map_set_pad(InputMap *m, int action, int layout, int pad) {
     uint8_t p = (uint8_t)pad;
     pads_put(m, layout, action, &p, pad != PAD_NONE);
     if (pads_at_defaults(m, layout)) {   // put back as it was: the layout setting moves the face buttons again
-        memcpy(m->pads, defaults.pads, sizeof m->pads);
-        memcpy(m->npads, defaults.npads, sizeof m->npads);
+        input_map_reset_pads(m);
         return other;
     }
     int pin[6] = {B_A, B_B, B_X, B_Y, action, other}, npin = other >= 0 ? 6 : 5;
@@ -265,6 +274,26 @@ static int same_set(const uint8_t *a, int na, const uint8_t *b, int nb) {
     return 1;
 }
 
+// The gamepad buttons action has beside its default ones, when it has all its defaults and the same others in every
+// layout ("pad:default, pad:l"): how many went to out, -1 otherwise.
+static int pads_beside_defaults(const InputMap *m, int action, uint8_t out[INPUT_PAD_BINDING_MAX]) {
+    int n = 0;
+    for (int l = 0; l < PAD_LAYOUT_COUNT; l++) {
+        uint8_t p[INPUT_PAD_BINDING_MAX], dp[INPUT_PAD_BINDING_MAX];
+        int np = input_map_pads_of(m, action, l, p, INPUT_PAD_BINDING_MAX);
+        int nd = input_map_pads_of(&defaults, action, l, dp, INPUT_PAD_BINDING_MAX);
+        for (int d = 0; d < nd; d++) {   // each default once: "pad:default, pad:east" holds east twice in one layout
+            uint8_t *at = memchr(p, dp[d], (size_t)np);
+            if (!at) return -1;
+            memmove(at, at + 1, (size_t)(p + np - at - 1));
+            np--;
+        }
+        if (l && !same_set(p, np, out, n)) return -1;
+        if (!l) memcpy(out, p, (size_t)(n = np));
+    }
+    return n;
+}
+
 void input_map_line(const InputMap *m, int action, char *out, size_t n) {
     uint8_t k[INPUT_BINDING_MAX], dk[INPUT_BINDING_MAX];
     int nk = input_map_keys_of(m, action, k, INPUT_BINDING_MAX);
@@ -285,7 +314,9 @@ void input_map_line(const InputMap *m, int action, char *out, size_t n) {
     if (pad_def && action < B_SL_LEFT) PUT("%spad:default", len ? ", " : "");
     else if (!pad_def) {
         uint8_t p[INPUT_PAD_BINDING_MAX];
-        int np = input_map_pads_of(m, action, PAD_LAYOUT_NINTENDO, p, INPUT_PAD_BINDING_MAX);
+        int np = pads_beside_defaults(m, action, p);
+        if (np >= 0) PUT("%spad:default", len ? ", " : "");
+        else np = input_map_pads_of(m, action, PAD_LAYOUT_NINTENDO, p, INPUT_PAD_BINDING_MAX);
         for (int i = 0; i < np; i++) PUT("%spad:%s", len ? ", " : "", pad_names[p[i]]);
     }
     if (!len) PUT("none");

@@ -25,8 +25,8 @@ room at a relay has a room id in place of the addresses (issue #396, step 13).
 friend in the same house and one across the internet.
 
 **Who has the invite can join, and can read the addresses in it.** It is for friends, not for a public page. The log
-never holds it, and "Copy system info" shows the settings it is made from only as `(set)`. Without `coop_secret` every
-room has a new secret, so an old invite is worth nothing.
+never holds it, and "Copy system info" and the `xcx.ini` in a bug report show the settings it is made from only as `(set)`.
+Without `coop_secret` every room has a new secret, so an old invite is worth nothing.
 
 **The internet.** The creator's port has to be reachable: the router passes the UDP port `coop_port` on to the
 computer, and `coop_address` is the router's public address. On a private network (a VPN), `coop_address` is the

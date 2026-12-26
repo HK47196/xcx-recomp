@@ -121,6 +121,9 @@ int input_map_set_key(InputMap *m, int action, int slot, int key);
 // get the result in every layout: the layout setting no longer moves them. A change that puts every button of layout
 // back at its default restores the defaults of every layout instead.
 int input_map_set_pad(InputMap *m, int action, int layout, int pad);
+// Every key, or every gamepad button in every layout, back at its default; the other device's bindings stay.
+void input_map_reset_keys(InputMap *m);
+void input_map_reset_pads(InputMap *m);
 // The bind_ value that gives action its bindings of m: "" when they are the defaults (no line needed), else the entries,
 // with key:default / pad:default for a part at its defaults, or "none".
 void input_map_line(const InputMap *m, int action, char *out, size_t n);

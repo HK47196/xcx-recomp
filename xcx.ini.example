@@ -141,6 +141,9 @@
 # With bokeh on: bokeh_sky = 1 blurs the sky too, and bokeh_clouds = 1 the clouds; 0 (default) keeps each sharp.
 # bokeh_sky = 0
 # bokeh_clouds = 0
+# Water reflections: 1 lets lakes and rivers mirror what is on screen (sky, clouds, waterfalls, shores), 2 the sea too,
+# 0 (default) is the game's look. Changes take effect at once.
+# water_reflections = 0
 
 [game]
 # The look of the F1 menu: game (default; the shapes and colors of the game's own menus) or classic (the menu's earlier
@@ -204,6 +207,9 @@
 # part of online play to a co-op add-on (docs/sim-online/coop.md); without one they run as simulated. Takes effect when
 # the game next starts. Game version 2.0.0 only.
 # online_mode = off
+# Co-op players (the Game tab, under Online mode, with the built-in co-op add-on on): how many players a room you
+# create takes, you included: 2 (default), 3 or 4. A room keeps the number until it ends.
+# coop_players = 2
 # Squad activity (the Game tab, under Online mode): how many squad mates are online, following this computer's
 # clock (quietest overnight, busiest in the evening and at weekends). quiet: a few at night, up to about 14 on weekend
 # evenings; steady (default): about 7 to 24; lively: about 12 at night and often the full 32 in the evening. Busier

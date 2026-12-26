@@ -28,6 +28,7 @@
 #include "../runtime/romfs_mods.h"
 
 const char rt_game_name[] = "2.0.0";   // the game version
+void mod_rules_capabilities(int on) { mod_capability_set("answer-chest-bonus", on); }   // runtime/mod_rules.c
 int dev_warp_available(void) { return 1; }   // the 2.0.0 game: game events are there (runtime/dev_warp.c)
 const char rt_port_version[] = "0.0.0-test";
 

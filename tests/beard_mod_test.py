@@ -1,5 +1,6 @@
 """tools/beard_mod.py without game files: the style counts, the manifest it writes and reads, the environment check and the
-game archive reader on a small archive the test builds itself.
+game archive reader on a small archive the test builds itself, plus the numpy parts of the placement (nearest point of the skin,
+thin-plate spline) on made-up shapes.
 
 Run: python tests/beard_mod_test.py -v
 """
@@ -26,6 +27,10 @@ try:
     from compression import zstd
 except ImportError:   # before Python 3.14
     zstd = None
+try:
+    import numpy as np
+except ImportError:
+    np = None
 
 
 class Counts(unittest.TestCase):
@@ -165,6 +170,78 @@ class CheckMod(unittest.TestCase):
         self.assertEqual(self.check()[0], 1)
 
 
+def skin_head(points, triangles):
+    """What SkinWrap reads of a head: one face skin mesh (flags2 0x4001) with these corners."""
+    vd = b''.join(struct.pack('<3f', *p) for p in points)
+    indices = [k for t in triangles for k in t]
+    ib = dict(off=len(vd), count=len(indices))
+    vd += struct.pack('<%dH' % len(indices), *indices)
+    return SimpleNamespace(meshes=[(0, 0x4001, 0, 0)], vbs=[dict(off=0, count=len(points), stride=12)], ibs=[ib], vd=vd)
+
+
+@unittest.skipIf(np is None, 'numpy is needed')
+class NearestPoint(unittest.TestCase):
+    """The nearest-point search works on many points and triangles at once with numpy."""
+
+    def test_every_region_of_a_triangle(self):
+        a, b, c = (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)
+        cases = [((-1, -1, 1), (0, 0, 0)), ((2, -1, 0), (1, 0, 0)), ((-1, 2, 0), (0, 1, 0)),     # the corners a, b, c
+                 ((0.5, -1, 0), (0.5, 0, 0)), ((-1, 0.5, 0), (0, 0.5, 0)), ((1, 1, 0), (0.5, 0.5, 0)),   # the edges ab, ac, bc
+                 ((0.25, 0.25, 3), (0.25, 0.25, 0))]                                               # the face
+        p = np.array([x for x, _ in cases], float).T
+        corners = [np.repeat(np.array(k)[:, None], len(cases), axis=1) for k in (a, b, c)]
+        self.assertEqual(bm.closest_points(p, *corners).T.tolist(), [list(map(float, q)) for _, q in cases])
+
+    def test_the_first_of_equally_near_candidates_wins_in_every_group(self):
+        p = np.zeros((3, 6))
+        q = np.array([[2, 1, -1, 3, 3, -3], [0] * 6, [0] * 6], float)
+        self.assertEqual(bm.first_nearest(p, q, np.array([3, 1, 2])), [(1, 1.0), (3, 3.0), (4, 3.0)])
+
+    # two flat triangles, z = 0 around x = 0 and z = 0.001 around x = 0.1 (8 cells away), each facing away from the middle of the head
+    POINTS = [(0.0, 0.0, 0.0), (0.01, 0.0, 0.0), (0.0, 0.01, 0.0), (0.1, 0.0, 0.001), (0.11, 0.0, 0.001), (0.1, 0.01, 0.001)]
+
+    def test_points_near_and_far_from_the_skin(self):
+        wrap = bm.SkinWrap(skin_head(self.POINTS, [(0, 1, 2), (3, 4, 5)]))
+        near, far, between = wrap.nearest_all([(0.002, 0.002, 0.003), (0.102, 0.002, 0.5), (0.04, 0.0, 0.0)])
+        for hit, point, z in ((near, (0.002, 0.002, 0.0), -1), (far, (0.102, 0.002, 0.001), 1), (between, (0.01, 0.0, 0.0), -1)):
+            for got, want in zip(hit[0], point):
+                self.assertAlmostEqual(got, want, places=8)
+            self.assertEqual(hit[1], (0.0, 0.0, z))
+        self.assertAlmostEqual(far[2], 0.499, places=8)
+        self.assertEqual(wrap.nearest((0.002, 0.002, 0.003)), near)
+        self.assertEqual(wrap.nearest_all([]), [])
+
+    def test_a_long_list_gives_what_one_point_at_a_time_gives(self):
+        wrap = bm.SkinWrap(skin_head(self.POINTS, [(0, 1, 2), (3, 4, 5)]))
+        points = [(0.0005 * k - 0.05, 0.0001 * (k % 37), 0.001 * (k % 5)) for k in range(wrap.BATCH + 50)]
+        self.assertEqual(wrap.nearest_all(points), [wrap.nearest(p) for p in points])
+
+
+@unittest.skipIf(np is None, 'numpy is needed')
+class ThinPlateField(unittest.TestCase):
+    POINTS = [[0, 0, 0], [0.02, 0, 0], [0, 0.03, 0], [0, 0, 0.01], [0.02, 0.03, 0.01], [0.01, 0.01, 0.02]]
+    VALUES = [[0.001, 0, 0], [0, 0.002, 0], [0, 0, 0.003], [0.001, 0.001, 0], [0, 0, 0], [0.002, -0.001, 0.001]]
+    ASKED = [[0.01, 0.01, 0.005], [0.03, 0.02, 0.0], [0.0, 0.0, 0.0]]
+    # what scipy 1.17.1's RBFInterpolator(kernel='thin_plate_spline') gives for these, by smoothing
+    SCIPY = {0.0: [[0.0006620566772759463, 0.00033834171387516637, 0.0007037063690831766], [-0.000844706968279914, 0.0016250250985291263, -0.0004658970516325302],
+                   [0.001, 0.0, 0.0]],
+             1e-5: [[0.0006536773971992947, 0.0003551002302172, 0.0006981200217240951], [-0.000841185770286904, 0.001619758315773269, -0.00045703900445989254],
+                    [0.0009773889854023238, 5.199392193356363e-05, 9.756263641660769e-06]]}
+
+    def field(self, smoothing, values=None):
+        points = np.array(self.POINTS, float)
+        return bm.thin_plate_field(points, np.array(self.VALUES if values is None else values, float), smoothing)
+
+    def test_the_field_matches_scipy(self):
+        for smoothing, want in self.SCIPY.items():
+            np.testing.assert_allclose(self.field(smoothing)(np.array(self.ASKED)), want, rtol=0, atol=1e-12, err_msg=str(smoothing))
+
+    def test_a_linear_field_is_carried_over_unchanged(self):
+        points, asked = np.array(self.POINTS, float), np.array(self.ASKED)
+        turn = np.array([[0.1, 0.0, 0.2], [0.0, -0.3, 0.0], [0.5, 0.0, 0.0]])
+        np.testing.assert_allclose(self.field(1e-5, points @ turn + 0.004)(asked), asked @ turn + 0.004, rtol=0, atol=1e-12)
+
+
 class GameFileChecks(unittest.TestCase):
     """What the tool needs of a game file is checked with real tests, not assert statements, which python -O removes."""
 
@@ -200,20 +277,19 @@ class Environment(unittest.TestCase):
     def test_an_old_python_is_named(self):
         with mock.patch.object(sys, 'version_info', (3, 12, 4, 'final', 0)):
             with self.assertRaisesRegex(SystemExit, r'needs Python 3\.14 or newer.*Python 3\.12\.4'):
-                bm.check_environment(False)
+                bm.check_environment()
 
     @unittest.skipIf(zstd is None, 'Python 3.14 or newer is needed')
-    def test_missing_numpy_and_scipy_say_how_to_install_them(self):
+    def test_missing_numpy_says_how_to_install_it(self):
         real = builtins.__import__
 
         def refuse(name, *args, **kwargs):
-            if name.split('.')[0] in ('numpy', 'scipy'):
+            if name.split('.')[0] == 'numpy':
                 raise ImportError(name)
             return real(name, *args, **kwargs)
         with mock.patch.object(builtins, '__import__', refuse):
-            with self.assertRaisesRegex(SystemExit, r'(?s)needs numpy and scipy.*pip install numpy==.*--smooth 0'):
-                bm.check_environment(True)
-            bm.check_environment(False)   # --smooth 0 needs neither
+            with self.assertRaisesRegex(SystemExit, r'(?s)needs numpy, which.*pip install numpy=='):
+                bm.check_environment()
 
 
 @unittest.skipIf(zstd is None, 'Python 3.14 or newer is needed')

@@ -30,6 +30,11 @@ class SystemInfoSettings(unittest.TestCase):
         self.assertIn('cfg_each_shown(put_setting', text)
         self.assertIsNone(re.search(r'\bcfg_each_active\s*\(', text), 'sysinfo.c lists the settings unmasked')
 
+    def test_bug_report_packs_the_shown_ini(self):
+        text = (ROOT / 'runtime' / 'bug_report.c').read_text(encoding='utf-8')
+        self.assertEqual(re.findall(r'\w+\(&z, "xcx\.ini", path[^)]*\)', text), ['zip_file_as(&z, "xcx.ini", path, ZIP_INI)'])
+        self.assertIn('cfg_ini_shown(', text)
+
     def test_private_values_are_set(self):
         cc = clang()
         if not cc:

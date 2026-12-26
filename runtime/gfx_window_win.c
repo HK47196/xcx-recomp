@@ -9,6 +9,7 @@
 #include <windows.h>
 
 #include "cfg.h"
+#include "coop_couch.h"
 #include "flight.h"
 #include "fs.h"
 #include "gfx.h"
@@ -48,6 +49,7 @@ int gfx_window_vk_presentable(VkInstance inst, VkPhysicalDevice pd, uint32_t fam
 #define WND_STYLE WS_OVERLAPPEDWINDOW
 #define WM_APP_SETTINGS (WM_APP + 1)
 #define WM_APP_FULLSCREEN (WM_APP + 2)   // a full mode setting, held back until the window is first activated
+#define WM_APP_FOCUS (WM_APP + 4)   // split screen: the other half to the front; wParam 1: it asked for that
 #define WM_APP_PROBE_DISPLAY (WM_APP + 3)   // --probe-window: the window thread's own execution state request
 
 static WINDOWPLACEMENT g_saved_place = {sizeof g_saved_place};   // the window behind fullscreen (window thread)
@@ -112,6 +114,106 @@ static void set_mode(HWND h, int mode) {
     }
 }
 
+// Window thread: a frameless window over the top or bottom half of a monitor (two games on one screen): the monitor the
+// first game was on when the player was added.
+static void set_split(HWND h) {
+    int x, y;
+    const char *at = getenv("XCX_COUCH_AT");
+    HMONITOR mon = at && sscanf(at, "%d,%d", &x, &y) == 2 ? MonitorFromPoint((POINT){x, y}, MONITOR_DEFAULTTONEAREST)
+                                                          : MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi = {sizeof mi};
+    if (!GetMonitorInfoW(mon, &mi)) return;
+    RECT r = mi.rcMonitor;
+    LONG my = (r.top + r.bottom) / 2;
+    if (coop_couch_guest()) r.top = my;
+    else r.bottom = my;
+    SetWindowLongW(h, GWL_STYLE, (GetWindowLongW(h, GWL_STYLE) & ~FRAME_BITS) | WS_POPUP);
+    // over the taskbar from the start when either half is in front (split_topmost): this one may open beside the other
+    // without coming to the front itself
+    const int front = GetForegroundWindow() == h || gfx_window_other_half() == 2;
+    SetWindowPos(h, front ? HWND_TOPMOST : HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                 SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | (g_background ? SWP_NOZORDER : 0));
+    plat_xchg32(&g_mode, GFX_BORDERLESS);
+    gfx_window_mark_dirty();
+    rt_log("gfx: window split: %s half, %ldx%ld at %ld,%ld", coop_couch_guest() ? "bottom" : "top", r.right - r.left,
+           r.bottom - r.top, r.left, r.top);
+}
+
+int gfx_window_can_split(void) { return 1; }
+
+// The other half of the split screen, NULL when it has no window. The second player's window carries the process of the
+// first game as a property: other games may run on this computer.
+#define COUCH_PROP L"XCXCouchFirst"
+typedef struct { DWORD first; HWND found; } OtherHalf;
+static BOOL CALLBACK other_half_is(HWND h, LPARAM arg) {
+    OtherHalf *o = (OtherHalf *)arg;
+    WCHAR name[32];
+    if (h == g_hwnd || !GetClassNameW(h, name, 32) || wcscmp(name, L"XCXRecompWindow")) return TRUE;
+    DWORD pid = 0;
+    if (o->first) GetWindowThreadProcessId(h, &pid);
+    if (o->first ? pid != o->first : (DWORD)(ULONG_PTR)GetPropW(h, COUCH_PROP) != GetCurrentProcessId()) return TRUE;
+    o->found = h;
+    return FALSE;
+}
+static HWND other_half(void) {
+    if (!coop_couch_half()) return NULL;
+    OtherHalf o = {.first = coop_couch_first()};
+    EnumWindows(other_half_is, (LPARAM)&o);
+    return o.found;
+}
+
+// The desktop itself, in front after a click on it or Win+D: behind it a window would be out of sight.
+static int is_desktop(HWND h) {
+    WCHAR name[16];
+    if (h == GetShellWindow()) return 1;
+    return GetClassNameW(h, name, 16) && (!wcscmp(name, L"WorkerW") || !wcscmp(name, L"Progman"));
+}
+
+// Window thread, as this half gains or loses the front to a window of thread `to`. Windows keeps the taskbar over a
+// window that does not cover the whole monitor, so both halves are topmost while either is in front.
+static void split_topmost(HWND h, int in, DWORD to) {
+    if (g_background) return;
+    HWND other = other_half();
+    if (!in && other && to == GetWindowThreadProcessId(other, NULL)) return;   // the other half does this itself
+    const UINT keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    HWND after = in ? HWND_TOPMOST : HWND_NOTOPMOST;
+    SetWindowPos(h, after, 0, 0, 0, 0, keep);
+    if (other) SetWindowPos(other, after, 0, 0, 0, 0, keep | SWP_ASYNCWINDOWPOS);
+    // no longer topmost puts a window over all the others: both go behind the one that came to the front
+    HWND now = in ? NULL : GetForegroundWindow();
+    if (!now || now == h || now == other || is_desktop(now) || GetWindowLongW(now, GWL_EXSTYLE) & WS_EX_TOPMOST) return;
+    SetWindowPos(h, now, 0, 0, 0, 0, keep);
+    if (other) SetWindowPos(other, now, 0, 0, 0, 0, keep | SWP_ASYNCWINDOWPOS);
+}
+
+// On the window thread. The process in front may put another one there. `asked`: the other half wants it either way.
+static void give_focus(HWND h, int asked) {
+    if (g_background || GetForegroundWindow() != h) return;
+    if (!asked && (menu_is_open() || !coop_couch_gives_focus())) return;
+    HWND other = other_half();
+    if (other && IsHungAppWindow(other)) return;
+    if (!other) {
+        rt_log("couch: the other half has no window: the keyboard stays here");
+        return;
+    }
+    int ok = SetForegroundWindow(other) != 0;
+    rt_log("couch: the keyboard goes to the other half%s%s", asked ? ", which asked for it" : "", ok ? "" : ": refused");
+}
+
+int gfx_window_other_half(void) {
+    HWND other = other_half();
+    return !other || IsHungAppWindow(other) ? 0 : other == GetForegroundWindow() ? 2 : 1;
+}
+
+void gfx_window_give_focus(void) {
+    if (g_hwnd) PostMessageW(g_hwnd, WM_APP_FOCUS, 0, 0);
+}
+
+void gfx_window_ask_focus(void) {
+    HWND other = g_background ? NULL : other_half();
+    if (other) PostMessageW(other, WM_APP_FOCUS, 1, 0);
+}
+
 // The window size and mode last taken from the settings (window thread). apply_settings acts on a change of either
 // value only, so a window resized by hand keeps its size when another setting changes.
 static char g_applied_size[32];
@@ -125,6 +227,7 @@ static void note_applied(void) {
 // Window thread: the window takes the size and mode of the settings when they changed. In a full mode the size goes
 // into the placement restored when the window comes back.
 static void apply_settings(HWND h) {
+    if (coop_couch_half()) return;   // a half of the split screen keeps its place
     int size_changed = strcmp(cfg_value("XCX_WINDOW_SIZE"), g_applied_size) != 0, mode = gfx_cfg_window_mode(),
         mode_changed = mode != g_applied_mode;
     note_applied();
@@ -207,11 +310,21 @@ int gfx_window_monitor_size(int *w, int *h) {
     return 1;
 }
 
+int gfx_window_monitor_at(int *x, int *y) {
+    MONITORINFO mi = {sizeof mi};
+    if (!g_hwnd || !GetMonitorInfoW(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) return 0;
+    *x = (mi.rcMonitor.left + mi.rcMonitor.right) / 2;
+    *y = (mi.rcMonitor.top + mi.rcMonitor.bottom) / 2;
+    return 1;
+}
+
 // Controller input is not activity to Windows, so a player on a pad met the screen saver and the display's power off
 // (issue #79). While the game has the focus, the window thread asks Windows to keep the display on; out of focus Windows
 // may blank the screen as usual. The request belongs to the thread that makes it, so this runs on
-// the window thread (the window procedure).
+// the window thread (the window procedure). The split screen's first game asks for as long as it runs: either half is
+// played on a controller with any window in front.
 static void hold_display(int on) {
+    on |= coop_couch_split();
     if (!SetThreadExecutionState(on ? ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED : ES_CONTINUOUS))
         rt_log("gfx: SetThreadExecutionState failed");
 }
@@ -224,7 +337,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_KEYDOWN:
         // F11: a window goes to the full mode it was last in (Borderless at first), a full mode back to the window.
         // Not Alt+Enter: Enter is the Plus button (input_win.c).
-        if (w == VK_F11 && !(l & (1 << 30))) {   // bit 30: auto-repeat
+        if (w == VK_F11 && !(l & (1 << 30)) && !coop_couch_half()) {   // bit 30: auto-repeat
             set_mode(h, gfx_window_mode() == GFX_WINDOWED ? g_last_full : GFX_WINDOWED);
             // the menu shows it; the next start keeps it
             cfg_set("XCX_FULLSCREEN", gfx_window_mode_value(gfx_window_mode()));
@@ -235,6 +348,14 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_APP_SETTINGS:
         apply_settings(h);
         return 0;
+    case WM_APP_FOCUS:
+        give_focus(h, w == 1);
+        return 0;
+    case WM_MOUSEACTIVATE:   // a click on the controller player's half leaves the keyboard with the other half; from
+                             // another program it comes to the front here, and give_focus passes it on
+        if (!g_background && !menu_is_open() && gfx_window_other_half() == 2 && coop_couch_gives_focus())
+            return MA_NOACTIVATEANDEAT;
+        break;
     case WM_APP_PROBE_DISPLAY: {   // read by replacing it, then put back
         EXECUTION_STATE s = SetThreadExecutionState(ES_CONTINUOUS);
         SetThreadExecutionState(s);
@@ -260,6 +381,10 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         int in = w != 0;
         gfx_window_focus_changed(in);
         hold_display(in);
+        if (coop_couch_half()) {
+            rt_log("couch: this half %s", in ? "is in front" : "left the front");
+            split_topmost(h, in, (DWORD)l);
+        }
         if (in && g_fs_pending) {
             g_fs_pending = 0;
             PostMessageW(h, WM_APP_FULLSCREEN, 0, 0);
@@ -313,8 +438,11 @@ static void window_main(void *arg) {
         rt_log("gfx: CreateWindowEx failed (%lu)", GetLastError());
         g_wnd_failed = 1;
     } else {
+        if (coop_couch_first()) SetPropW(g_hwnd, COUCH_PROP, (HANDLE)(ULONG_PTR)coop_couch_first());
         if (background) {
             SetWindowPos(g_hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        } else if (!coop_couch_takes_focus()) {   // the second player's half beside the first player's
+            SetWindowPos(g_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         } else {
             g_fs_pending = gfx_cfg_window_mode() != GFX_WINDOWED;   // before the first WM_ACTIVATEAPP below
             if (g_fs_pending) g_last_full = gfx_cfg_window_mode();
@@ -327,7 +455,10 @@ static void window_main(void *arg) {
             }
         }
         note_applied();
+        if (coop_couch_half()) g_fs_pending = 0, set_split(g_hwnd), hold_display(0);
         refresh_rate_update(g_hwnd, 1);
+        // the first game's window is in front while this one opens, and may be the only one allowed to change that
+        if (coop_couch_guest() && coop_couch_takes_focus() && GetForegroundWindow() != g_hwnd) gfx_window_ask_focus();
     }
     plat_event_set(&g_wnd_ready);
     if (g_wnd_failed) return;

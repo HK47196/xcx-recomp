@@ -131,7 +131,7 @@ class ModWasm(unittest.TestCase):
         self.assertEqual({n.strip().lower().replace('wasm_field_', 'event_'): i for i, n in enumerate(enum.split(','))}, fields)
         # every call of Lua's api=2 host is there for WebAssembly too, but for these
         lua = set(re.findall(r'"host\.([\w.]+)"', (ROOT / 'runtime' / 'mod_runtime.c').read_text(encoding='utf-8')))
-        alone = {'started', 'api', 'id', 'limits', 'settings.register', 'settings.get', 'provider.status', 'provider.submit', 'ui.status', 'ui.enable', 'menu.register',
+        alone = {'started', 'answer.set', 'api', 'id', 'limits', 'settings.register', 'settings.get', 'provider.status', 'provider.submit', 'ui.status', 'ui.enable', 'menu.register',
                  'native_ui.report', 'native_ui.details_status', 'native_ui.toast', 'online.register_addon'}
         self.assertEqual({x.replace('.', '_') for x in lua - alone}, {c['name'] for c in listed['calls']} - {'limit', 'setting', 'event_get'})
 

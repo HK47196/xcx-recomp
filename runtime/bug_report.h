@@ -9,7 +9,7 @@ extern "C" {
 // Writes bug-reports/xcx-bug-report-<local time>.zip beside xcx.exe and its path into out. The zip holds
 //   logs/xcx.log, logs/xcx.1.log   this run's log and the previous run's (or the file stderr goes to)
 //   crash.txt, crash.1.txt, ...    the crash reports kept (rt_crash_report_nth), newest first
-//   xcx.ini                        the settings file beside xcx.exe
+//   xcx.ini                        the settings file this game reads (cfg_path), private values as "(set)" (cfg_ini_shown)
 //   system-info.txt                the version line and sysinfo, the text given (sysinfo_text on the caller's thread)
 //   mods/*.txt, mods/folders.txt   the mods folder's list files and its entries
 //   save/...                       with_save only: the committed save under <profile>/save

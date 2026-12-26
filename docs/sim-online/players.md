@@ -145,6 +145,16 @@ posted state follows to 2 as well, so a destroyed Skell sends nothing until it i
 save's record only; the byte is cleared in the object when the Skell is back, because the other games' builder
 (main+0xf44a0) stops at it (main+0x33e598) and would not build the repaired Skell.
 
+Two of the object's setters store a field group and mark the whole record for publishing on every call, without
+comparing: +0x1b5c (three floats, main+0x4384ac) and +0x1b68 (four, main+0x4384fc), once per update each. A Skell that
+stands still so sent its whole record about 30 times a second, 33 to 42 KB/s per other player. The player's own setters
+(main+0x43e4e0, main+0x43e534) mark only a value that moved by more than 1e-6. For this game's own Skell, a call whose
+values are all within 1e-6 of the stored ones is left out (hook at the entry of both setters), store and mark both, so
+the comparison is always with the last value marked and a slow drift is sent once it adds up. The first call of a new
+object always goes through: both setters set +0x1b58 to 1 (main+0x438538 reads it) and nothing else writes it, so it
+is 1 as the game makes it. Movement, turns, flight and fights are published by the record's other fields and are not
+touched. A standing Skell now sends about 0.2 to 0.5 KB/s; hovering stays at about 5 KB/s (another path).
+
 Another game's Skell object names the entry its Skell has in that game, 0 for its player. After each read of such an
 object (hook at main+0x438580) it is given the entry its player has here, with the class's own setter (main+0x438378),
 before the game builds anything from it; a Skell that stands still sends its record once, and that read may come before
@@ -161,10 +171,33 @@ go first (main+0x1ef7e0), and the build waits for it, 5 s at most: the game woul
 group while it still stands. After a world reset that removed a built Skell, the object asks for it again (bit 3 of
 +0x66).
 
+In the game over a link that loses 10% of datagrams each way (60 ms): the owner boards, fast travels riding, fights from
+its Skell, flies and stands; a joiner leaves and joins again riding. Each copy ends at the owning game's place and
+facing to the tenth of a metre, and the flag at +0x1b58 is 1 throughout (runs `send1`, `send2`; `sbase2` is the same
+route without the rule).
+
 In the game, the owner on foot on a save with two Skells and the joiner on another save, riding its own Skell: on the
 joiner the owner's Skell stands where the owner parked it (`s11d`); without this
 piece nothing stands there (`s11n`). With the same save on both games (`s11c`) every game built the other's Skell, also
 when the joiner left and joined again.
+
+The Skell's looks (its parts, gear and colours, chosen in the Barracks hangar) are a record the object keeps from +0x218
+and gets from the creation. The game builds the Skell actor again when they change; in a mission the owner's refresh
+(main+0x462d80) then makes the record anew from the save (main+0xd75c, main+0x34a830) and gives it to the object with
+its setter (main+0x4380b8), which raises the object's appearance revision (+0x618), and the other games build their copy
+again. That refresh finds the object by the session member's index as party entry, which outside a mission is not entry
+0, so each time this game's Skell is tied to a new actor after its object was made, the record is made the same way and
+given to the object only when the comparison the receiving game makes before it builds a Skell again calls the two
+different (parts main+0x461ad0, gear main+0x461bc0, colours main+0x461cac, and +0x3f4 and +0x3f6). A record compared
+byte by byte also differs in values a fight changes, and a revision raised for those would build the other games' copy
+again, on foot, before its riding is restored.
+
+In the game, two copies on one PC, the joiner went to the Barracks hangar and back while the owner watched: a new colour
+(Customize Colors, All Armor, red) and two weapons set there (a railgun on the left back, a missile pod on the left
+shoulder) were drawn on both games. The joiner told the others once, and the owner's game built its copy again once. A
+second visit without a change told nothing, nor did opening Customize Colors and backing out. A fast travel and a join
+tell nothing either (`s11cr`). The hangar writes the six colours at +0x364 of the record as hue, saturation, value and
+alpha.
 
 ## Riding
 
@@ -178,31 +211,107 @@ travel builds the entry again, and the answer from before holds meanwhile.
 On the other games the entry of that player is compared with the report. Ridden here means the on-foot byte 0, the
 Skell the active body (actor flag bit 3) and its pilot aboard (bit 0 clear); on foot, the byte 1 and the character the
 active body. When they differ, the game's own steps make it so: the on-foot setter (main+0x1753ec) and the entry's
-function that applies it (main+0x111d68(entry, 1, 0)), as the game's world setup does. While both actors have no request
-of their own pending this happens at once; otherwise the record the game sends for a boarding or a getting-out has its
+function that applies it (main+0x111d68(entry, 1, 0)), as the game's world setup does. For a Skell just built here (one
+that has not yet been as reported), while both actors have no request of their own pending, this happens at once;
+otherwise the record the game sends for a boarding or a getting-out has its
 turn first, and the steps come after two seconds, for a boarding with the boarding's own routine for the pilot
 (main+0x1ab580) and the Skell's boarding event (0x3d to its handler) before them. A character left without the
 active-body bit gets it from the actor's own switch (main+0xf94f8), a Skell from its own (main+0xfc040). It tries again
-every half second, 40 times at most. A ridden Skell that stays in its parked animation (0x2c) for 120 updates gets the
+every half second, 40 times at most; new actors (a world reset, a fast travel) begin the count again. A Skell that was
+already as reported gets no "at once": a getting-out record that comes before the status saying "walks" would otherwise
+be undone for a moment. A ridden Skell that stays in its parked animation (0x2c) for 120 updates gets the
 boarding event again, three times at most.
 
 The game's receiver drops an event record whose actor it does not find (main+0x441404). After it looked up the actor
 (the call at main+0x4413fc), the records of a received Skell that does not stand yet are kept, 48 at most, and posted to
 the Skell in their order (main+0x1f07dc) once its motion part is ready; a take-off right after a fast travel is such a
-record.
+record. A record that comes while kept ones still wait is kept behind them, and the game is given no actor for it, so
+that it does not reach the copy ahead of them. Past 48 the oldest goes, since the newest (a take-off, a landing) tells
+most about the Skell now. Nothing is kept for a Skell its owner reports gone (object state 2: destroyed, or another
+world without it), and what was kept then is dropped, so a repaired Skell gets only what comes after it. An entry that
+goes back empty when its player leaves is set on foot with the setter.
 
 In the game (owner on the Skell save, joiner on another save riding its own Skell, no cheats): the joiner's ridden
 Skell is ridden on the owner from the join (`r11b`); the owner's boarding and getting out, and the joiner's, are seen
 on the other game through the game's own records (`r11b`, `r11e`); both riding, the owner fast travels to FN Site 110
 (skip travel 94): the joiner follows, each game builds the other's Skell again, it is ridden at once, and three event
-records of the owner's Skell that came before it stood were posted to it (`r11i`).
+records of the owner's Skell that came before it stood were posted to it (`r11i`). The owner gets out and boards again: the joiner shows it on foot, then riding, and the getting out is not undone;
+on the owner the joiner's riding Skell is ridden at the first attempt (`r11bf`). The owner changes its Skell to vehicle
+form (the left stick press), drives about 50 m, changes back and does it again: each change and drive reaches the joiner
+as event records of the Skell's object (0x3, 0xe, 0xd, 0x1, each followed by 0x7b), the game takes every one at once,
+and the joiner shows the owner's Skell in the form and place the owner shows (`sform4`). Nothing is added for this.
 
 What a pair sends: a parked Skell nothing more than its player on foot (3 packets, about 160 bytes a second); a ridden
-Skell driving about 5 KB a second; a ridden Skell standing still about 42 KB a second, one whole record of about 1.2 KB
-per update, because the game publishes a ridden Skell on every update and a publish with nothing changed sends the
-whole record (main+0xbb1d70, main+0xbb64a0). That is the game's own rate in a mission too, and it is kept.
+Skell driving about 5 KB a second; a ridden Skell standing still about 0.2 to 0.5 KB a second. As the game makes it,
+a standing Skell sends 33 to 42 KB a second, one whole record of about 1.2 KB per update, because two setters mark the
+record on every update and a publish with nothing changed sends the whole record (main+0xbb1d70, main+0xbb64a0); the
+rule under "The players' Skells" leaves those calls out for this game's own Skell.
 
-## What stays the player's own
+## The companions' Skells
+
+Step 11e. The owner makes one Skell object for each companion that has a Skell, with the same function and description
+as its player's, naming the companion's party entry (1 to 3). The object's making copies the owner's player's Skell
+record (main+0x34a830), so the member's own record (the second part of its data, +0x348) is given to the object with
+the class's setter (main+0x4380b8). The making used up the object's byte "no record yet" (+0x622); it is set again
+before this first call, so the setter raises no appearance revision (+0x618). Without that the other games build the
+Skell at once, before its character, and again (the split-screen mod's V311, V312, V322). When another member stands in
+the entry, its record is given the same way, this time with a new revision, and the other games build its Skell again.
+The object is tied to the Skell and updated as the player's is, set to state 2 while the member has no Skell (destroyed,
+or none) and back when it has one again, and goes with the companion's object.
+
+On the other games, a Skell object from the owner that names entry 1 to 3 is that companion's. It is held from its first
+read, given the entry the companion has here, and built as a player's Skell is: after the companion stands there, one
+Skell at a time, after a Skell of this game's own left in that entry has gone. It is let go when the owner's session lets
+go of it, when the owner leaves, and at the end.
+
+In the game (the owner and the joiner on the two-member Skell save, one companion; the owner travels to FN Site 110 and
+boards, the joiner follows; no cheats): the owner made the companion's Skell object; the joiner built that Skell after
+the companion stood in its entry, and again after the travel (`s11e1`, `s11e2`). From the same place after the travel,
+the joiner shows the companion's parked Skell where the owner shows it; with master (`s11en`) nothing stands there.
+
+## The AI's Skells
+
+Step 11f. A Skell a person drives posts its events with main+0x1f0650, which puts each one into the Skell's own queue
+(main+0x1fdbfc) and publishes it as an event record (main+0x1f0700), so the Skell's copy on the other games handles the
+same event. For a Skell its AI drives, the game posts four events to the local queue alone: the flight phases 0x29 (the
+behaviour task, from main+0x4805c and main+0x482fc), the attack 2 and the Art start 0x2c (the behaviour script's
+commands, main+0x3c7c40 and main+0x3c78a0) and the stop 1 (main+0x3c7ca4). A person's Skell posts the same events with
+the same payload through main+0x1f0650. An online mission has no AI companion, so nothing in the game publishes them.
+On the owner's game, an event from those five calls to the Skell of one of its companions is also published, with the
+second half of main+0x1f0650: the animation from main+0x1f81a0 and main+0x1f0700 (hook at main+0x1fdbfc). The local
+queue call runs as before; other events and other callers are left alone.
+
+On a joined game, the owner's records carry its companions' behaviour requests (record 0x13). Their receiver
+(main+0x441bc0) sets the copy's target with main+0x1ef3fc for every request (the call at main+0x441c20), and that
+function posts event 0x5d whether the target changed or not. An AI asks for a behaviour right before each Art, so a 0x5d
+waited in the copy's queue when the Art start came, and the Skell's component refuses an Art start while one of 17
+events waits (main+0x195a28). For a companion's Skell here, that call is left out when the target it names is the one the
+copy has (actor +0x138). Another target is set as before, and every request still reaches the copy's agent. The
+split-screen mod measured this (its V454): before, 4 of 15 and 5 of 11 Art starts of the owner's companions' Skells
+reached the copies; after, 29 of 29 and 20 of 20.
+
+A companion's riding. The AI's boarding and getting out reach the other games as records, as a player's do, and pass
+before the copy stands just the same (after a world reset, or while the Skell is built). The owner reports with its
+status which of its companions ride (bits 3 to 5, one per party entry): the entry has its character and its Skell and
+the on-foot byte is 0. A companion's entry never has the byte that says the player's entry is settled (+0x15 stays 0),
+so the player's rule does not apply; a run that read it so (`s11f2`) reported the companion walking while it rode, and
+the joiner then put its copy on foot. The joined game follows the report for a companion's Skell exactly as for a
+player's (`riding()`, 11b).
+
+In the game (both on the two-member Skell save, no cheats; the owner travels to FN Site 110, boards, is put 22 m from a
+level 65 enemy and fights it from its Skell with its companion; the joiner follows):
+- `s11f3`, `s11f4`: the owner reported its companion riding and on foot as it boarded and got out, and the joiner
+  followed: after the travel its copy was built on foot and put on its Skell at once, as the owner's player's is.
+- `s11f4`: in the fight the owner published its companion's Skell's attacks (2), Art starts (0x2c, payload 6 and 7)
+  and stop (1), 14 in all; on the joiner, behaviour requests that named the target the copy had left out their
+  set-target call.
+- `s11f5` against `s11fb` (the same plan on 11e; the joiner is also put by the enemy): with this the joiner's party
+  list shows the owner's companion as its Skell (its name, HP and GP) through the fight, as the owner's does; on 11e it
+  shows the companion on foot (TP) beside its parked Skell. With this, 14 events were published again.
+
+Not shown by a run: the flight phases 0x29 of a companion's Skell (the runs have no flight) and an Art start counted on
+the joiner's copy; the counts above are the mod's.
+
 
 - **The save.** A story member that is away stays in the save's party list. When the Active Members screen closes, the
   game writes that list from who stands in the party; an entry that another player holds gets its member back in the
@@ -219,9 +328,9 @@ member's record is put back without its character. The game shows the member whe
 ## Not in this piece
 
 The rest of a fight (the enemy's list of who fights it, quests) comes with later pieces; travelling with the owner, its
-fast travels and its game over are in [world.md](world.md). The companions' Skells are not shown. A Skell that is
-destroyed and comes back after a repair is covered by the stand-in tests only. A player's weapon files that the receiving game has never loaded are not loaded ahead:
-the game does that when it loads a mission.
+fast travels and its game over are in [world.md](world.md). A Skell that is
+destroyed and comes back after a repair is covered by the stand-in tests only. A player's
+weapon files that the receiving game has never loaded are not loaded ahead: the game does that when it loads a mission.
 
 ## What is tested
 
@@ -236,10 +345,20 @@ owner leaving with its companion, and one companion that the owner stops showing
 entry a player holds, Active Members free on the owner only and only for an entry another game holds, a member that
 comes back when a player leaves shown as a companion, the first data without a new
 version, the objects updated each frame, another member in an entry, a change of scene, a member that leaves the party,
-and the end. For the Skells: this game's Skell object and its flight flag, the state it last posted, two other players'
+and the end. For the Skells: this game's Skell object and its flight flag, the state it last posted, the two setters' calls left out only for this game's Skell, unchanged within 1e-6 and after its first call, two other players'
 Skell objects given their entries here, a Skell of this game's own asked to go first, one Skell built at a time until
 the first has loaded, a parked Skell read before its player had an entry, this game's Skell destroyed and back, and the
-objects let go at the end. For riding: a report that the other player rides, made at once while both actors are free,
+objects let go at the end. For the looks: a Skell built again with the same record, or one that differs only outside the
+receiver's comparison, is not told; a change in the parts, the gear, the colours, +0x3f4 or +0x3f6 is told once, with
+the record given and the revision raised. For the companions' Skells: on the owner, an object for the companion that has a Skell and
+none for one without, its member's record without a new revision, the state it last posted, gone and back, another
+member's record with a new revision, the object going with its member; on a joiner, the object held and the Skell built
+in the companion's entry, a read after the entry was changed, another joiner's object that names an entry, and the
+object let go when the owner lets go of it. For the AI's Skells: on the owner, a take-off, an Art start and a stop from the
+AI's calls published with the animation and payload, and nothing from a person's call, another event, another Skell's
+queue or a copy; the companion's riding reported without the player's settled byte, and on foot without a Skell; on a
+joiner, a behaviour request naming the copy's target left out, another target and another caller made, and the
+companion's copy put on its Skell and back on foot as the owner reports. For riding: a report that the other player rides, made at once while both actors are free,
 event records kept for a Skell that does not stand yet and posted in order (one of another object left alone), a ridden
 Skell left parked woken once after 120 updates and three times at most, the getting-out after two seconds, a boarding
 with the boarding's own routines when the Skell's part is busy, and this game's own report, kept while its entry is

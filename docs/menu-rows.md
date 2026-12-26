@@ -95,6 +95,7 @@ game restarts from the slot.
 
 Run the game on a copy of a test profile, never the real one. `XCX_INPUT_SCRIPT=<file>` replays buttons (lines of
 `tick BUTTON frames`, 60 Hz ticks; start-up is slow, so the first presses need generous gaps); `XCX_SHOTS=<from>-<to>:<step>`
-with `XCX_SHOTS_DIR` writes screenshots (480x270); `XCX_FPS_LIMIT=60` keeps the ticks steady. A throwaway entry hook that
-logs `x0`, `x1` and `x30` shows which function asks what, and an entry hook on `0x839910` can call the text lookup above
-for a list of ids. Keep such hooks out of the tree.
+with `XCX_SHOTS_DIR` writes screenshots (480x270); `XCX_FPS_LIMIT=60` keeps the ticks steady. With the
+test hooks on, the log lists the message id and label of each row of every list the menu shows, and a plan's
+`gamemenu` line reaches a row by either ([testing.md](testing.md#the-games-main-menu)). A throwaway entry hook that
+logs `x0`, `x1` and `x30` shows which function asks what. Keep such hooks out of the tree.

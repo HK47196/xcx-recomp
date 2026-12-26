@@ -4,10 +4,11 @@
 #pragma once
 #include <stdint.h>
 
-enum { PLAYER_MODEL_UNKNOWN = -1, PLAYER_MODEL_NO = 0, PLAYER_MODEL_YES = 1 };
+enum { PLAYER_MODEL_UNKNOWN = -1, PLAYER_MODEL_NO = 0, PLAYER_MODEL_YES = 1, PLAYER_MODEL_PREVIEW = 2 };
 
 // Whether the model whose controller is ctl was built for the player's own avatar: on foot or in a Skell's cockpit
-// (PLAYER_MODEL_YES), for someone else (PLAYER_MODEL_NO: a party member, a hired avatar), or not known
+// (PLAYER_MODEL_YES), for the equipment screen (PLAYER_MODEL_PREVIEW: whose gear it shows, the player's or a party
+// member's, is not told), for someone else (PLAYER_MODEL_NO: a party member, a hired avatar), or not known
 // (PLAYER_MODEL_UNKNOWN: no holder record for it was found near it, as for a model the game copies for a cutscene, or
 // two were that give different answers).
 // Safe on any thread. A controller whose holder a look found less than a second ago costs one read of that holder

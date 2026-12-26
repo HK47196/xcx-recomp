@@ -5,7 +5,8 @@
 // record, and the creator's Mustache and Beard grids have two items each (none, the face's own). The head mod that
 // tools/beard_mod.py builds gives each of the seven male heads one more component per style (higeU<n>, higeD<n>) and a
 // manifest with the style counts. While that mod is installed, this file
-//   - makes each grid one item per style long (the extra items show the game's own icon of the second item),
+//   - makes each grid one item per style long, each item and category row with the picture of its style on the face
+//     being edited (avatar_beard_icons.c; without the pictures the extra items show the game's icon of the second item),
 //   - keeps the picked item and the item under the cursor (the game keeps only on or off),
 //   - switches on exactly the components of those items on the creator's avatar,
 //   - keeps the picks in <profile>/facial-hair.txt, keyed by a hash of the avatar record, so a saved avatar loaded in
@@ -15,6 +16,7 @@
 // Every other model keeps the game's own components and has the numbered ones off: they start at 1 and the game never
 // sets them. Without the mod there are no numbered components and every hook leaves the game's values alone.
 #include "avatar_beard.h"
+#include "avatar_beard_icons.h"
 #include "avatar_hair.h"
 #include "avatar_record.h"
 #include "creator_ui.h"
@@ -32,6 +34,7 @@
 #define MAIN_BASE 0x7000000000ull
 #define HIGE_CALLER (MAIN_BASE + 0x76d814)   // return address of the creator's category list's HigeType question
 #define UI_TAB 0x5fc          // u16: the creator's tab (below 3: the gender and base selection; 5: Hair)
+#define TAB_AVATAR_DATA 10    // the tab word while the Save/Load Avatar Data window is up (every editing tab opens it)
 #define UI_CATEGORY 0x708     // u32: the category list's cursor
 #define UI_MUSTACHE 0x714     // u32: the Mustache grid's picked item; the record loader sets it to 0 or 1 (record bit 5)
 #define UI_BEARD 0x718        // u32: the Beard grid's picked item (record bit 6)
@@ -47,6 +50,8 @@
 #define KIND_MUSTACHE 8       // the category list's kinds
 #define KIND_BEARD 9
 #define GRID_BEARD 8          // the grid item loop's kind of the Beard grid (7 is the Mustache's; recomp/avatar_beard.py)
+#define ICON_MUSTACHE 7       // the icon kinds of the two, in the struct the cell lookup reads
+#define ICON_BEARD 8
 #define MALE_FACES 7          // base faces 0 to 6 (MNU_AvatarCharList)
 #define COMP_ARRAY 0x10       // the component finder: its entries' array, and at [finder]+0x74 their count
 #define COMP_COUNT 0x74
@@ -69,6 +74,8 @@ static int verbose(void) {
 static const uint32_t max_style[2] = {AVATAR_BEARD_MAX_MUSTACHES, AVATAR_BEARD_MAX_BEARDS};
 static uint32_t n_style[2];     // [0] Mustache, [1] Beard: the installed mod's counts, 0 without the mod
 static uint64_t styles_hash;    // the manifest's styles line: which donor is at each style number; 0 without the line
+static int pictured;            // the pictures show the installed styles (avatar_beard_icons_match)
+static PlatMutex probe_lock;    // one thread reads the manifest at a time: the game's threads and the file lookups ask
 static uint32_t probed = ~0u;   // romfs_mods_generation() when the manifest was last looked for
 
 #define MANIFEST_NAME "facial-hair-styles.txt"
@@ -154,6 +161,7 @@ static void manifest_probe(void) {
     uint64_t was_hash = styles_hash;
     n_style[0] = n_style[1] = 0;
     styles_hash = 0;
+    pictured = 0;
     char path[ROMFS_MOD_PATH_CAP];
     const char *why = NULL;
     if (romfs_mod_file(MANIFEST_HEAD, path, sizeof path)) {
@@ -161,6 +169,7 @@ static void manifest_probe(void) {
             memcpy(path + strlen(path) - (sizeof MANIFEST_TAIL - 1), "/" MANIFEST_NAME, sizeof "/" MANIFEST_NAME);   // shorter than what it replaces
             uint64_t hash = 0;
             if (manifest_read(path, n_style, &hash, &why)) styles_hash = hash;
+            pictured = avatar_beard_icons_match(n_style[0], n_style[1], styles_hash);
         } else {
             why = "is not beside a romfs folder";
         }
@@ -179,12 +188,29 @@ static void manifest_probe(void) {
 // Whether a head mod with styles is installed. The manifest is read again when the enabled mods change.
 static int feature_on(void) {
     uint32_t gen = romfs_mods_generation();
-    if (gen != probed) {
-        probed = gen;
-        manifest_probe();
+    if (gen != __atomic_load_n(&probed, __ATOMIC_ACQUIRE)) {
+        plat_mutex_lock(&probe_lock);
+        if (gen != probed) {
+            manifest_probe();
+            __atomic_store_n(&probed, gen, __ATOMIC_RELEASE);
+        }
+        plat_mutex_unlock(&probe_lock);
     }
     return n_style[0] + n_style[1] > 0;
 }
+
+int avatar_beard_installed(uint32_t n[2], uint64_t *styles) {
+    int on = feature_on();
+    plat_mutex_lock(&probe_lock);
+    n[0] = n_style[0];
+    n[1] = n_style[1];
+    *styles = styles_hash;
+    plat_mutex_unlock(&probe_lock);
+    return on;
+}
+
+// The grid (0 Mustache, 1 Beard) shows our pictures: the sheet the game has is ours and of the installed styles.
+static int pictures(int beard) { return avatar_beard_icons_on(beard) && pictured; }
 
 // ---- the picks file: <profile>/facial-hair.txt
 //
@@ -429,10 +455,38 @@ uint32_t avatar_beard_count(uint64_t ui, int kind, uint32_t real) {
     return 1 + n_style[kind == GRID_BEARD];
 }
 
-uint32_t avatar_beard_item(uint64_t ui, uint32_t index, uint32_t cur, uint64_t vec) {
+uint32_t avatar_beard_item(uint64_t ui, int kind, uint32_t index, uint32_t cur, uint64_t vec) {
     if (index < 2 || !feature_on() || face_of(ui) >= MALE_FACES) return cur;
     uint64_t b = LD64(vec), e = LD64(vec + 8);
-    return e >= b + 8 ? LD32(b + 4) : cur;   // the game's second id: every style item looks like the face's own
+    if (e < b + 8) return cur;
+    // With pictures each item has an id of its own, from the first on (item n: style n), which the cell lookup turns
+    // into the style's picture; without, the game's second id: every style item looks like the face's own.
+    return pictures(kind == GRID_BEARD) ? LD32(b) + index : LD32(b + 4);
+}
+
+// Entry of the cell lookup of an icon id (x0: {u32 id, u16 kind}). Mustache and Beard ids are 1 (none) and 1 + style,
+// asked for by the grid's items and by the category row (1 + the picked item). Without pictures the game's table answers,
+// and it has ids 1 and 2 only: a style past the first is asked as 2, the sample picture its grid item shows. Every
+// caller builds x0's struct for this one call.
+int avatar_beard_icon_cell(Cpu *c) {
+    uint64_t s = c->x[0];
+    if (!s) return 0;
+    uint32_t kind = LD16(s + 4);
+    if (kind != ICON_MUSTACHE && kind != ICON_BEARD) return 0;
+    int beard = kind == ICON_BEARD;
+    if (!feature_on()) return 0;
+    if (!pictures(beard)) {
+        if (LD32(s) > 2) ST32(s, 2);
+        return 0;
+    }
+    uint64_t ui = creator_ui();
+    if (!ui) return 0;
+    uint32_t face = face_of(ui), id = LD32(s);
+    if (face >= MALE_FACES || !id || id > n_style[beard] + 1) return 0;
+    uint32_t cell = avatar_beard_icons_cell(beard, face, id - 1);
+    if (verbose()) rt_log("avatar beard: picture: face %u %s %u -> cell %u", face, beard ? "Beard" : "Mustache", id - 1, cell);
+    c->x[0] = cell;
+    return 1;
 }
 
 void avatar_beard_pick(uint64_t ui, int upper, uint32_t index) {
@@ -463,10 +517,13 @@ void avatar_beard_loaded(uint64_t ui, uint64_t rec) {
     // it, is the preset the player chose: it starts with what the record says, never with what an earlier visit left in
     // the file. Any other record that differs in more bytes is a saved avatar the file may know, or the same avatar with
     // another hairstyle or hair colour, which keeps the picks. While the cursor is on a grid item the game loads preview
-    // records of its own; those are never another avatar.
-    int preset = tab < 3 || !have_rec || preset_pending;
+    // records of its own; those are never another avatar. What the Save/Load Avatar Data window loads is a saved avatar
+    // whatever came before it: the preset before may have been the last record loaded, and a slot with the same face
+    // differs from that preset in no more bytes than an edit does.
+    int saved = tab == TAB_AVATAR_DATA;
+    int preset = !saved && (tab < 3 || !have_rec || preset_pending);
     int hovering = hov[0] >= 0 || hov[1] >= 0;
-    int fresh = !have_rec || (diff > EDIT_BYTES && !hovering);
+    int fresh = saved || !have_rec || (diff > EDIT_BYTES && !hovering);
     int k = fresh && !preset ? side_find(key) : -1;
     uint8_t known[2] = {0, 0};
     int stale = 0;   // the saved avatar's picks are from another list of styles: kept, and nothing is worn
@@ -487,8 +544,8 @@ void avatar_beard_loaded(uint64_t ui, uint64_t rec) {
         if (k != last) side_mark();   // the file keeps the order lines are dropped in
         own_key = 0;
     }
-    if (fresh && diff > EDIT_BYTES && tab >= 3) preset_pending = 0;
-    int keep = fresh && !preset && k < 0 && have_rec;
+    if (saved || (fresh && diff > EDIT_BYTES && tab >= 3)) preset_pending = 0;
+    int keep = fresh && !preset && !saved && k < 0 && have_rec;
     uint64_t prev = last_key;
     if (fresh) {
         for (int i = 0; i < 2; i++) st[i] = k >= 0 ? known[i] : keep ? st[i] : 0;

@@ -20,6 +20,10 @@ shot tab
 step controls The Controls tab
 tab controls
 shot tab
+focus XCX_PAD_LAYOUT
+shot controller
+focus XCX_MOUSE_SENS
+shot keyboard
 step advanced The Advanced tab
 tab advanced
 shot tab

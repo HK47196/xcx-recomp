@@ -1,5 +1,5 @@
 # Python 3.14 venv at .venv-py314: MacNativeGames XCX scripts (need stdlib compression.zstd, 3.14+). Source: refs/MacNativeGames/games/totk/requirements-dev.txt
-# numpy, scipy: tools/beard_mod.py (the placement of borrowed facial hair styles).
+# numpy: tools/beard_mod.py (the placement of borrowed facial hair styles).
 # Recreate: uv venv --python 3.14 .venv-py314 && uv pip install --python .venv-py314/Scripts/python.exe -r tools/requirements-py314.txt
 ansicon==1.89.0
 blessed==1.51.0
@@ -16,7 +16,6 @@ pillow==12.3.0
 prefixed==0.9.0
 pycparser==3.11
 pycryptodome==4.1.0
-scipy==1.17.1
 unicorn==2.1.4
 wcwidth==0.9.2
 zstandard==0.25.0

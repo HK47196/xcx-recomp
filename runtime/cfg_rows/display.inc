@@ -28,7 +28,7 @@ CFG_ROW("FRAME_QUEUE", "display", "0", "0|1", LIVE)
 CFG_CREDIT("FRAME_QUEUE", NULL, "ShannoonRuaaa", "TotK Recomp")
 CFG_ROW("FPS_UNLOCK", "display", "1", "0|1", RESTART)
 CFG_CREDIT("FPS_UNLOCK", NULL, "jmars125", "TotK Recomp")
-CFG_KEY("FPS60")   // fallback alias for FPS_UNLOCK while unset (and 1.2.1/1.4.3 patch set name)
+CFG_KEY("FPS60")   // fallback alias for FPS_UNLOCK while unset
 CFG_ROW("CUTSCENE_30", "display", "1", "1|mixed|0", RESTART)
 CFG_CREDIT("CUTSCENE_30", NULL, "jmars125", NULL)
 CFG_KEY("ASSUME_FOCUS")

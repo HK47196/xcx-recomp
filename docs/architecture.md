@@ -62,8 +62,7 @@ MacNativeGames cannot run on x86-64 as is: its CPU path executes ARM64 code nati
 - Portable C from MacNativeGames: threads and synchronisation, IPC, memory services, fs/RomFS, time, account, applet, audio renderer and effects. The Apple pieces (mach VM, CommonCrypto, AudioToolbox, GameController) are replaced with Win32 and SDL3.
 - SDK boundary at the `nn::*` function level, matching MacNativeGames. Only `audren:u` and `sm:` are real IPC services.
 - Window, keyboard and mouse: Win32 (`gfx_window.c`, `input_win.c`). Gamepad and audio output: SDL3. Voice: libopus (BSD). Movies: the SDK's `movie::Decoder` is replaced by a host VP9 decoder over libvpx (BSD, static; `runtime/ov_movie.c`), because FFmpeg from MSYS2 is a GPL build.
-- zstd: most RomFS files of 1.4.3 are zstd frames. The patch set `zstd` sends the game's two decoder entry points to
-  libzstd on the host (`ov_zstd.c`, `XCX_ZSTD_NATIVE`); the lifted decoder took almost three times as long.
+- zstd: host `libzstd` (BSD, static) decompresses bundled archives and overlays (`rom_archive.c`, `bdat_merge_serve.c`, `map_overlay.c`, `glyph_art.c`).
 - Settings and menu: every key with its default is in one table (`cfg.c`), collected from one row file per area or
   feature (`runtime/cfg_rows/`, its README; `tools/cfg_rows.py` writes the list of them the build includes), read from `xcx.ini` and `XCX_*` variables and written back when the in-game menu changes it. The menu and the performance overlay are Dear ImGui,
   drawn into the swapchain image (`runtime/ui/`); their text is in `ui_text.c` and `runtime/i18n/`.
@@ -140,9 +139,7 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
 - Driver data. The NVN driver keeps a per-stage constant bank (c0) that shaders read for things like point size, dispatch size and base instance. The back end fills it the way the driver does.
 - Shaders: the Ryujinx translator 1.3.2 with MacNativeGames' patches and ours (`tools/xlate/patches/`), built with .NET 10 NativeAOT as `xcx_xlate.exe` and run as a separate process. Its SPIR-V goes to Vulkan directly. `tools/prepare_shaders.py` (its census, `tools/shader_census.py`, reads the shader containers of the game's data archive) and `xcx.exe --prepare-shaders` translate and compile every game shader's default variant and the vertex shader variants play meets ahead of play (about 25,000 for 2.0.0), in the setup or in the background at the game's first start ([shaders.md](shaders.md)); the rest are translated on first use and cached on disk.
 - Pipelines: `VK_EXT_graphics_pipeline_library` where the driver has it with fast linking (off by default on AMD's Windows driver for RX 6000 and older; `gpl` in `xcx.ini`). Shader stages are compiled ahead into libraries; a draw that meets a new state links them at once (fast link), and an optimised pipeline replaces the linked one when a background thread finishes it. Pipeline keys seen in play are saved and built at boot. A draw whose pipeline is not ready is skipped when one of its pass's targets was rendered in the previous frame, and waits otherwise, so one-shot passes are never lost; a full-screen draw is skipped as well rather than waiting (`XCX_PIPE_SKIP`); the stage libraries a waiting draw needs are built on idle workers in parallel (`XCX_PIPE_WAIT`). Without the libraries, a missing pipeline is built on a worker and the draw waits or is skipped by the same rule.
-- Resolution. Patch sets make the game read its output, swapchain and scene sizes from the patch page
-  (MacNativeGames' sites); `resolution.c` sets them from `output_res` and `render_scale` and grows the texture heap
-  and the application pool to match. When the window is larger than the output, `vk_fsr.c` runs AMD FSR 1 (EASU,
+- Resolution. `resolution.c` rewrites the game's resolution table (`main+0x17fe914`) from `output_res`, uses patch sets (`resbuf`, `viewsize`, `scene`, `scenefull`, `uifit`, `rtguard`, `rtpool`) for buffer sizes, model views, `render_scale` and ultrawide interface scaling, and grows the GPU root heap, 0xa4 render-target pool and application pool to match. When the window is larger than the output, `vk_fsr.c` runs AMD FSR 1 (EASU,
   RCAS) on the present. `upscaler = rcas` (Bilinear + sharpen) keeps the bilinear blit in EASU's place and runs RCAS
   alone, at any size, the game resolution included.
 - DLSS (`upscaler = dlss`, read at start; ported from TotK Recomp's `vk_dlaa.c`). NVIDIA DLSS through the driver's
@@ -190,6 +187,14 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
   sharp unless `bokeh_sky = 1`. The clouds, drawn over it without depth by one program (recognised by its guest code
   hash in `vk_exec_draw.c`), get their own row (`bokeh_clouds`): at their first draw the open render pass is ended and
   the light target copied, and copied again when the next pass begins; the difference is a cloud mask.
+- Water reflections (`water_reflections`, live, off by default; [effects.md](effects.md#water-reflections)). A water
+  shader's first draw while the row is not Off makes a second version of its SPIR-V (`water.c`, `gfx_shader_water`), found by
+  the shader's structure, which marches the mirrored eye ray through the scene depth the shader already samples. The
+  draw takes that version once its pipeline is built and the game's own until then. Its fields follow the support buffer
+  (`WATER_SUPPORT_OFFSET`), in a buffer of the draw's own. `vk_water_hist.c` supplies the colors: last frame's scene at
+  half size, taken as the post passes begin, and in one of its small levels a map of the sky by direction. At `1`
+  (*Lakes and rivers*) the open sea, told by its shader having no cube map, stays the game's and the sky map is not kept;
+  `2` (*All water*) does both.
 - [Target lines](target-lines.md) (`target_lines`, `vk_lines.c`, live, off by default). A few triangles drawn into the
   window image after the draw that brings the scene there and before the interface's, so the interface covers them.
 - HDR (`hdr = 1`, `vk_hdr.c`, after TotK Recomp's). The game's tonemap pass scales its r11g11b10f scene by the

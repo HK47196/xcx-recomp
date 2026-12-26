@@ -10,6 +10,8 @@ void dev_warp_start(void);   // nothing without XCX_DEV_WARP
 enum { DEV_WARP_NEAR = 1, DEV_WARP_MAP_JUMP = 2, DEV_WARP_FAST_TRAVEL = 3 };
 int dev_warp_request(uint32_t zone, const float p[3], float rot);   // a world position (|x|, |y|, |z| <= 1e5), facing
                                                                      // rot degrees (NAN: as now); zone 0: not given
+int dev_warp_request_jump(uint32_t zone, const float p[3], float rot);   // the same, by a map jump however near: its
+                                                                          // load sets the zone up anew
 int dev_warp_request_skip(uint32_t skip_travel_id);      // the game's fast travel to a skip travel (jump) id, 1-65535
 int dev_warp_pending(void);                              // 1 while a request waits for the frame hook, or a hold
 // Another part of the runtime changes the party's state itself (the dev grant's list and its ride, a map jump of the

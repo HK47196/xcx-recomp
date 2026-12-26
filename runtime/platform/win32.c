@@ -1146,35 +1146,39 @@ void plat_reexec(void) {
     ExitProcess(code);
 }
 
-// Whether environment entry e ("NAME=value") is named name (ASCII, case-insensitive as Windows compares them).
+// Whether environment entry e ("NAME=value") is named name, up to name's end or its own '=' (ASCII, case-insensitive as
+// Windows compares them).
 static int env_named(const wchar_t *e, const char *name) {
     size_t i = 0;
-    for (; name[i]; i++)
+    for (; name[i] && name[i] != '='; i++)
         if (towupper(e[i]) != (wchar_t)toupper((unsigned char)name[i])) return 0;
     return e[i] == L'=';
 }
 
-int plat_start_copy(const char *set, const char *const *drop) {
+int plat_start_copy(const char *const *set, const char *const *drop) {
     // the exe by its own path: the command line's first word may be relative or unquoted
     wchar_t exe[32768];
     DWORD n = GetModuleFileNameW(NULL, exe, (DWORD)(sizeof exe / sizeof *exe));
     if (!n || n >= sizeof exe / sizeof *exe) return 0;
-    // the copy's environment block: this process's, less drop and set's name, plus set
+    // the copy's environment block: this process's, less drop and set's names, plus set
     wchar_t *cur = GetEnvironmentStringsW();
     if (!cur) return 0;
-    wchar_t wset[4096] = L"";
-    if (set && !MultiByteToWideChar(CP_UTF8, 0, set, -1, wset, (int)(sizeof wset / sizeof *wset))) {
-        FreeEnvironmentStringsW(cur);
-        return 0;
+    wchar_t wset[4096];   // set's entries, each with its terminator
+    size_t set_n = 0;
+    for (const char *const *s = set; s && *s; s++) {
+        int len = MultiByteToWideChar(CP_UTF8, 0, *s, -1, wset + set_n, (int)(sizeof wset / sizeof *wset - set_n));
+        if (!len) {
+            FreeEnvironmentStringsW(cur);
+            return 0;
+        }
+        set_n += (size_t)len;
     }
-    char setname[256] = "";
-    const char *eq = set ? strchr(set, '=') : NULL;
-    if (eq && (size_t)(eq - set) < sizeof setname) memcpy(setname, set, (size_t)(eq - set));
     size_t total = 0;
     for (const wchar_t *e = cur; *e; e += wcslen(e) + 1) total += wcslen(e) + 1;
-    wchar_t *block = malloc((total + wcslen(wset) + 2) * sizeof *block), *w = block;
+    wchar_t *block = malloc((total + set_n + 2) * sizeof *block), *w = block;
     for (const wchar_t *e = cur; block && *e; e += wcslen(e) + 1) {
-        int skip = setname[0] && env_named(e, setname);
+        int skip = 0;
+        for (const char *const *s = set; s && *s && !skip; s++) skip = env_named(e, *s);
         for (const char *const *d = drop; d && *d && !skip; d++) skip = env_named(e, *d);
         if (skip) continue;
         size_t len = wcslen(e) + 1;
@@ -1183,11 +1187,8 @@ int plat_start_copy(const char *set, const char *const *drop) {
     }
     FreeEnvironmentStringsW(cur);
     if (!block) return 0;
-    if (wset[0]) {
-        size_t len = wcslen(wset) + 1;
-        memcpy(w, wset, len * sizeof *w);
-        w += len;
-    }
+    memcpy(w, wset, set_n * sizeof *w);
+    w += set_n;
     *w++ = 0;
     if (w == block + 1) *w = 0;   // an empty block still needs its two terminators
     STARTUPINFOW si = {.cb = sizeof si};

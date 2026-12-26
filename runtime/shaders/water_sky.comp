@@ -1,0 +1,117 @@
+#version 450
+// The sky the open sea mirrors (vk_water_hist.c): a small map of the sky's color by world direction, eased over time.
+// A texel is a direction of the upper half sphere, projected from below (stereographic): the zenith in the middle, the
+// horizon on the circle of radius 0.9. Directions that show open sky on screen this frame move toward its color; the
+// others keep theirs, drifting toward their neighbors', so the sea's color never hangs on which points of the screen
+// happen to show sky. A direction that was on screen drifts slowly: the moon stays in the water a while after the camera
+// has pitched down and left it above the picture. a is how much is known: 0 nothing yet (the water keeps the game's own
+// sky picture), 1 filled in from the neighbors, 2 seen. The corner texel, past every direction, holds the sky's
+// average, in which very bright spots count less.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D depth_tex;   // the scene depth, nearest
+layout(binding = 1) uniform sampler2D pic;         // level 0 the finished scene, level lod the map as it was
+layout(binding = 2, rgba16f) uniform writeonly image2D out_img;
+layout(push_constant) uniform P {
+    vec4 row[3];   // the world to view rotation; w: level of the map in pic, the share taken this frame, 1 to start over,
+                   // 2 the light has changed since: what is not on screen now takes the average of what is
+    vec4 proj;     // P00 P11 P02 P12
+    vec4 z;        // the depth column's a, b; the distance from which a point is sky; the share seen directions drift
+} pc;
+
+float dist_at(vec2 uv) {
+    float d = pc.z.y / (textureLod(depth_tex, uv, 0.0).r * 2.0 - 1.0 + pc.z.x);
+    return d > 0.0 ? d : 1e9;
+}
+
+vec4 old_at(vec2 uv) { return pc.row[2].w == 1.0 ? vec4(0.0) : textureLod(pic, clamp(uv, 0.0, 1.0), pc.row[0].w); }
+
+float even(vec3 c) { return 1.0 / (1.0 + max(c.r, max(c.g, c.b))); }   // the sun's disc does not outshine the sky around it
+
+// The open sky on screen in the direction the map holds at 0.5 + 0.45 * q; false: not on screen, or something is before it.
+bool sky_at(vec2 q, out vec3 c) {
+    c = vec3(0.0);
+    float r2 = dot(q, q);
+    if (r2 > 0.998) q *= sqrt(0.998 / r2), r2 = 0.998;   // past the horizon: the horizon
+    vec3 d = vec3(2.0 * q.x, 1.0 - r2, 2.0 * q.y) / (1.0 + r2);
+    vec3 v = vec3(dot(pc.row[0].xyz, d), dot(pc.row[1].xyz, d), dot(pc.row[2].xyz, d));
+    if (v.z > -0.05) return false;
+    vec2 s = vec2(pc.proj.x * v.x + pc.proj.z * v.z, pc.proj.y * v.y + pc.proj.w * v.z) / -v.z;
+    s = vec2(0.5 + 0.5 * s.x, 0.5 - 0.5 * s.y);
+    if (any(lessThan(s, vec2(0.012))) || any(greaterThan(s, vec2(0.988)))) return false;
+    // sky all around, so an edge of a cliff never counts
+    const vec2 e = vec2(0.006, 0.010);
+    float near = min(dist_at(s), min(min(dist_at(s + vec2(e.x, 0)), dist_at(s - vec2(e.x, 0))),
+                                     min(dist_at(s + vec2(0, e.y)), dist_at(s - vec2(0, e.y)))));
+    if (near < pc.z.z) return false;
+    c = textureLod(pic, s, 0.0).rgb;
+    return !any(isnan(c)) && !any(isinf(c));
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy), size = imageSize(out_img);
+    if (px.x >= size.x || px.y >= size.y) return;
+    vec2 one = 1.0 / vec2(size), uv = (vec2(px) + 0.5) * one;
+    if (px == ivec2(0)) {   // no direction: the average of the sky known so far, which the sea measures brightness against
+        vec4 all = vec4(0.0);
+        for (int i = 0; i < 256; i++) {
+            vec2 q = (vec2(i % 16, i / 16) + 0.5) / 8.0 - 1.0;
+            float r2 = dot(q, q);
+            if (r2 > 0.99) continue;
+            vec4 c = old_at(0.5 + 0.45 * q);
+            float k = min(c.a, 1.0) * even(c.rgb) / ((1.0 + r2) * (1.0 + r2));   // by the solid angle
+            all += vec4(c.rgb * k, k);
+        }
+        imageStore(out_img, px, all.a > 1e-5 ? vec4(all.rgb / all.a, 1.0) : vec4(0.0));
+        return;
+    }
+    vec4 old = old_at(uv);
+
+    vec3 sum = vec3(0.0);
+    float tot = 0.0, seen = 0.0;
+    for (int i = 0; i < 9; i++) {
+        vec3 c;
+        if (!sky_at((uv + (vec2(i % 3, i / 3) - 1.0) * 0.33 * one - 0.5) / 0.45, c)) continue;
+        float w = even(c);
+        sum += c * w, tot += w, seen += 1.0 / 9.0;
+    }
+    if (pc.row[2].w == 2.0) {   // one frame only
+        if (seen == 0.0) {
+            for (int i = 0; i < 256; i++) {
+                vec2 q = (vec2(i % 16, i / 16) + 0.5) / 8.0 - 1.0;
+                vec3 c;
+                if (dot(q, q) > 0.99 || !sky_at(q, c)) continue;
+                float w = even(c);
+                sum += c * w, tot += w;
+            }
+        }
+        // with no sky on screen, nothing is known of the new light
+        imageStore(out_img, px, tot > 0.0 ? vec4(sum / tot, seen > 0.0 ? max(old.a, 1.0) : min(old.a, 1.0)) : vec4(0.0));
+        return;
+    }
+
+    // the neighbors' color, from near and far, so directions never seen fill in
+    vec4 nb = vec4(0.0);
+    for (int i = 0; i < 24; i++) {
+        float a = float(i) * 0.7853982 + float(i / 8) * 0.39;
+        float far = i < 8 ? 1.5 : i < 16 ? 4.0 : 11.0;
+        vec2 p = clamp(uv + vec2(cos(a), sin(a)) * far * one.y, 0.0, 1.0);
+        vec4 o = old_at(p);
+        float k = all(lessThan(p, 1.5 * one)) ? 0.0 : min(o.a, 1.0);   // not the corner's average
+        nb += vec4(o.rgb * k, k) * (i < 8 ? 1.0 : i < 16 ? 0.3 : 0.05);
+    }
+    float nw = nb.a;
+    vec3 nc = nw > 1e-4 ? nb.rgb / nw : old.rgb;
+
+    float rate = pc.row[1].w;
+    vec4 o = old;
+    if (seen > 0.0) {
+        float t = old.a < 1e-3 ? 1.0 : rate * seen;
+        o.rgb = mix(old.rgb, sum / tot, t);
+        o.a = max(old.a, mix(old.a, 2.0, rate * seen));
+    } else {
+        float held = smoothstep(1.0, 1.5, old.a);
+        o.rgb = old.a < 1e-3 ? nc : mix(old.rgb, nc, mix(rate * 0.25, pc.z.w, held));
+        o.a = old.a > 1.0 ? mix(old.a, 1.0, pc.z.w) : mix(old.a, nw > 0.216 ? 1.0 : old.a, rate);
+    }
+    imageStore(out_img, px, o);
+}

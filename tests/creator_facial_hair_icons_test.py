@@ -7,6 +7,7 @@ green rim, the palette PNG keeps the cell's alpha, the margin check finds a styl
 """
 import contextlib
 import io
+import re
 import sys
 import tempfile
 import unittest
@@ -220,6 +221,19 @@ class Pack(unittest.TestCase):
                 for size, rgba, length, limit in zip((104, 52), icons.mip_chain(png), (10816, 2704), (20, 45)):
                     self.assertLess(difference(decode_bc7(data[at:at + length], size), rgba), limit, f'{path.stem} at {size}')
                     at += length
+
+
+class Donors(unittest.TestCase):
+    def test_the_program_knows_the_styles_the_pictures_show(self):
+        """runtime/avatar_beard_icons.c shows the pictures only for the head mod built from these donor heads."""
+        text = (ROOT / 'runtime' / 'avatar_beard_icons.c').read_text(encoding='utf-8')
+        names = {kind: tuple(re.findall(r'"(fc\d{6})"', re.search(kind + r'_donors\[[^\]]*\] = \{(.*?)\};', text, re.S).group(1)))
+                 for kind in ('mustache', 'beard')}
+        source = (ROOT / 'tools' / 'beard_mod.py').read_text(encoding='utf-8')   # it needs Python 3.14 to import
+        goatee = re.search(r"^GOATEE = '(fc\d+)'", source, re.M).group(1)
+        for kind, var in (('mustache', 'DONORS_UPPER'), ('beard', 'DONORS_LOWER')):
+            line = re.search('^' + var + r' = \((.*?)\)', source, re.M).group(1).replace('GOATEE', repr(goatee))
+            self.assertEqual(names[kind], tuple(re.findall(r'fc\d{6}', line)), var)
 
 
 if __name__ == '__main__':

@@ -1,4 +1,4 @@
-// Graphics tab, Effects: ambient occlusion, bloom, depth of field.
+// Graphics tab, Effects: ambient occlusion, bloom, depth of field, water reflections.
 // Rows: runtime/cfg_rows/README.md.
 CFG_ROW("AO", "graphics", "original", "original|light|medium|strong|ray", LIVE)   // vk_ao.c: ambient occlusion
 CFG_CREDIT("AO", NULL, "TechnoOerba", NULL)
@@ -11,3 +11,5 @@ CFG_ROW("BOKEH_SKY", "graphics", "0", "0|1", LIVE)   // vk_bokeh.c: 1 = the sky 
 CFG_CREDIT("BOKEH_SKY", NULL, "TechnoOerba", NULL)
 CFG_ROW("BOKEH_CLOUDS", "graphics", "0", "0|1", LIVE)   // vk_bokeh.c: 1 = the clouds blur too (default: they stay sharp)
 CFG_CREDIT("BOKEH_CLOUDS", NULL, "TechnoOerba", NULL)
+CFG_ROW("WATER_REFLECTIONS", "graphics", "0", "0|1|2", LIVE)   // water.c: 1 = lakes and rivers mirror the screen, 2 = the sea too
+CFG_CREDIT("WATER_REFLECTIONS", NULL, "TechnoOerba", NULL)

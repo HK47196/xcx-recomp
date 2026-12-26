@@ -52,6 +52,9 @@ int mod_game_value_get(const char *o, const char *name, uint32_t *v) { return (v
 int mod_game_saved_version(const char *o, char *out, int cap) { return (void)o, (void)out, (void)cap, 0; }
 int mod_game_let_in(const char *o) { return strcmp(o, "refused") != 0; }
 uint32_t mod_game_let_in_generation(void) { return 1; }
+int mod_game_question(const char *name) { return !strcmp(name, "chest-bonus"); }
+int mod_game_answer(const char *o, const char *name, uint32_t v) { return (void)o, (void)v, mod_game_question(name) ? 1 : -1; }
+void mod_game_answers_drop(const char *o) { (void)o; }
 
 // ---- The game has started: 0 until the mods have (main)
 static int ready;

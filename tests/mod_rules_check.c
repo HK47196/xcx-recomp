@@ -3,7 +3,10 @@
 // limit of mods with rules, when a logic starts counting, a full action queue, the line a broken mod.json gets in the
 // Mods tab, a mod.json's owner, and the proof: a chain of defeats written as rules gives the same count as a small C
 // model of it after every event of a long random run of defeats, fast travels, wipes, zone moves, city entries and
-// loads. No game files.
+// loads. Answers: tables, sums and the limit, loads, a mod off, updated or broken, two threads, and the example mod's file.
+// No game files.
+#include <pthread.h>
+#include <sched.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include "../runtime/mod_events.c"
@@ -20,8 +23,9 @@ void rt_log(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt), vprintf(fmt, ap), va_end(ap), puts("");
 }
-void plat_mutex_lock(PlatMutex *m) { (void)m; }
-void plat_mutex_unlock(PlatMutex *m) { (void)m; }
+// real locks, for two_threads(): a lock taken twice by one thread hangs here as it would in the game
+void plat_mutex_lock(PlatMutex *m) { while (__atomic_exchange_n(&m->p, (void *)1, __ATOMIC_ACQUIRE)) sched_yield(); }
+void plat_mutex_unlock(PlatMutex *m) { __atomic_store_n(&m->p, NULL, __ATOMIC_RELEASE); }
 static uint64_t now_ns = 1;
 uint64_t kern_now_ns(void) { return now_ns; }
 static uint32_t loads = 1;
@@ -35,6 +39,8 @@ int mod_state_same_play(void) { return current || restamped; }
 static const char *owner_off;   // an owner the mod state has not read yet
 int mod_state_owner_on(const char *owner) { return !owner_off || strcmp(owner, owner_off); }
 int mod_state_on(void) { return 1; }
+static char caps[80];
+void mod_capability_set(const char *name, int on) { snprintf(caps, sizeof caps, "%s %d", name, on); }
 int rt_world_loaded(void) { return 1; }
 const char *test_key(const char *name) { (void)name; return NULL; }
 int dev_warp_available(void) { return 1; }
@@ -198,8 +204,27 @@ static void errors(void) {
         {"{\"values\": {\"z\": {}}, \"rules\": [{\"on\": \"enemy.defeated\", \"do\": [\"give 3 1 100\"]}]}", "the item count 100"},
         {"{\"values\": {\"z\": {}}, \"rules\": [{\"on\": \"enemy.defeated\", \"if\": [\"z == 0XFF\"], \"do\": [\"set z 1\"]}]}",
          "can't read it at \"XFF\""},   // hex is lower case
-        {"{\"script\": \"main.lua\"}", "\"script\" is not a part of \"logic\" (values, texts, rules)"},
-        {"{\"answers\": {}}", "\"answers\" is not a part of \"logic\""},
+        {"{\"script\": \"main.lua\"}", "\"script\" is not a part of \"logic\" (values, tables, texts, answers, rules)"},
+        {"{\"feats\": {}}", "\"feats\" is not a part of \"logic\""},
+        {"{\"tables\": []}", "\"tables\" is an object of names"},
+        {"{\"tables\": {\"T\": [[0, 1]]}}", "table \"T\": not a name"},
+        {"{\"tables\": {\"t\": [[0, 1]], \"t\": [[0, 1]]}}", "table \"t\" twice"},
+        {"{\"tables\": {\"t\": []}}", "table \"t\", row 1: [from, answer], two whole numbers"},
+        {"{\"tables\": {\"t\": [[0]]}}", "table \"t\", row 1"},
+        {"{\"tables\": {\"t\": [[0, -1]]}}", "table \"t\", row 1"},
+        {"{\"tables\": {\"t\": [[1, 5]]}}", "row 1: the first row starts at 0"},
+        {"{\"tables\": {\"t\": [[0, 5], [4, 6], [4, 7]]}}", "row 3: the first row starts at 0 and each row's"},
+        {"{\"tables\": {\"t\": [[0, 5] [4, 6]]}}", "table \"t\" not closed"},
+        {"{\"answers\": []}", "\"answers\" is an object of names"},
+        {"{\"values\": {\"n\": {}}, \"answers\": {\"weather\": {\"from\": \"n\"}}}", "answer \"weather\": the game asks no such question"},
+        {"{\"values\": {\"n\": {}}, \"answers\": {\"chest-bonus\": {\"from\": \"n\"}, \"chest-bonus\": {\"from\": \"n\"}}}",
+         "answer \"chest-bonus\" twice"},
+        {"{\"values\": {\"n\": {}}, \"answers\": {\"chest-bonus\": 5}}", "answer \"chest-bonus\" is an object"},
+        {"{\"values\": {\"n\": {}}, \"answers\": {\"chest-bonus\": {}}}", "answer \"chest-bonus\" has no \"from\""},
+        {"{\"values\": {\"n\": {}}, \"answers\": {\"chest-bonus\": {\"from\": 5}}}", "\"from\" names a value"},
+        {"{\"values\": {\"n\": {}}, \"answers\": {\"chest-bonus\": {\"from\": \"m\"}}}", "\"m\" is no value of this mod"},
+        {"{\"values\": {\"n\": {}}, \"answers\": {\"chest-bonus\": {\"from\": \"n\", \"through\": \"t\"}}}", "\"t\" is no table of this mod"},
+        {"{\"values\": {\"n\": {}}, \"answers\": {\"chest-bonus\": {\"from\": \"n\", \"max\": 3}}}", "\"max\" is not a part of an answer"},
         {"{\"values\": {\"z\": {}}, \"rules\": [{\"on\": \"enemy.defeated\", \"do\": [\"set z 1\"], \"then\": []}]}",
          "\"then\" is not a part of a rule"},
         {"{\"values\": {\"z\": {}}, \"rules\": [{\"on\": \"enemy.defeated\", \"do\": [\"set z 1\",]}]}", "rule 1 is not readable as JSON"},
@@ -307,6 +332,18 @@ static void limits(void) {
     for (int v = 0; v < 32; v++) p += sprintf(p, "%s\"a-long-value-name-%02d\": {}", v ? ", " : "", v);
     sprintf(p, "}, \"rules\": [{\"on\": \"enemy.defeated\", \"do\": [\"add nope 1\"]}]}");
     WANT(!load("limit", json, err) && strstr(err, " more)"), "the values listed, then how many more: %s", err);
+    // 8 tables of 32 rows, and one more of each
+    for (int t = 8; t <= 9; t++) for (int r = 32; r <= 33; r++) {
+        p = json + sprintf(json, "{\"tables\": {");
+        for (int i = 0; i < t; i++) {
+            p += sprintf(p, "%s\"t%d\": [", i ? ", " : "", i);
+            for (int k = 0; k < r; k++) p += sprintf(p, "%s[%d, %d]", k ? ", " : "", k, k);
+            p += sprintf(p, "]");
+        }
+        sprintf(p, "}}");
+        const int ok = load("limit", json, err);
+        WANT(ok == (t == 8 && r == 32) && (ok || strstr(err, r == 33 ? "more than 32 rows" : "more than 8 tables")), "%d tables of %d: %s", t, r, err);
+    }
     drop_logic("limit");
 }
 
@@ -455,6 +492,250 @@ static void full_queue(void) {
     drop_logic("reef");
 }
 
+// ---- 2d. answers: what the game asks mods, read as the hook reads it
+enum { BONUS = MOD_Q_CHEST_BONUS };
+#define ANSWERS_N "{\"values\": {\"n\": {}}, \"answers\": {\"chest-bonus\": {\"from\": \"n\"}}, \"rules\": ["
+static const char ADD1[] = ANSWERS_N "{\"on\": \"enemy.defeated\", \"do\": [\"add n 1\"]}]}";
+static void mods_on(int n, const char *const *folders, const char *const *jsons) {   // the enabled mods, then a present
+    for (int i = 0; i < n; i++) folder_json[i].folder = folders[i], folder_json[i].json = jsons[i];
+    nfolders = n, generation++;
+    mod_rules_update();
+}
+static void answers(void) {
+    char err[300];
+    WANT(mod_answer(BONUS) == 0 && mod_answer(-1) == 0 && mod_answer(MOD_QUESTIONS) == 0, "no mod: 0");
+    mod_rules_capabilities(1);
+    WANT(!strcmp(caps, "answer-chest-bonus 1"), "its capability: %s", caps);
+    WANT(mod_question("chest-bonus") == BONUS && mod_question("chest") < 0 && mod_question("") < 0 && mod_question(NULL) < 0, "names");
+    // through a table: every edge of its rows
+    WANT(load("steps", "{\"values\": {\"n\": {}}, \"tables\": {\"t\": [[0, 1], [3, 5], [6, 0], [10, 20]]},"
+                       " \"answers\": {\"chest-bonus\": {\"from\": \"n\", \"through\": \"t\"}},"
+                       " \"rules\": [{\"on\": \"enemy.defeated\", \"do\": [\"set n event.row\"]}]}", err), "%s", err);
+    static const uint32_t edge[][2] = {{0, 1}, {2, 1}, {3, 5}, {5, 5}, {6, 0}, {9, 0}, {10, 20}, {4294967295u, 20}};
+    for (unsigned i = 0; i < sizeof edge / sizeof *edge; i++) {
+        fire(MOD_EV_ENEMY_DEFEATED, edge[i][0], 0, 0);
+        WANT(mod_answer(BONUS) == edge[i][1], "value %u: %u, want %u", edge[i][0], mod_answer(BONUS), edge[i][1]);
+    }
+    // several mods and a script add up, and the question's limit holds, past 32 bits too
+    WANT(load("more", ANSWERS_N "{\"on\": \"party.wiped\", \"do\": [\"set n 7\"]}, {\"on\": \"fast.traveled\", \"do\": [\"set n 4294967295\"]}]}", err), "%s", err);
+    WANT(mod_answer(BONUS) == 20, "a second mod at 0");
+    fire(MOD_EV_ENEMY_DEFEATED, 3, 0, 0), fire(MOD_EV_PARTY_WIPED, 0, 0, 0);
+    WANT(mod_answer(BONUS) == 12, "5 + 7: %u", mod_answer(BONUS));
+    WANT(mod_rules_script_answer("lua", "chest-bonus", 4) == 1 && mod_answer(BONUS) == 16, "and a script's 4: %u", mod_answer(BONUS));
+    WANT(mod_rules_script_answer("lua", "chest-bonus", 6) == 1 && mod_answer(BONUS) == 18, "its next answer replaces it: %u", mod_answer(BONUS));
+    WANT(mod_rules_script_answer("lua", "weather", 6) == -1 && mod_answer(BONUS) == 18, "no such question");
+    fire(MOD_EV_FAST_TRAVELED, 0, 0, 0);
+    WANT(mod_answer(BONUS) == 30, "capped at 30, the sum past 32 bits: %u", mod_answer(BONUS));
+    drop_logic("more");
+    WANT(mod_answer(BONUS) == 11, "a mod gone has no part: %u", mod_answer(BONUS));
+    mod_rules_script_drop("nobody"), mod_rules_script_drop("lua");
+    WANT(mod_answer(BONUS) == 5, "nor a script that stopped: %u", mod_answer(BONUS));
+    drop_logic("steps");
+    WANT(mod_answer(BONUS) == 0 && !atomic_load(&answering), "all gone: 0, and nothing left to do each present");
+    // the scripts' room
+    char id[16];
+    for (int i = 0; i <= MOD_RULES_SCRIPT_ANSWERS; i++) {
+        snprintf(id, sizeof id, "s%d", i);
+        WANT(mod_rules_script_answer(id, "chest-bonus", 0) == (i < MOD_RULES_SCRIPT_ANSWERS), "script %d", i);
+    }
+    for (int i = 0; i <= MOD_RULES_SCRIPT_ANSWERS; i++) snprintf(id, sizeof id, "s%d", i), mod_rules_script_drop(id);
+    WANT(!nscripted, "%d scripts left", nscripted);
+}
+
+// A load: the last save's answer goes, and a kept value answers as soon as it is in place, with no event the mod hears.
+static void answers_and_loads(void) {
+    static const char KEPT[] = "{\"id\": \"kept\", \"logic\": {\"values\": {\"n\": {\"keep\": \"save\"}}, \"answers\": {\"chest-bonus\": {\"from\": \"n\"}},"
+                               " \"rules\": [{\"on\": \"party.wiped\", \"do\": [\"set n 9\"]}]}}";
+    mod_state_set_value("kept", "logic/n", 4);
+    mods_on(1, (const char *const[]){"kept"}, (const char *const[]){KEPT});
+    WANT(mod_answer(BONUS) == 4, "turned on in play: its kept value answers at once: %u", mod_answer(BONUS));
+    fire(MOD_EV_PARTY_WIPED, 0, 0, 0);
+    WANT(mod_answer(BONUS) == 9, "%u", mod_answer(BONUS));
+    current = 0, loads++;   // another save, its state not in place yet
+    mod_rules_update();
+    WANT(mod_answer(BONUS) == 0, "a load under way: not the last save's answer: %u", mod_answer(BONUS));
+    mod_state_set_value("kept", "logic/n", 6);
+    current = 1;
+    mod_rules_update();
+    WANT(mod_answer(BONUS) == 6, "the save in place, no event yet: %u", mod_answer(BONUS));
+    // the mod state reads a mod turned on in play a moment later
+    owner_off = "kept", loads++;
+    mod_rules_update();
+    WANT(mod_answer(BONUS) == 0, "its values not read yet: %u", mod_answer(BONUS));
+    owner_off = NULL;
+    mod_rules_update();
+    WANT(mod_answer(BONUS) == 6, "read: %u", mod_answer(BONUS));
+    mods_on(0, NULL, NULL);
+    WANT(mod_answer(BONUS) == 0, "switched off: %u", mod_answer(BONUS));
+}
+
+// A mod switched off, updated or broken in the Mods tab, its rules and its script.
+static void answers_and_the_mods_tab(void) {
+    static const char SEVEN[] = "{\"logic\": {\"values\": {\"n\": {}}, \"answers\": {\"chest-bonus\": {\"from\": \"n\"}},"
+                                " \"rules\": [{\"on\": \"enemy.defeated\", \"do\": [\"set n 7\"]}]}}";
+    static const char EIGHT[] = "{\"logic\": {\"values\": {\"n\": {}}, \"answers\": {\"chest-bonus\": {\"from\": \"n\"}},"
+                                " \"rules\": [{\"on\": \"enemy.defeated\", \"do\": [\"set n 8\"]}]}}";
+    static const char BROKEN[] = "{\"logic\": {\"answers\": {\"chest-bonus\": {}}}}";
+    const char *const both[] = {"seven", "data"}, *const jsons[] = {SEVEN, "{}"};
+    // the script answers before the first look at the mods, as one does in its init before the game starts
+    WANT(mod_rules_script_answer("data", "chest-bonus", 2) == 1 && mod_rules_script_answer("lua-only", "chest-bonus", 1) == 1, "set");
+    mods_on(2, both, jsons);
+    fire(MOD_EV_ENEMY_DEFEATED, 1, 0, 0);
+    WANT(mod_answer(BONUS) == 10, "7 + 2 + 1: %u", mod_answer(BONUS));
+    const uint32_t looks = mod_rules_mods_generation();
+    WANT(!mod_rules_mod_off("data") && !mod_rules_mod_off("lua-only"), "both on");
+    mods_on(1, both, jsons);
+    WANT(mod_rules_mods_generation() != looks && mod_rules_mod_off("data") && !mod_rules_mod_off("lua-only") && !mod_rules_mod_off("seven"),
+         "only the one switched off is off");
+    WANT(mod_answer(BONUS) == 8, "a script whose mod is off has no part: %u", mod_answer(BONUS));
+    fire(MOD_EV_ENEMY_DEFEATED, 1, 0, 0), loads++, mod_rules_update(), fire(MOD_EV_ENEMY_DEFEATED, 1, 0, 0);
+    WANT(mod_answer(BONUS) == 8, "nor after an event or a load: %u", mod_answer(BONUS));
+    mods_on(2, both, jsons);
+    WANT(mod_answer(BONUS) == 10, "on again: %u", mod_answer(BONUS));
+    mods_on(2, both, (const char *const[]){EIGHT, "{}"});
+    WANT(mod_answer(BONUS) == 3, "updated: its new rules start over: %u", mod_answer(BONUS));
+    fire(MOD_EV_ENEMY_DEFEATED, 1, 0, 0);
+    WANT(mod_answer(BONUS) == 11, "8 + 2 + 1: %u", mod_answer(BONUS));
+    mods_on(2, both, (const char *const[]){BROKEN, "{}"});
+    fire(MOD_EV_ENEMY_DEFEATED, 1, 0, 0);
+    WANT(mod_answer(BONUS) == 3, "broken: no part: %u", mod_answer(BONUS));
+    mods_on(0, NULL, NULL);
+    WANT(mod_answer(BONUS) == 1, "the Lua-only script answers on: %u", mod_answer(BONUS));
+    // off when its script answers for the first time, and when it answers anew: refused, no part
+    WANT(!mod_rules_script_answer("seven", "chest-bonus", 5) && !mod_rules_script_answer("data", "chest-bonus", 5) && mod_answer(BONUS) == 1,
+         "an answer given while off: %u", mod_answer(BONUS));
+    mods_on(2, both, (const char *const[]){"{}", "{}"});
+    WANT(mod_answer(BONUS) == 3 && mod_rules_script_answer("seven", "chest-bonus", 5) == 1 && mod_answer(BONUS) == 8, "on again: %u", mod_answer(BONUS));
+    // more mods than are remembered, one after the other: one that is off is forgotten, never one that is on
+    char id[16], first[64];
+    snprintf(first, sizeof first, "%s", data_mods[0].id);
+    for (int i = 0; i < 5 * ROMFS_MODS_MAX; i++) {
+        snprintf(id, sizeof id, "m%d", i);
+        mods_on(4, (const char *const[]){first, "seven", "data", id}, (const char *const[]){"{}", "{}", "{}", "{}"});
+        WANT(data_mod(first) == 1 && data_mod("seven") == 1 && data_mod("data") == 1 && data_mod(id) == 1, "mod %d", i);
+    }
+    mods_on(0, NULL, NULL);
+    WANT(mod_answer(BONUS) == 1 && !data_mod("seven") && !data_mod(id), "all off: %u", mod_answer(BONUS));
+    mod_rules_script_drop("seven");
+    mod_rules_script_drop("data"), mod_rules_script_drop("lua-only");
+    WANT(mod_answer(BONUS) == 0, "%u", mod_answer(BONUS));
+}
+
+// Off equals never: a second mod on for a stretch of a random run leaves no trace in the answers after it goes.
+static void off_is_never(void) {
+    static uint32_t never[400], was[400];
+    uint64_t seed = 99;
+    int differ = 0, seen = 0;
+    char err[300];
+    for (int t = 0; t < 300; t++) {
+        seed = mix(seed);
+        const int from = (int)(seed % 200), off = from + (int)(seed >> 40) % 200;
+        for (int with = 0; with < 2; with++) {
+            uint64_t r = seed;
+            loads++, mod_events_update();
+            WANT(load("one", ADD1, err), "%s", err);
+            for (int i = 0; i < 400; i++) {
+                if (with && i == from) load("two", ADD1, err);
+                if (with && i == off) drop_logic("two");
+                r = mix(r);
+                if (r % 40 == 0) loads++, mod_events_update();
+                else fire(r % 5 ? MOD_EV_ENEMY_DEFEATED : MOD_EV_ZONE_MOVED, 1, 2, 3);
+                (with ? was : never)[i] = mod_answer(BONUS);
+            }
+            drop_logic("two"), drop_logic("one");
+        }
+        for (int i = 0; i < 400; i++) {
+            if (i >= from && i < off) seen += was[i] != never[i];
+            else differ += was[i] != never[i];
+        }
+    }
+    WANT(!differ && seen > 1000, "%d answers differ with the mod off, %d while it was on", differ, seen);
+}
+
+// One thread asks without a pause while the other turns a mod on and off: each answer is one of a whole list of mods, and
+// once a mod is off no ask that starts later has it.
+static struct { atomic_int stop, gone; uint32_t asks, wrong, late, with; } two;
+static void *asker(void *unused) {
+    (void)unused;
+    while (!atomic_load(&two.stop)) {
+        const int before = atomic_load(&two.gone);
+        const uint32_t v = mod_answer(BONUS);
+        two.asks++, two.with += v == 25;
+        two.wrong += v != 5 && v != 25;
+        two.late += before && atomic_load(&two.gone) == before && v != 5;
+    }
+    return NULL;
+}
+static void two_threads(void) {
+    char err[300];
+    WANT(mod_rules_script_answer("lua", "chest-bonus", 5) == 1, "set");
+    pthread_t t;
+    if (pthread_create(&t, NULL, asker, NULL)) { WANT(0, "no thread"); return; }
+    for (int i = 1; i <= 20000; i++) {
+        atomic_store(&two.gone, 0);
+        load("reef", ANSWERS_N "{\"on\": \"enemy.defeated\", \"do\": [\"set n 20\"]}]}", err);
+        fire(MOD_EV_ENEMY_DEFEATED, 5, 6, 7);
+        if (i % 64 == 0) sched_yield();
+        drop_logic("reef");
+        atomic_store(&two.gone, i);
+        if (i % 32 == 0) sched_yield();
+    }
+    atomic_store(&two.stop, 1);
+    pthread_join(t, NULL);
+    mod_rules_script_drop("lua");
+    WANT(two.asks > 1000 && two.with > 10, "the threads met: %u asks, %u with the mod on", two.asks, two.with);
+    WANT(!two.wrong && !two.late, "%u answers of no list of mods, %u of a mod that was off", two.wrong, two.late);
+}
+
+// examples/mods/kill-chain-rules/mod.json, the file itself, against a model of what its page says (argument "example <file>").
+static void example(const char *path) {
+    static char text[8192];
+    FILE *f = fopen(path, "rb");
+    WANT(f, "no %s", path);
+    if (!f) return;
+    text[fread(text, 1, sizeof text - 1, f)] = 0;
+    fclose(f);
+    mods_on(1, (const char *const[]){"kill-chain-rules"}, (const char *const[]){text});
+    WANT(nlogics == 1 && !nlines, "the example loads (%d, %d lines)", nlogics, nlines);
+    WANT(strstr(text, "\"requires\": [\"mod-rules\", \"answer-chest-bonus\"]"), "it names what it needs");
+    uint64_t r = 7;
+    uint32_t chain = 0, kind = 0, top = 0, wrong = 0;
+    for (int i = 0; i < 20000; i++) {
+        r = mix(r);
+        if (r % 100 == 0) {
+            static const uint32_t moves[] = {MOD_EV_FAST_TRAVELED, MOD_EV_PARTY_WIPED, MOD_EV_ZONE_MOVED, MOD_EV_CITY_ENTERED};
+            fire(moves[r / 100 % 4], 1, 2, 0), chain = 0;
+        } else if (r % 400 == 1) loads++, mod_events_update(), chain = kind = 0;
+        else {
+            const uint32_t k = (r >> 32) % 32 ? 610 : 611;
+            fire(MOD_EV_ENEMY_DEFEATED, 1, k, k);
+            if (!chain || k != kind) chain = 0, kind = k;
+            chain++;
+        }
+        wrong += mod_answer(BONUS) != (chain < 5 ? 0u : chain < 10 ? 5u : chain < 20 ? 10u : chain < 35 ? 15u : 20u);
+        top = chain > top ? chain : top;
+    }
+    WANT(!wrong && top >= 35, "%u of 20000 answers wrong (longest chain %u)", wrong, top);
+    // a notice with the count at 5, 10, 20 and 35 of a run, and no other; the same in the run after a move
+    ModActionStats a, b;
+    loads++, mod_events_update();
+    for (int i = 1; i <= 80; i++) {
+        const int n = i > 40 ? i - 40 : i;
+        if (i == 41) fire(MOD_EV_FAST_TRAVELED, 0, 0, 0);
+        mod_actions_frame(&cpu), mod_actions_stats(&a);   // room in the queue
+        fire(MOD_EV_ENEMY_DEFEATED, 1, 9, 9);
+        mod_actions_stats(&b);
+        const int level = n == 5 || n == 10 || n == 20 || n == 35;
+        WANT(b.queued - a.queued == (uint32_t)level && b.refused == a.refused, "defeat %d of a run: %u notices", n, b.queued - a.queued);
+        char want[60];
+        snprintf(want, sizeof want, "Kill Chain %d: better chest odds", n);
+        const char *told = queue[(qtail - 1) % MOD_ACT_QUEUE].text;
+        if (level) WANT(!strcmp(told, want), "the notice at %d: %s", n, told);
+    }
+    mods_on(0, NULL, NULL);
+    WANT(mod_answer(BONUS) == 0, "off: 0");
+}
+
 // ---- 3. several mods at once: each its own values and order, one event heard by all; the limit
 static void many(void) {
     char err[300];
@@ -582,6 +863,8 @@ static void timed(const char *label, int n, void (*what)(int)) {
     printf("bench %-44s %9.1f ns mean  %9.1f ns worst batch mean\n", label, mean, (double)worst / 64);
 }
 static void ev_defeat(int i) { fire(MOD_EV_ENEMY_DEFEATED, 2000 + (uint32_t)(i & 7), 610, 610 + (uint32_t)((i >> 5) & 1)); }
+static volatile uint32_t asked;
+static void ev_ask(int i) { (void)i; asked = mod_answer(MOD_Q_CHEST_BONUS); }
 static void ev_flag(int i) { (void)i; mod_action_flag("reef", "badge", 1); }
 static void ev_drain(int i) {
     (void)i;
@@ -630,6 +913,7 @@ static void bench(void) {
         snprintf(owner, sizeof owner, "big%02d", m);
         drop_logic(owner);
     }
+    timed("a question asked", n * 10, ev_ask);
     timed("a flag action queued (the queue full: refused)", n, ev_flag);
     timed("8 flag actions queued and one frame's drain", n / 8, ev_drain);
 }
@@ -763,12 +1047,22 @@ int main(int argc, char **argv) {
         bench();
         return fails != 0;
     }
+    if (argc > 2 && !strcmp(argv[1], "example")) {
+        example(argv[2]);
+        printf("%s: %d failure(s)\n", fails ? "FAIL" : "ok", fails);
+        return fails != 0;
+    }
     listening_test();
     errors();
     limits();
     vocabulary();
     starting();
     full_queue();
+    answers();
+    answers_and_loads();
+    answers_and_the_mods_tab();
+    off_is_never();
+    two_threads();
     many();
     proof();
     state_calls();

@@ -575,6 +575,7 @@ void vk_exec_barrier(VkExec *ex) { barrier_to(ex, NULL, NULL, 0); }
 void vk_exec_pass_begin(VkExec *ex) {
     if (ex->in_pass) return;
     resolve_rt(ex);
+    vk_water_hist_pass(ex);   // the finished picture for the next frame's water, before bokeh blurs it (vk_water_hist.c)
     vk_bokeh_pass(ex);  // far bokeh, on the finished picture before DLSS reads it (vk_bokeh.c)
     vk_upscale_pass(ex);   // the temporal upscaler runs as the game's scaling pass begins (vk_upscale.c)
     vk_ao_pass(ex);     // the scene depth for the Ambient occlusion row (vk_ao.c)

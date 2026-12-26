@@ -29,6 +29,7 @@
 #include "mod_state.h"
 #include "minimap_tiles.h"
 #include "collect_sheets.h"
+#include "avatar_beard_icons.h"
 #include "tutorials.h"
 #include "region_layout.h"
 #include "platform/platform.h"
@@ -412,6 +413,20 @@ static int apply_tree(const char *src, const char *dst) {
     if (!bad) plat_fs_sync_dir(dst);
     return bad;
 }
+
+int fs_host_copy_folder(const char *src, const char *dst) {
+    int n = 0, linked = 0;
+    uint64_t bytes = 0;
+    fs_save_flush();
+    plat_mutex_lock(&tx_lock);   // src may be the committed save: not while a commit swaps it
+    int ok = !copy_tree(src, dst, NULL, 1, &n, &linked, &bytes);
+    plat_mutex_unlock(&tx_lock);
+    return ok;
+}
+
+void fs_host_remove_folder(const char *path) { remove_tree(path); }
+int fs_host_move_folder(const char *from, const char *to) { return !move_dir(from, to); }
+int fs_host_same_file(const char *a, const char *b) { return same_id(a, b); }
 
 // The mark that new is complete on disk (save-tx/new-ready), and its removal. 0 on success.
 static int mark_ready(void) {
@@ -997,13 +1012,18 @@ static uint32_t open_file(uint64_t *out, const char *path, int mode) {
         // list layout, when no mod has it, with room for 8 rows once that copy was made this run (claimed while the
         // 8-row list was wanted: runtime/creator_layout.c); the Collectopedia's banner sheet while mod regions exist,
         // and the collectibles' picture sheet while an enabled mod has pictures for it, are served grown with them
-        // (runtime/collect_sheets.c), built on a mod's own copy when there is one
+        // (runtime/collect_sheets.c), built on a mod's own copy when there is one; the creator's Mustache and Beard
+        // icon sheets, when no mod has them, grown with the style pictures (runtime/avatar_beard_icons.c)
         if (mode == FS_OPEN_READ && region_layout_file(path, p, sizeof p)) fs_trace("regions", path);
         else if (mode == FS_OPEN_READ && minimap_tiles_file(path, p, sizeof p)) fs_trace("tiles", path);
         else if (mode == FS_OPEN_READ && collect_sheets_file(path, p, sizeof p)) fs_trace("collect", path);
         else if (mode == FS_OPEN_READ && tutorials_file(path, p, sizeof p)) fs_trace("tutorials", path);
-        else if (mode == FS_OPEN_READ && romfs_mod_file(path, p, sizeof p)) fs_trace("mod", path);
+        else if (mode == FS_OPEN_READ && romfs_mod_file(path, p, sizeof p)) {
+            fs_trace("mod", path);
+            avatar_beard_icons_mod_opened(path);   // a mod's own icon sheet: the game has no cells of ours to draw
+        }
         else if (mode == FS_OPEN_READ && creator_layout_file(path, p, sizeof p)) fs_trace("creator", path);
+        else if (mode == FS_OPEN_READ && avatar_beard_icons_file(path, p, sizeof p)) fs_trace("creator", path);
         else return romfs_open(out, path, mode);
         if (!out) return FS_R_INVALID_ARGUMENT;
     } else {
@@ -1186,10 +1206,12 @@ static uint32_t entry_type(int *out, const char *path) {
         // a served map file (runtime/map_overlay.c), a loose mod's file (runtime/romfs_mods.c), a panel layout
         // served with rows for mod regions, the minimap's or map screen's grid and tiles for mods' tiles, or the
         // creator's 8-row list layout, or a Collectopedia picture sheet grown with mods' pictures
-        // (runtime/collect_sheets.c), or a tutorial's picture (runtime/tutorials.c)
+        // (runtime/collect_sheets.c), or a tutorial's picture (runtime/tutorials.c), or a creator icon sheet grown with
+        // the facial hair pictures (runtime/avatar_beard_icons.c)
         if (out && (map_overlay_serves(path) || romfs_mod_file(path, NULL, 0) || region_layout_file(path, NULL, 0) ||
                     minimap_tiles_file(path, NULL, 0) || creator_layout_file(path, NULL, 0) ||
-                    collect_sheets_file(path, NULL, 0) || tutorials_file(path, NULL, 0))) {
+                    collect_sheets_file(path, NULL, 0) || tutorials_file(path, NULL, 0) ||
+                    avatar_beard_icons_file(path, NULL, 0))) {
             *out = FS_ENTRY_FILE;
             return 0;
         }

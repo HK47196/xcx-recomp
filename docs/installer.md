@@ -49,6 +49,7 @@ The install folder (`main.c` `portable_paths()` reads this layout; it stays port
   exefs/, romfs/                 extracted from the player's files
   profile/                       saves; xcx.exe takes the profile/ next to it before the path baked in at
                                  build time, so a moved folder keeps its saves (issue #247)
+  player2/                       the second player's settings, saves and log, once one was added (split-screen.md)
   logs/                          xcx.log of the last run, xcx.1.log to xcx.4.log of the runs before it
   shader and pipeline caches     prepared by the setup
   xcx-install.json              what built this folder: release version, input hashes, finished steps
@@ -199,10 +200,13 @@ what is in `mods/`:
   `romfs` folder from `MOD_ROOT` (`mod.json`, `cheats/`, `minimap/`, `mapscreen/`, `collectopedia/`, in any case) moves
   to `mods/<id>/` first, never over a name already there; when that fails, the `romfs` folder stays where it was (a
   folder named after the mod also keeps its name), the line says so, and the next listing tries again. A mod already in
-  `mods/<id>/romfs/` is left as it is, so there the names must be spelled as the game opens them on Linux; a mod an
-  older Setup or game moved keeps its `mod.json` where that left it (`mods/<id>/<folder>/mod.json`): move it up by hand.
-  A folder neither manager can use (no `romfs` folder, two of them, another game's title ID, a Lua mod with a folder
-  name that is not an id, a zip) gets a line saying why, in the F1 Mods tab and in Setup's Mods page.
+  `mods/<id>/romfs/` is left as it is, and so is a mod with a `mod.json` alone (data or rules, no game files;
+  [mod-logic.md](mod-logic.md)), which is copied into `mods/` by hand: Add archive needs game files. In both the names
+  must be spelled as the game opens them on Linux; a mod an older Setup or game moved keeps its `mod.json` where that
+  left it (`mods/<id>/<folder>/mod.json`): move it up by hand.
+  A folder neither manager can use (no `romfs` folder, `mod.json` or `mod.ini`, two `romfs` folders, another game's
+  title ID, a Lua or `mod.json` mod with a folder name that is not an id, a zip) gets a line saying why, in the F1
+  Mods tab and in Setup's Mods page.
   `installer/mods.py` and `runtime/mod_library.c` both carry these rules (`normalise`); `tests/mods_manager_test.py`
   checks they agree.
 - An enabled game-file mod whose `mod.json` requires a capability the build lacks or has off is not loaded; Setup's Mods
@@ -258,8 +262,8 @@ Setup's look is described in "The window's look" above.
 2. **Extract** ExeFS and RomFS into the install folder and verify the hashes.
 3. **Lift** the ExeFS to C (`recomp/gen.py`, `recomp/patches-upd.txt`) into a temp folder next
    to the installer.
-4. **Compile** the generated C, `modules.c`, `romfs.c`, `patches.c` and `ov_zstd.c` (they bake the per-install layout, RomFS
-   hashes and the game version's patch page) and link
+4. **Compile** the generated C, `modules.c`, `romfs.c`, `patches.c` and `mod_menu_adapter.c` (they bake the per-install layout, RomFS
+   hashes, patch page and mod menu capabilities) and link
    them with the prebuilt runtime library into `xcx.exe` (`build_game.py --runtime-lib`; about 3 min on 24 cores).
 5. **Prepare** the shaders in the install folder. The translator goes next to `xcx.exe`; then one of the window's
    three choices (`--prepare-shaders now|background|off`):
@@ -589,7 +593,8 @@ test-issue123`), or start the Release workflow on a branch from the Actions tab 
 <branch>`). Either only builds and checks: no draft release is made. The packages are the run's artifacts, named
 `XCX-Setup-test-<name>-windows.zip`, `XCX-Setup-test-<name>-linux.AppImage` and `-linux.tar.gz` for a tag (the `VERSION` for a run
 started by hand); link the run in the issue for the reporter. `python tools/gather_changelog.py --since <previous
-test tag>` prints what the build adds since that tag, for its "New since" notes; it changes no files.
+test tag>` prints what the build adds since that tag, for its "New since" notes; it changes no files. The
+contributors' section is only for releases.
 
 For a release (which branch, and what goes into a patch: [releasing.md](releasing.md)):
 
@@ -604,7 +609,10 @@ For a release (which branch, and what goes into a patch: [releasing.md](releasin
    as before: Setup writes no `whats-new.json` for a version the notes do not match. Test builds (`test-*` tags) carry
    no notes.
 2. Tag that commit `v<VERSION>` and push the tag. A tag that differs from `VERSION` stops the run. A passing run
-   creates a draft release with the three packages and generated notes; put the printed notes above them and edit.
+   creates a draft release with the three packages and generated notes; put the printed notes above them, with an empty
+   line between the two, and edit.
+   Write the "For contributors" section where the printed notes ask for it
+   ([changelog/README.md](../changelog/README.md), "For contributors"), and keep the `<!-- xcx: window end -->` line below it.
 3. Prove the packages locally. `--prove` reads `generated/upd`, `build/extracted/upd` and `build/upd/shaders`, which are
    game-derived, so it never runs on a runner. It runs the probes, and `--probe-kernel` once more under each mitigation
    `tools/mitigated_run.py` can force (Windows; one the PC cannot enforce, such as shadow

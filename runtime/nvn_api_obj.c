@@ -686,13 +686,12 @@ NVN_API(nvnWindowSetCrop) {
 }
 
 // ---------- Present pacing
-// The vsync thread ticks at a fixed 60 Hz whatever the monitor does, so one game frame lasts `interval` ticks. With
-// the real-time frame step (frame_rate.c) game speed does not depend on the interval, so a frame is shown when it is
-// ready, at most at the frame limit (XCX_FPS_LIMIT: 30 to 360 per second or the monitor's rate): holding it to the
-// 2nd or 3rd tick would only add latency and 50 ms frames.
+// The vsync thread ticks at a fixed 60 Hz whatever the monitor does, so one game frame lasts `interval` ticks. When
+// frame_rate_paced() is on (frame_rate.c, XCX 2.0.0 xcx60), the game steps the measured frame time and the pacer holds
+// each frame to the frame limit (XCX_FPS_LIMIT: 30 to 360 per second or the monitor's rate) instead of the interval.
 #define VSYNC_HZ 60ull
 static uint64_t present_period(const win_t *o) {
-    if (frame_step_realtime() || frame_rate_paced()) return frame_step_cap_ns();
+    if (frame_rate_paced()) return frame_step_cap_ns();
     return (o->interval > 0 ? (uint64_t)o->interval : 1ull) * 1000000000ull / VSYNC_HZ;
 }
 

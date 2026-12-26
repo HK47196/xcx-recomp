@@ -79,6 +79,10 @@ If AppImages don't run on your system, unpack `XCX-Setup-<version>-linux.tar.gz`
 
 Download the newer Setup for your system, start it, pick the same install folder and press *Start*. On Linux, make the new AppImage executable first. Saves and settings are kept, and steps that did not change are skipped.
 
+### Installing mods
+
+[Installing a mod](docs/installing-a-mod.md) goes through it one step at a time, for Windows, Linux and Steam Deck.
+
 ### Settings and more
 
 Settings are in the in-game menu and in `xcx.ini` ([xcx.ini.example](xcx.ini.example) lists every key), or for one run on the command line (`xcx.exe --fullscreen --set fps_limit=40`, on Linux `./xcx` with the same options, [docs/command-line.md](docs/command-line.md)). Controls: [docs/controls.md](docs/controls.md). Started from [RecompLauncher](https://recomplauncher.com), the game reports Recomp Achievements ([docs/achievements.md](docs/achievements.md)).
@@ -103,7 +107,7 @@ Loading can take longer and some scenes may stutter. Total memory still depends 
 **Collaborators**
 
 - [jmars125](https://github.com/jmars125): Started XCX Recomp and leads it: the recompiler and the Vulkan renderer, DLSS and the upscalers, HDR, ultrawide, XCX Setup (installs from NSP, NSZ or a game folder, updates, Play), the mod manager and the mods library, loose game-file mods, code cheats, crash and bug reports, and most of the original settings
-- [TechnoOerba](https://github.com/TechnoOerba): Mods that work together: Nexus Mods installs, mods merged at run time (data tables, map pieces, file patches), and mods that add regions, enemies and collectibles of their own, with the region mod guide. Simulated online and the Online modes. Draw distance (grass, objects, crowds), ambient occlusion, bloom, depth of field, rain droplets, day and night, shader preparation, stick dead zones, battle results, battle spoils and battle music, and frame-rate fixes above 30 fps. Test hooks that let scripts drive the game: menus, warps, weather, time of day, game state and performance
+- [TechnoOerba](https://github.com/TechnoOerba): Mods that work together: Nexus Mods installs, mods merged at run time (data tables, map pieces, file patches), and mods that add regions, enemies and collectibles of their own, with the region mod guide. Simulated online and the Online modes. Draw distance (grass, objects, crowds), ambient occlusion, bloom, depth of field, rain droplets, day and night, shader preparation, water reflections, stick dead zones, battle results, battle spoils and battle music, and frame-rate fixes above 30 fps. Test hooks that let scripts drive the game: menus, warps, weather, time of day, game state and performance
 - [WarpedEdge](https://github.com/WarpedEdge): Co-op from its first working version, the co-op add-on, and Lua mod support with hooks into the game's own Online and squad screens. The name entry and controller keyboard, button icons and their styles, Data > Load in the F1 menu, hair sparkle fixes, and the character creator's hairstyles and facial hair, with the modify tool hair/facial for more user customization
 
 **Contributors**

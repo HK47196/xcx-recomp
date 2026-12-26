@@ -9,12 +9,16 @@
 //     skip     lines that are not ours are dropped at the next write
 //     header   a picks file with another first line is left as it is
 //     toolong  a picks file with more lines than this build keeps is left as it is
+//     window   loading a slot of the Save/Load Avatar Data window after another preset, and a slot without a line
 //     field    the player's own avatar in the field: the picks of the game data's record, which models are asked about
 //              (the answers of runtime/player_model.c are stood in for)
 //     styles   the manifest's styles line against each line's: the same, another (kept, nothing worn), none, and a
 //              version 1 file
 //     write    the picks file is written a second after the last change, when the creator closes, and at the exit
 //     plan     the test hooks' plan lines "face" and "facialhair" (runtime/test_avatar.c)
+//     pictures the style pictures (runtime/avatar_beard_icons.c, with stand-ins for the game's archive and the sheet
+//              code, which tests/collect_sheets_check.c covers): when the grown sheets are served, each item's id and
+//              the cell of each id
 //     ioerr    a picks file with a read error partway is left as it is (only with tests/avatar_beard_ioerr.h, which
 //              avatar_beard_check.py builds runtime/avatar_beard.c with for this mode)
 #include <stdarg.h>
@@ -26,14 +30,18 @@
 #include <windows.h>
 #else
 #include <sys/mman.h>
+#include <sys/stat.h>
 #endif
 
 #include "avatar_beard.h"
+#include "avatar_beard_icons.h"
+#include "collect_sheets.h"
 #include "creator_ui.h"
 #include "flag_store.h"
 #include "host.h"
 #include "player_model.h"
 #include "platform/platform.h"
+#include "rom_archive.h"
 #include "romfs_mods.h"
 #include "test_hooks.h"
 
@@ -82,12 +90,61 @@ int plat_file_write_atomic(const char *path, const void *data, size_t n) {
 static int mod_on;
 static uint32_t generation = 1;
 uint32_t romfs_mods_generation(void) { return generation; }
+static int mod_has_sheet;   // some enabled mod ships the game's icon sheets
 int romfs_mod_file(const char *path, char *out, size_t cap) {
+    if (!strncmp(path, "ui/", 3)) return mod_has_sheet;
     if (!mod_on) return 0;
     return snprintf(out, cap, "%s/romfs/%s", moddir, path) < (int)cap;
 }
 
 uint64_t plat_now_ns(void) { return 0; }
+
+uint8_t *plat_file_read(const char *path, uint64_t *n) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    uint8_t *d = malloc(1 << 16);
+    *n = fread(d, 1, 1 << 16, f);
+    fclose(f);
+    return d;
+}
+void plat_file_mkdir_p(const char *path) {
+#ifdef _WIN32
+    CreateDirectoryA(path, NULL);
+#else
+    mkdir(path, 0755);
+#endif
+}
+
+// The game's icon sheet and the sheet code: the "sheet" is its cell count, the grown one is what it was grown with.
+static uint32_t sheet_cells = 2;   // the game's sheets have two
+uint8_t *rom_archive_find(const char *key, size_t *n, int *lasting) {
+    (void)key;
+    if (lasting) *lasting = 0;
+    uint32_t *d = malloc(sizeof *d);
+    *d = sheet_cells;
+    *n = sizeof *d;
+    return (uint8_t *)d;
+}
+int collect_sheet_parse(const uint8_t *d, size_t n, CollectSheetInfo *s) {
+    memset(s, 0, sizeof *s);
+    if (n != 4) return -1;
+    memcpy(&s->count, d, 4);
+    s->cw = s->ch = 104;
+    return 0;
+}
+uint32_t collect_sheet_whole_mips(const CollectSheetInfo *s) { (void)s; return 2; }
+static struct { uint32_t cells, first, last; int n, gap; } grown;   // the last grow
+uint8_t *collect_sheet_grow(const uint8_t *src, size_t n, uint32_t cells, const CollectSheetPic *pics, int npics,
+                            size_t *out_n) {
+    (void)src, (void)n;
+    grown.cells = cells, grown.n = npics, grown.first = pics[0].cell, grown.last = pics[npics - 1].cell, grown.gap = 0;
+    for (int i = 0; i < npics; i++)   // a picture is its 104x104 blocks, then its 52x52 blocks
+        grown.gap += pics[i].cell != pics[0].cell + (uint32_t)i || pics[i].nmips != 2 ||
+                     pics[i].mip[1] != pics[i].mip[0] + 26 * 26 * 16 || pics[i].mip[0] != pics[0].mip[0] + 13520 * i;
+    char *out = malloc(32);
+    *out_n = (size_t)snprintf(out, 32, "grown %u", cells);
+    return (uint8_t *)out;
+}
 
 // player_model.c's answers: a table of controllers, every other one not known
 static struct { const void *ctl; int answer; } answers[3];
@@ -341,6 +398,10 @@ static void creator_up(void) {
 // ---- main: everything the creator meets in one visit
 
 static uint32_t count(int kind, uint32_t real) { return avatar_beard_count(U, kind, real); }
+static uint32_t item_id_of(int kind, uint32_t index, uint32_t cur, const uint64_t *vec) {
+    return avatar_beard_item(U, kind, index, cur, addr(vec));
+}
+#define item_id(index, cur, vec) item_id_of(7, index, cur, (const uint64_t *)(uintptr_t)(vec))
 
 static void check_main(void) {
     static const uint32_t ids[2] = {40, 41};
@@ -350,7 +411,7 @@ static void check_main(void) {
 
     // no mod: the game's own grids
     CHECK(count(7, 2) == 2 && count(8, 2) == 2, "no mod: the grids' counts changed");
-    CHECK(avatar_beard_item(U, 2, 2, addr(vec)) == 2, "no mod: an item's id changed");
+    CHECK(item_id(2, 2, addr(vec)) == 2, "no mod: an item's id changed");
     CHECK(hige(3, HIGE_CALLER) == -1, "no mod: HigeType answered");
 
     // the manifest: counts, other lines skipped, limits, the version line
@@ -394,14 +455,14 @@ static void check_main(void) {
         set_face(other[i]);
         CHECK(count(7, 2) == 2 && count(8, 2) == 2, "face %u: the grids changed", other[i]);
         CHECK(hige(other[i], HIGE_CALLER) == -1, "face %u: HigeType answered", other[i]);
-        CHECK(avatar_beard_item(U, 3, 3, addr(vec)) == 3, "face %u: an item's id changed", other[i]);
+        CHECK(item_id(3, 3, addr(vec)) == 3, "face %u: an item's id changed", other[i]);
     }
     set_face(3);
     static const uint32_t items[] = {2, 4, 8};
     for (int i = 0; i < 3; i++)
-        CHECK(avatar_beard_item(U, items[i], items[i], addr(vec)) == 41, "item %u: id not the second", items[i]);
-    CHECK(avatar_beard_item(U, 0, 40, addr(vec)) == 40 && avatar_beard_item(U, 1, 41, addr(vec)) == 41, "the game's items changed");
-    CHECK(avatar_beard_item(U, 2, 2, addr(empty)) == 2, "a vector of one id: item 2 changed");
+        CHECK(item_id(items[i], items[i], addr(vec)) == 41, "item %u: id not the second", items[i]);
+    CHECK(item_id(0, 40, addr(vec)) == 40 && item_id(1, 41, addr(vec)) == 41, "the game's items changed");
+    CHECK(item_id(2, 2, addr(empty)) == 2, "a vector of one id: item 2 changed");
 
     // back at the base selection, then a preset with a mustache: the face's own style (face 3: style 1)
     set_tab(0);
@@ -559,6 +620,95 @@ static void check_main(void) {
     CHECK(count(7, 2) == 2 && hige(3, HIGE_CALLER) == -1 && writes == w, "mod removed: the hooks still act");
     set_comp(ctl, C_UA, 1.0f);
     CHECK(comp(C_UA) == UNSET && comp(C_U2) == 0.0f, "mod removed: the head's numbered components not off");
+}
+
+// ---- the Save/Load Avatar Data window (the creator's tab 10)
+
+#define RECORD_PICKS 0x10   // a byte of the record that picking a style changes, besides the two on/off bits
+
+// Back at the base selection, the preset whose record is rec_fill(seed) is picked, and the editing tabs come up: the
+// preset loads at the base selection and nothing loads after it (as in the game).
+static void from_base_selection(uint32_t face, uint8_t seed) {
+    set_tab(2);
+    tick();
+    set_face(face);
+    rec_fill(seed);
+    rec_flags(0, 0);
+    loaded();
+    set_tab(3);
+    tick();
+}
+// The window loads the record given: the game's loader runs twice with it.
+static void window_load(uint32_t face, const uint8_t *record) {
+    set_tab(10);
+    tick();
+    set_face(face);
+    memcpy(ui + UI_RECORD, record, RECORD_BYTES);
+    loaded();
+    loaded();
+    set_tab(3);
+    tick();
+    settle();
+}
+static int line_is(uint64_t key, unsigned mustache, unsigned beard) {
+    static uint64_t keys[600];
+    static unsigned st[600][2];
+    int n = side_lines(keys, st, 600);
+    for (int i = 0; i < n; i++)
+        if (keys[i] == key) return st[i][0] == mustache && st[i][1] == beard;
+    return 0;
+}
+
+static void check_window(void) {
+    creator_up();
+    manifest("xcx-facial-hair-styles 1\nupper 4\nlower 8\n");
+
+    // face 3's preset gets Mustache 2 and Beard 5 and is saved to a slot
+    from_base_selection(3, 1);
+    set_tab(5);
+    rec_flags(1, 1);
+    ui[UI_RECORD + RECORD_PICKS]++;
+    loaded();
+    pick(1, 2);
+    pick(0, 5);
+    settle();
+    uint8_t saved[RECORD_BYTES];
+    memcpy(saved, ui + UI_RECORD, sizeof saved);
+    uint64_t key = rec_key();
+    CHECK(line_is(key, 2, 5), "saved: no line");
+
+    // another face's preset, then the slot
+    from_base_selection(4, 60);
+    window_load(3, saved);
+    CHECK(mustache_word() == 2 && beard_word() == 5, "another face, then the slot: words %u, %u", mustache_word(), beard_word());
+    CHECK(line_is(key, 2, 5), "another face, then the slot: the line changed");
+
+    // the same face's preset: the slot differs from it in no more bytes than an edit does
+    from_base_selection(3, 1);
+    window_load(3, saved);
+    CHECK(mustache_word() == 2 && beard_word() == 5, "same face, then the slot: words %u, %u", mustache_word(), beard_word());
+    CHECK(line_is(key, 2, 5), "same face, then the slot: the line changed");
+
+    // a female preset first (nothing is noted for it), then the male slot
+    from_base_selection(9, 120);
+    window_load(3, saved);
+    CHECK(mustache_word() == 2 && beard_word() == 5, "female, then the slot: words %u, %u", mustache_word(), beard_word());
+    CHECK(line_is(key, 2, 5), "female, then the slot: the line changed");
+
+    // a slot without a line (saved without the mod) over one with picks: the record's own, face 3's styles 1 and 3
+    uint8_t plain[RECORD_BYTES];
+    memcpy(plain, saved, sizeof plain);
+    plain[RECORD_PICKS] += 3;
+    window_load(3, plain);
+    CHECK(mustache_word() == 1 && beard_word() == 3, "a slot without a line: words %u, %u", mustache_word(), beard_word());
+    CHECK(line_is(key, 2, 5), "a slot without a line: the other slot's line changed");
+
+    // a preset still starts with what its record says, not with a line
+    set_tab(2);
+    tick();
+    memcpy(ui + UI_RECORD, saved, sizeof saved);
+    loaded();
+    CHECK(mustache_word() == 1 && beard_word() == 3, "the saved record as a preset: words %u, %u", mustache_word(), beard_word());
 }
 
 // ---- the picks file read whole, or left alone
@@ -986,9 +1136,141 @@ static void check_plan(void) {
     CHECK(comp(C_UA) == UNSET, "no mod: the game's own were set");
 }
 
+// ---- the style pictures
+
+#define MUSTACHE_KEY "ui/image/icon_avatarmake_m_moustache_img.wilay"
+#define BEARD_KEY "ui/image/icon_avatarmake_m_beard_img.wilay"
+#define ALL_STYLES "xcx-facial-hair-styles 1\nupper 4\nlower 8\nstyles 6f9959d2fc1c5c69\n"
+
+// The cell lookup of icon id (kind 7 Mustache, 8 Beard): the cell it answers, -1 when it leaves it to the game.
+static int64_t cell_of(uint16_t kind, uint32_t id) {
+    uint8_t s[8] = {0};
+    memcpy(s, &id, 4);
+    memcpy(s + 4, &kind, 2);
+    Cpu c;
+    memset(&c, 0, sizeof c);
+    c.x[0] = addr(s);
+    return avatar_beard_icon_cell(&c) ? (int64_t)c.x[0] : -1;
+}
+// The id the cell lookup leaves in the struct it was asked with, for the game's own table.
+static uint32_t id_left(uint16_t kind, uint32_t id) {
+    uint8_t s[8] = {0};
+    memcpy(s, &id, 4);
+    memcpy(s + 4, &kind, 2);
+    Cpu c;
+    memset(&c, 0, sizeof c);
+    c.x[0] = addr(s);
+    avatar_beard_icon_cell(&c);
+    return get32(s);
+}
+// The game looks both sheets up, as at the creator's opening: how many of them the runtime serves.
+static int look_up(void) { return avatar_beard_icons_claims(MUSTACHE_KEY) + avatar_beard_icons_claims(BEARD_KEY); }
+
+static void check_pictures(void) {
+    static const uint32_t ids[2] = {1, 2};
+    uint64_t vec[2] = {addr(ids), addr(ids) + sizeof ids};
+    creator_up();
+    CHECK(look_up() == 0 && !avatar_beard_icons_file(BEARD_KEY, NULL, 0), "no mod: a sheet is served");
+    CHECK(cell_of(8, 1) == -1, "no mod: a cell is answered");
+
+    // another layout of the game's sheet: left to the game
+    manifest(ALL_STYLES);
+    sheet_cells = 3;
+    CHECK(avatar_beard_icons_claims(MUSTACHE_KEY) == 0, "a sheet of 3 cells is taken");
+    CHECK(strstr(logbuf, "pictures off: " MUSTACHE_KEY), "a sheet of 3 cells: not logged");
+    sheet_cells = 2;
+
+    // the styles the pictures were made of: the Beard sheet is grown (the Mustache one stays off this run)
+    CHECK(avatar_beard_icons_claims(BEARD_KEY) == 1, "the Beard sheet is not served");
+    CHECK(grown.n == 63 && grown.cells == 65 && grown.first == 2 && grown.last == 64 && !grown.gap,
+          "beard grow: %d pictures, %u cells, %u to %u, %d out of place", grown.n, grown.cells, grown.first, grown.last, grown.gap);
+    char path[800], opened[800];
+    CHECK(avatar_beard_icons_file("rom:/" BEARD_KEY, path, sizeof path), "the grown sheet is not opened");
+    snprintf(opened, sizeof opened, "%s/creator-layout/icon_avatarmake_m_beard_img.wilay", profile);
+    CHECK(!strcmp(path, opened), "the grown sheet's path: %s", path);
+    CHECK(read_text(path) && !strcmp(read_text(path), "grown 65"), "the grown sheet's bytes");
+    CHECK(!avatar_beard_icons_file("rom:/" MUSTACHE_KEY, NULL, 0) && !avatar_beard_icons_file("rom:/ui/image/x.wilay", NULL, 0),
+          "another file is served");
+    CHECK(avatar_beard_icons_on(1) && !avatar_beard_icons_on(0), "which sheets are on");
+    int w = writes;
+    CHECK(avatar_beard_icons_claims(BEARD_KEY) == 1 && writes == w, "the second look up wrote the sheet again");
+
+    // ids and cells: male faces, the first and the last style, the row's "none" too
+    static const uint32_t male[] = {0, 3, 6};
+    for (int i = 0; i < 3; i++) {
+        uint32_t f = male[i];
+        set_face(f);
+        CHECK(item_id_of(8, 2, 2, vec) == 3 && item_id_of(8, 8, 8, vec) == 9, "face %u: beard ids", f);
+        CHECK(item_id_of(7, 4, 4, vec) == 2, "face %u: the Mustache has no pictures: not the second id", f);
+        CHECK(cell_of(8, 1) == 2 + 9 * f && cell_of(8, 2) == 3 + 9 * f && cell_of(8, 9) == 10 + 9 * f,
+              "face %u: beard cells %d %d %d", f, (int)cell_of(8, 1), (int)cell_of(8, 2), (int)cell_of(8, 9));
+        CHECK(cell_of(8, 0) == -1 && cell_of(8, 10) == -1, "face %u: an id past the styles", f);
+        CHECK(cell_of(7, 1) == -1 && cell_of(5, 1) == -1, "face %u: another kind", f);
+    }
+    static const uint32_t other[] = {7, 13, 0xffffffffu};
+    for (int i = 0; i < 3; i++) {
+        set_face(other[i]);
+        CHECK(cell_of(8, 1) == -1 && item_id_of(8, 2, 2, vec) == 2, "face %u: pictures", other[i]);
+    }
+    set_face(3);
+    CHECK(cell_of(8, 1) == 29, "face 3 again");
+    ticks += 100;   // the creator is gone
+    CHECK(cell_of(8, 1) == -1, "no creator: a cell is answered");
+    tick();
+
+    // fewer styles of the same lists keep the pictures; another list, or none named, keeps the game's icon
+    manifest("xcx-facial-hair-styles 1\nupper 2\nlower 3\nstyles db6fa253b07545d6\n");
+    CHECK(count(8, 2) == 4 && cell_of(8, 4) == 2 + 9 * 3 + 3 && cell_of(8, 5) == -1, "3 beard styles: cell %d", (int)cell_of(8, 4));
+    manifest("xcx-facial-hair-styles 1\nupper 4\nlower 8\nstyles 2237a87d046de218\n");
+    CHECK(count(8, 2) == 9 && cell_of(8, 1) == -1 && item_id_of(8, 4, 4, vec) == 2, "another list, sheet not looked up again");
+    CHECK(look_up() == 0 && cell_of(8, 1) == -1, "another list: served");
+    CHECK(strstr(logbuf, "not of the installed list of styles (2237a87d046de218)"), "another list: not logged");
+    manifest("xcx-facial-hair-styles 1\nupper 4\nlower 8\n");
+    CHECK(look_up() == 0 && item_id_of(8, 4, 4, vec) == 2, "no styles line: served");
+    manifest(ALL_STYLES);
+    CHECK(item_id_of(8, 4, 4, vec) == 2, "the game has its own sheet since the last look up");
+
+    // the Mustache sheet failed once: off for the run. A mod switched on with the sheet itself takes the Beard's over.
+    CHECK(look_up() == 1 && cell_of(8, 1) == 29, "the Beard sheet again");
+
+    // the game loads a mod's copy of the sheet (fs_host.c open_file) and the mod is switched off before the next cell
+    // lookup: the game still holds the mod's sheet, so our cells stay off until it looks the sheet up again
+    mod_has_sheet = 1;
+    generation++;
+    avatar_beard_icons_mod_opened("rom:/" MUSTACHE_KEY);
+    avatar_beard_icons_mod_opened("rom:/ui/image/x.wilay");
+    CHECK(avatar_beard_icons_on(1) == 0, "a mod has the sheet: on");
+    mod_has_sheet = 0;
+    generation++;
+    CHECK(look_up() == 1 && cell_of(8, 1) == 29, "the Beard sheet after the mod");
+    avatar_beard_icons_mod_opened("rom:/ui/image/x.wilay");
+    CHECK(avatar_beard_icons_on(1) == 1, "another file of a mod: off");
+    mod_has_sheet = 1;
+    generation++;
+    avatar_beard_icons_mod_opened("rom:/" BEARD_KEY);
+    mod_has_sheet = 0;
+    generation++;
+    CHECK(avatar_beard_icons_on(1) == 0 && cell_of(8, 1) == -1 && item_id_of(8, 4, 4, vec) == 2,
+          "the mod's sheet was opened: our cells still answered");
+    CHECK(look_up() == 1 && cell_of(8, 1) == 29, "the game has the grown sheet again");
+    mod_has_sheet = 1;
+    generation++;
+    CHECK(cell_of(8, 1) == -1 && item_id_of(8, 4, 4, vec) == 2, "a mod has the sheet: our cells still answered");
+    // Without pictures a category row asks for 1 + the picked style, past the two ids of the game's table: it gets the
+    // sample picture of the grid's items. The Mustache sheet is off since its sheet of 3 cells, the Beard's since the mod.
+    CHECK(id_left(8, 6) == 2 && id_left(8, 9) == 2 && id_left(7, 3) == 2, "no pictures: the row's ids %u %u %u",
+          id_left(8, 6), id_left(8, 9), id_left(7, 3));
+    CHECK(cell_of(8, 6) == -1, "no pictures: a cell is answered");
+    CHECK(id_left(8, 1) == 1 && id_left(8, 2) == 2 && id_left(5, 6) == 6, "no pictures: another id changed");
+    no_mod();
+    CHECK(id_left(8, 6) == 6 && id_left(7, 3) == 3, "no mod: an id changed");
+    CHECK(avatar_beard_icons_match(4, 8, 0x6f9959d2fc1c5c69ull) && avatar_beard_icons_match(0, 8, 0x0be61df512f92a9cull) &&
+          !avatar_beard_icons_match(5, 8, 0x6f9959d2fc1c5c69ull), "the style lists' hashes");
+}
+
 int main(int argc, char **argv) {
     if (argc != 3) {
-        printf("usage: avatar_beard_check main|full|skip|header|toolong|field|write|styles|plan|ioerr <folder>\n");
+        printf("usage: avatar_beard_check main|full|skip|header|toolong|window|field|write|styles|plan|pictures|ioerr <folder>\n");
         return 2;
     }
     snprintf(folder, sizeof folder, "%s", argv[2]);
@@ -1005,8 +1287,10 @@ int main(int argc, char **argv) {
     else if (!strcmp(mode, "header")) check_left_alone("xcx-facial-hair-sidecar 3", 3, "another first line");
     else if (!strcmp(mode, "toolong")) check_left_alone("xcx-facial-hair-sidecar 1", 513, "513 lines");
     else if (!strcmp(mode, "field")) check_field();
+    else if (!strcmp(mode, "window")) check_window();
     else if (!strcmp(mode, "write")) check_write();
     else if (!strcmp(mode, "plan")) check_plan();
+    else if (!strcmp(mode, "pictures")) check_pictures();
     else if (!strcmp(mode, "styles")) check_styles();
     else if (!strcmp(mode, "ioerr")) check_left_alone("xcx-facial-hair-sidecar 1", 3, "a read error");
     else {

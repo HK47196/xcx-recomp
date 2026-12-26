@@ -36,7 +36,10 @@ Active Members press handler (main+0x89d2bc), where an entry another game's play
 And two for battles: the append to an enemy's list of who fights it
 (main+0x52050), where the owner's player joins a fight another game's player takes up (the call at main+0x4cd0c); and an
 actor's battle counter (main+0x1f0a30), where a joined game leaves out a record's release of a row that counted on a
-character of its player's that was built again (the call at main+0x441550).
+character of its player's that was built again (the call at main+0x441550). And two for the owner's companions' Skells
+(step 11f): an actor's local event queue (main+0x1fdbfc), where an event the AI posts there alone for one of them is also
+published, and the set-target call of a behaviour request's receiver (main+0x1ef3fc from main+0x441c20), left out on a
+joined game for a companion's Skell whose copy already has that target.
 Each hook is at the function's entry, answers only for a session of the add-on's, and otherwise leaves the function as
 it is.
 
@@ -68,6 +71,8 @@ HOOKS = {
     0xbef940: 'if (rt_coop_topic_publish(c)) return;',
     0x43ebbc: 'if (rt_coop_player_read(c)) return;',
     0x438580: 'rt_coop_skell_read(c);',
+    0x4384ac: 'if (rt_coop_skell_set(c, 0x1b5c, 3)) return;',
+    0x4384fc: 'if (rt_coop_skell_set(c, 0x1b68, 4)) return;',
     0x4568d0: 'if (rt_coop_record_queue(c)) return;',
     0x4579b0: 'if (rt_coop_record_publish(c)) return;',
     0x1ee8ec: 'if (rt_coop_behaviour_move(c)) return;',
@@ -86,6 +91,8 @@ HOOKS = {
     0x89d2bc: 'if (rt_coop_member_pick(c)) return;',
     0x52050: 'if (rt_coop_enemy_engage(c)) return;',
     0x1f0a30: 'rt_coop_enemy_counted(c);',
+    0x1fdbfc: 'rt_coop_skell_ai_event(c);',
+    0x1ef3fc: 'if (rt_coop_skell_copy_target(c)) return;',
 }
 WORDS = {
     0x45fd50: 0xa9ba7bfd,     # stp x29, x30, [sp, #-0x60]!
@@ -108,6 +115,8 @@ WORDS = {
     0xbef940: 0xd10403ff,     # sub sp, sp, #0x100
     0x43ebbc: 0xd100c3ff,     # sub sp, sp, #0x30
     0x438580: 0xd100c3ff,     # sub sp, sp, #0x30
+    0x4384ac: 0x52836b08,     # mov w8, #0x1b58
+    0x4384fc: 0x52836b08,     # mov w8, #0x1b58
     0x4568d0: 0xa9bc7bfd,     # stp x29, x30, [sp, #-0x40]!
     0x4579b0: 0xa9bd7bfd,     # stp x29, x30, [sp, #-0x30]!
     0x1ee8ec: 0xd10183ff,     # sub sp, sp, #0x60
@@ -131,6 +140,14 @@ WORDS = {
     0x4cd0c: 0x940014d1,      # bl main+0x52050: an enemy's AI takes up a fight, and returns to main+0x4cd10
     0x1f0a30: 0xd10183ff,     # sub sp, sp, #0x60
     0x441550: 0x97f6bd38,     # bl main+0x1f0a30: a record's change of a battle counter, which returns to main+0x441554
+    0x1fdbfc: 0xd10103ff,     # sub sp, sp, #0x40
+    0x4805c: 0x9406d6e8,      # bl main+0x1fdbfc: the behaviour task's flight phase 0x29
+    0x482fc: 0x9406d640,      # bl main+0x1fdbfc: the same
+    0x3c7c40: 0x97f8d7ef,     # bl main+0x1fdbfc: the behaviour script's attack 2 or Art start 0x2c
+    0x3c78a0: 0x97f8d8d7,     # bl main+0x1fdbfc: its Art start 0x2c
+    0x3c7ca4: 0x97f8d7d6,     # bl main+0x1fdbfc: its stop 1
+    0x1ef3fc: 0xd10103ff,     # sub sp, sp, #0x40
+    0x441c20: 0x97f6b5f7,     # bl main+0x1ef3fc: a behaviour request's set-target call, which returns to main+0x441c24
 }
 
 

@@ -18,6 +18,7 @@
 // Unlike the title, the menu comes from a running game, so it first clears what the last map jump left (below).
 #include "host.h"
 #include "mod_state.h"
+#include "test_hooks.h"
 #include <stdatomic.h>
 #include <string.h>
 
@@ -90,6 +91,7 @@ static uint64_t child_rows(uint64_t save_row) {
 // the game's, is left alone, so the call is cheap after the first one for each table.
 void rt_load_menu_update(uint64_t menu) {
     if (strcmp(rt_game_name, "2.0.0") || !readable(menu, 0x1568)) return;
+    if (TEST_HOOKS_ON()) game_menu_update(menu);   // the cursor, for tests (game_menu.c)
     uint64_t rows = LD64(menu + 0x10c0);
     if (!rows || LD32(menu + 0x10c8) != MAIN_ROWS || !readable(rows, MAIN_ROWS * ENTRY_SIZE)) return;
     uint64_t row = rows + SAVE_ROW * ENTRY_SIZE;
@@ -171,6 +173,7 @@ int rt_load_menu_handler(Cpu *c) {
 // Entry hook of the menu's label setter, (view, level, row index, {text table, message id}). For the two rows this file
 // adds it shows the row and sets our text; every other row, and a row that is hidden, is left to the game's code.
 int rt_load_menu_label(Cpu *c) {
+    if (TEST_HOOKS_ON()) game_menu_label(c);   // every slot's message id and text, for tests (game_menu.c)
     uint64_t blocks = atomic_load_explicit(&children, memory_order_acquire), view = c->x[0], span = c->x[3];
     uint32_t level = (uint32_t)c->x[1], index = (uint32_t)c->x[2];
     // The descriptor is on the guest stack, where mem_query does not report readable memory; the game reads it too.
@@ -186,6 +189,7 @@ int rt_load_menu_label(Cpu *c) {
     memcpy(saved, c->x, sizeof saved);
     rt_call(c, F_SHOW_ROW, 2, row, 1ull);
     rt_call(c, F_SET_TEXT, 2, LD64(row + 0x10), text);
+    if (TEST_HOOKS_ON()) game_menu_label_text(level, index, (const char *)(uintptr_t)text);
     memcpy(c->x, saved, sizeof saved);
     c->x[30] = lr;
     return 1;

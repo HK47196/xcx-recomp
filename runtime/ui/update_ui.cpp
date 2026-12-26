@@ -14,6 +14,7 @@
 
 extern "C" {
 #include "cfg.h"
+#include "coop_couch.h"
 #include "platform/platform.h"
 #include "romfs_mods.h"
 #include "ui_text.h"
@@ -154,7 +155,7 @@ uint64_t asset_size(const UpdRelease *r) {
     return 0;
 }
 
-// The notes of every release since the installed one, as one Markdown text: the newest's body, then under "Also
+// The notes of every release since the installed one, as one Markdown text: the newest's, then under "Also
 // since your version" each older one's under its version.
 std::string notes_of(const UpdStatus &st) {
     std::string md;
@@ -411,7 +412,7 @@ static void plate_texts(const char *version, char *have, size_t hn, char *what, 
     *live = *critical = *opens = false;
     if (st.state == UPD_LAUNCHER) {
         snprintf(have, hn, "%s", version);
-        snprintf(what, wn, "%s", menu_text(UI_UPD_LAUNCHER));
+        snprintf(what, wn, "%s", coop_couch_guest() ? "" : menu_text(UI_UPD_LAUNCHER));
         *opens = upd_whats_new() != nullptr;
         return;
     }
@@ -445,8 +446,9 @@ void upd_ui_plate_game(const char *version, float right, float cy, float fs, flo
         const ImVec2 a(right - vw - padx, roundf(cy - ph * 0.5f)), b(right + padx, a.y + ph);
         ImVec2 keep = ImGui::GetCursorScreenPos();
         ImGui::SetCursorScreenPos(a);
-        if (ImGui::InvisibleButton("##update_plate", ImVec2(b.x - a.x, b.y - a.y))) open_status("click");
-        bool hov = ImGui::IsItemHovered();
+        const bool shut = coop_couch_guest();   // the split screen's first game has the window
+        if (ImGui::InvisibleButton("##update_plate", ImVec2(b.x - a.x, b.y - a.y)) && !shut) open_status("click");
+        bool hov = !shut && ImGui::IsItemHovered();
         ImGui::SetCursorScreenPos(keep);
         if (hov) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -498,7 +500,7 @@ void upd_ui_plate_classic(const char *version, bool pad) {
     if (!what[0]) {   // nothing newer: today's version text; a click opens the status window
         ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - ImGui::CalcTextSize(have).x);
         ImGui::TextDisabled("%s", have);
-        if (ImGui::IsItemHovered()) {
+        if (!coop_couch_guest() && ImGui::IsItemHovered()) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) open_status("click");
         }
