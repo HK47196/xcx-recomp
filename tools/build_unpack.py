@@ -100,10 +100,12 @@ def fixture(name, out_dir):
     """One of libarchive's test archives (uuencoded in deps/libarchive/pristine/libarchive/test), decoded."""
     data = bytearray()
     src = DEP / 'pristine' / 'libarchive' / 'test' / (name + '.uu')
-    for line in src.read_text(encoding='ascii').splitlines()[1:]:
+    lines = src.read_text(encoding='ascii').splitlines()
+    first = next(i for i, line in enumerate(lines) if line.startswith('begin '))   # some have a word about the file before it
+    for line in lines[first + 1:]:
         if line in ('end', '`', ''):
             break
-        data += binascii.a2b_uu(line)
+        data += binascii.a2b_uu(line[:((ord(line[0]) - 32 & 63) * 4 + 5) // 3])   # some encoders leave more at the end
     path = Path(out_dir) / name
     path.write_bytes(data)
     return path

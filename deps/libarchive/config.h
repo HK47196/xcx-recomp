@@ -5,6 +5,13 @@
 #define XCX_LIBARCHIVE_CONFIG_H
 
 #define __LIBARCHIVE_CONFIG_H_INCLUDED 1
+/* The game's build (tools/libarchive_units.py) reads 7z too, with liblzma from deps/xz; xcx-unpack does not. 7z has its names in
+ * UTF-16: off Windows libarchive turns them into the locale's character set, which the reader's process has not set
+ * (nl_langinfo below). */
+#ifdef XCX_LIBARCHIVE_7Z
+#define HAVE_LZMA_H 1
+#define HAVE_LIBLZMA 1
+#endif
 #define LIBARCHIVE_STATIC 1
 
 #define HAVE_STDINT_H 1
@@ -89,6 +96,10 @@
 #define ICONV_CONST
 #define HAVE_LANGINFO_H 1
 #define HAVE_NL_LANGINFO 1
+#ifdef XCX_LIBARCHIVE_7Z
+#include <langinfo.h>   /* its declaration comes before the macro */
+#define nl_langinfo(item) "UTF-8"
+#endif
 #define HAVE_FSTAT 1
 #define HAVE_LSTAT 1
 #define HAVE_STRUCT_STAT_ST_MTIM_TV_NSEC 1

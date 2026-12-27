@@ -8,11 +8,23 @@
 name: Map pieces tests
 
 on:
+  # master after a merge, and ci/* tags (a fork checks a commit there before it goes to a pull request).
+  # Other branch pushes are left to pull_request, so a PR commit runs once.
   push:
+    branches:
+      - master
+    tags:
+      - "ci/**"
   pull_request:
 
 permissions:
   contents: read
+
+# A new push to a pull request cancels the run of its previous one. A run on master is never canceled: the next one
+# waits, and of several quick merges only the newest is kept waiting (as in pr-checks.yml).
+concurrency:
+  group: map-pieces-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -25,6 +37,7 @@ jobs:
           - runner: windows-2025
             clang: C:\msys64\ucrt64\bin\clang.exe
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

@@ -10,6 +10,7 @@
 //       value:<folder>:<field>          "value <ok> <type> <value> <option>"
 //       declared:<folder>               "declared <0|1>"
 //       text:<folder>:<lang>:<key>      "text <value>" or "text -"
+//       other                           from now on the notes about stored values are in another language
 //       wait                            1.1 s, so the next get reads mod.json again
 //       swap:<folder>                   <folder>/mod.json.next replaces <folder>/mod.json
 //       ini:<folder>                    "ini <the values file, lines joined by |>" or "ini -"
@@ -35,6 +36,8 @@ void rt_fatal(const char *fmt, ...) {
     exit(2);
 }
 void rt_mods_shutdown(void) {}
+
+static const char *other_language(int note) { return note == MOD_NOTE_UNFIT ? "other %d" : "other"; }
 
 static void dump(const ModView *v) {
     printf("version %d id %s title %s sections %d fields %d buttons %d\n", v->page_version, v->page_id, v->title,
@@ -106,6 +109,7 @@ int main(int argc, char **argv) {
                 char out[MOD_PAGE_DESC_TR];
                 printf("text %s\n", mod_ui_text(p[1], p[2], p[3], out, sizeof out) ? out : "-");
             } else if (!strcmp(p[0], "wait")) plat_sleep_ms(1100);
+            else if (!strcmp(p[0], "other")) mod_settings_texts(other_language);
             else if (!strcmp(p[0], "swap") && n >= 2) {
                 char a[1400], b[1400];
                 snprintf(a, sizeof a, "%s/%s/mod.json.next", argv[2], p[1]);

@@ -20,11 +20,11 @@ MacNativeGames cannot run on x86-64 as is: its CPU path executes ARM64 code nati
 
 ### 1. Input
 
-- Base 1.0.0 (`0100F2C0115B6000`) and one cumulative update (`0100F2C0115B6800`), NSP or XCI, plus the keys of the user's console.
+- Base 1.0.0 (`0100453019AA8000`) and one cumulative update (`0100453019AA8800`), NSP or XCI, plus the keys of the user's console.
 - ExeFS and RomFS extraction: MacNativeGames' Python extractor (Python 3.14 for `compression.zstd`, `.venv-py314`).
 - Update merging: hactool at `1d64a83` with MacNativeGames' BKTR patches, built by `tools/build_hactool.py`.
-- Verification: MacNativeGames' `expected-v*.json` hashes of ExeFS, RomFS and fonts.
-- Primary version: 1.4.3, the last update; performance work targets it. It replaced all three modules of the earlier updates (new SDK 20.5.22, RELR relocations, audio renderer REV15) and builds with `--version v143`, `recomp/patches-v143.txt`. 1.2.1 is a second target on the same build path; 1.0.0, 1.1.2 and 1.2.1 share `sdk`, `subsdk0` and `rtld` byte for byte, so only `main` differs among them. Saves load on either.
+- Verification: `tools/data/expected-xcx-*.json` hashes (1.0.0 base ExeFS and 2.0.0 ExeFS/merged RomFS) and fonts.
+- Supported version: XCX:DE 2.0.0, built with `--version upd` and `recomp/patches-upd.txt` (with the 1.0.0 base ExeFS verified underneath it; `installer/layout.py` keeps the version-check hook for any future update).
 - Windows driver: `tools/extract.py` runs the vendored extractors (`tools/vendor/macnativegames/`) and identifies the update by the SHA-256 of its `main`. hactool has no Darwin `funopen` here, so the base Program NCA is copied out of the NSP before the BKTR merge (about 17 GB of temporary space).
 
 ### 2. CPU: lift ARM64 to C
@@ -52,7 +52,7 @@ MacNativeGames cannot run on x86-64 as is: its CPU path executes ARM64 code nati
     `rt_fpcr_threshold`; `rt_fpcr_sync` does after every FPCR write.
   - a B.cond right after an FCMP compares the FCMP's operands directly (`recomp/flags.py` `fcmp_cond`) instead of
     packing and testing NZCV.
-- Coverage oracle: MacNativeGames' NSO rewriter lists every site where game code touches the OS (SVCs, TLS reads, counter reads, `x18`, exclusive windows, jump tables): 68,968 sites in 1.4.3 `main`. The lifter must handle every one.
+- Coverage oracle: MacNativeGames' NSO rewriter lists every site where game code touches the OS (SVCs, TLS reads, counter reads, `x18`, exclusive windows, jump tables; 68,968 sites in TotK 1.4.3 `main`). The lifter must handle every one.
 - Memory: guest address equals host address, all below 2^39 (IPC encodes 39-bit addresses). The heap, stacks and the alias region are reserved with `MEM_WRITE_WATCH`, so the graphics back end can ask which pages the CPU wrote since the last upload (`runtime/memory.c`).
 - Indirect branches go through `rt_dispatch` (`runtime/dispatch.c`), which looks the target up in the address table and tail-calls it.
 - Testing: LAS Recomp's differential harness, every lifted instruction class checked against Unicorn (test-only, never linked into the game).
@@ -62,11 +62,10 @@ MacNativeGames cannot run on x86-64 as is: its CPU path executes ARM64 code nati
 - Portable C from MacNativeGames: threads and synchronisation, IPC, memory services, fs/RomFS, time, account, applet, audio renderer and effects. The Apple pieces (mach VM, CommonCrypto, AudioToolbox, GameController) are replaced with Win32 and SDL3.
 - SDK boundary at the `nn::*` function level, matching MacNativeGames. Only `audren:u` and `sm:` are real IPC services.
 - Window, keyboard and mouse: Win32 (`gfx_window.c`, `input_win.c`). Gamepad and audio output: SDL3. Voice: libopus (BSD). Movies: the SDK's `movie::Decoder` is replaced by a host VP9 decoder over libvpx (BSD, static; `runtime/ov_movie.c`), because FFmpeg from MSYS2 is a GPL build.
-- zstd: most RomFS files of 1.4.3 are zstd frames. The patch set `zstd` sends the game's two decoder entry points to
-  libzstd on the host (`ov_zstd.c`, `XCX_ZSTD_NATIVE`); the lifted decoder took almost three times as long.
+- zstd: host `libzstd` (BSD, static) decompresses bundled archives and overlays (`rom_archive.c`, `bdat_merge_serve.c`, `map_overlay.c`, `glyph_art.c`).
 - Settings and menu: every key with its default is in one table (`cfg.c`), collected from one row file per area or
   feature (`runtime/cfg_rows/`, its README; `tools/cfg_rows.py` writes the list of them the build includes), read from `xcx.ini` and `XCX_*` variables and written back when the in-game menu changes it. The menu and the performance overlay are Dear ImGui,
-  drawn into the swapchain image (`runtime/ui/`); their text is in `ui_text.c` (English, Russian).
+  drawn into the swapchain image (`runtime/ui/`); their text is in `ui_text.c` and `runtime/i18n/`.
 - OS calls the host makes go through `runtime/platform/` (`platform.h`, `win32.c`), so a Linux or macOS host adds one file instead of touching the rest. The split is not finished: `tools/check_platform.py` lists the Win32 uses left in the other files.
 
 #### Threads and cores
@@ -83,8 +82,8 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
   and the switch happens at SVC 0x36. `XCX_ASYNC_PREEMPT=2` keeps those two without interrupting. The interruption is
   Win32 (SuspendThread, SetThreadContext); another host needs a signal handler there, as MacNativeGames has.
 - Host work gives the core back. Queue submits, presents, GPU waits, shader translation, `nn::fs` calls and NVN memory pool setup run without a core (`NVN_BLOCKING`, `kern_core_away`), as the Switch blocks those threads in IPC, so a thread blocked in the driver or on a file does not hold up guest threads.
-- Spin waits. Loops that only another thread can end (857 in 1.4.3, 864 in 1.2.1, found by `tools/spin_waits.py`, the
-  nxnative search) send their back-edges through `rt_spin_gate`, which pauses the core once per pass and hands it to a
+- Spin waits. Loops that only another thread can end (found by `tools/spin_waits.py`, the
+  nxnative search; originally 857 in TotK 1.4.3 and 864 in TotK 1.2.1) send their back-edges through `rt_spin_gate`, which pauses the core once per pass and hands it to a
   waiter after 50 us of polling (`XCX_SPIN`, `XCX_SPIN_HANDOFF_US`).
 - `XCX_FREE_CORES=1` turns the gate off, for experiments.
 - The render job's command lists (`recomp/render_lists.py`, `runtime/render_lists.c`, 2.0.0 only). The game's render
@@ -102,6 +101,17 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
   that meet a running job; `XCX_RENDER_LIST_DELAY_MS=<ms>` (at most 1500) makes the first five list closes on another
   thread than the render thread, once it has flipped, wait that long first. With either key the log names lists that
   close in another slot than they opened in; together they bring the crash out in some boots.
+  The same module keeps a second thread out of an open list. The recorders write at the slot's write pointer without a
+  lock when the caller is not the graphics thread and a list is open; they don't check that the caller is the job. One
+  of them, the free of a graphics resource (`main+0x2a1520`), is also called by the game's main thread for the buffers
+  of a character's model that it drops (`main+0x284e40`). The game's online controller drops the models of other
+  players' characters in the middle of play, so in an online or co-op session a free can land in the list the job is
+  recording: the replay then never ends (a record of size 0) or crashes in `main+0x2a2c60`, or the job crashes while it
+  records (`main+0x2a2670` clears a pointer in the list, takes it back and calls through it unless it is null). An
+  entry hook queues such a free while a list is open, and the job records it at the end of that list. With no list open
+  the free is made at once, as the game does itself. The cost is a short lock at each list open and close, at most ten
+  a frame. Only this recorder is covered. By the code, the drop of a model can also reach `main+0x2a1ab0`, which no run
+  has seen.
   The same module guards the map objects' frame step (`main+0x28ac40`, run every frame through a frame listener). It
   reads the map object manager that the render thread makes in the graphics setup queued for it at start, without the
   null check that the game's direct readers of that manager's pointer make. When the render thread is slow to start (a
@@ -140,9 +150,7 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
 - Driver data. The NVN driver keeps a per-stage constant bank (c0) that shaders read for things like point size, dispatch size and base instance. The back end fills it the way the driver does.
 - Shaders: the Ryujinx translator 1.3.2 with MacNativeGames' patches and ours (`tools/xlate/patches/`), built with .NET 10 NativeAOT as `xcx_xlate.exe` and run as a separate process. Its SPIR-V goes to Vulkan directly. `tools/prepare_shaders.py` (its census, `tools/shader_census.py`, reads the shader containers of the game's data archive) and `xcx.exe --prepare-shaders` translate and compile every game shader's default variant and the vertex shader variants play meets ahead of play (about 25,000 for 2.0.0), in the setup or in the background at the game's first start ([shaders.md](shaders.md)); the rest are translated on first use and cached on disk.
 - Pipelines: `VK_EXT_graphics_pipeline_library` where the driver has it with fast linking (off by default on AMD's Windows driver for RX 6000 and older; `gpl` in `xcx.ini`). Shader stages are compiled ahead into libraries; a draw that meets a new state links them at once (fast link), and an optimised pipeline replaces the linked one when a background thread finishes it. Pipeline keys seen in play are saved and built at boot. A draw whose pipeline is not ready is skipped when one of its pass's targets was rendered in the previous frame, and waits otherwise, so one-shot passes are never lost; a full-screen draw is skipped as well rather than waiting (`XCX_PIPE_SKIP`); the stage libraries a waiting draw needs are built on idle workers in parallel (`XCX_PIPE_WAIT`). Without the libraries, a missing pipeline is built on a worker and the draw waits or is skipped by the same rule.
-- Resolution. Patch sets make the game read its output, swapchain and scene sizes from the patch page
-  (MacNativeGames' sites); `resolution.c` sets them from `output_res` and `render_scale` and grows the texture heap
-  and the application pool to match. When the window is larger than the output, `vk_fsr.c` runs AMD FSR 1 (EASU,
+- Resolution. `resolution.c` rewrites the game's resolution table (`main+0x17fe914`) from `output_res`, uses patch sets (`resbuf`, `viewsize`, `scene`, `scenefull`, `uifit`, `rtguard`, `rtpool`) for buffer sizes, model views, `render_scale` and ultrawide interface scaling, and grows the GPU root heap, 0xa4 render-target pool and application pool to match. When the window is larger than the output, `vk_fsr.c` runs AMD FSR 1 (EASU,
   RCAS) on the present. `upscaler = rcas` (Bilinear + sharpen) keeps the bilinear blit in EASU's place and runs RCAS
   alone, at any size, the game resolution included.
 - DLSS (`upscaler = dlss`, read at start; ported from TotK Recomp's `vk_dlaa.c`). NVIDIA DLSS through the driver's
@@ -190,6 +198,14 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
   sharp unless `bokeh_sky = 1`. The clouds, drawn over it without depth by one program (recognised by its guest code
   hash in `vk_exec_draw.c`), get their own row (`bokeh_clouds`): at their first draw the open render pass is ended and
   the light target copied, and copied again when the next pass begins; the difference is a cloud mask.
+- Water reflections (`water_reflections`, live, off by default; [effects.md](effects.md#water-reflections)). A water
+  shader's first draw while the row is not Off makes a second version of its SPIR-V (`water.c`, `gfx_shader_water`), found by
+  the shader's structure, which marches the mirrored eye ray through the scene depth the shader already samples. The
+  draw takes that version once its pipeline is built and the game's own until then. Its fields follow the support buffer
+  (`WATER_SUPPORT_OFFSET`), in a buffer of the draw's own. `vk_water_hist.c` supplies the colors: last frame's scene at
+  half size, taken as the post passes begin, and in one of its small levels a map of the sky by direction. At `1`
+  (*Lakes and rivers*) the open sea, told by its shader having no cube map, stays the game's and the sky map is not kept;
+  `2` (*All water*) does both.
 - [Target lines](target-lines.md) (`target_lines`, `vk_lines.c`, live, off by default). A few triangles drawn into the
   window image after the draw that brings the scene there and before the interface's, so the interface covers them.
 - HDR (`hdr = 1`, `vk_hdr.c`, after TotK Recomp's). The game's tonemap pass scales its r11g11b10f scene by the
@@ -207,11 +223,11 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
   format (Windows with "Use HDR" off, a compositor without colour management) the swapchain and the tonemap stay SDR.
   `XCX_SHOTS` reads the window texture, so its pictures clip highlights in HDR.
 - Occlusion queries never block the CPU; a result that is not ready counts as visible.
-- ASTC textures are uploaded as they are where the device reports `textureCompressionASTC_LDR`, and decoded by a compute shader everywhere else (`vk_astc.c`, `XCX_ASTC`). The CPU decoder (`tex_astc*.c`) is the fallback and the test oracle.
+- XCX:DE 2.0.0's scanned `LBIM` textures use BC1–BC7 and uncompressed formats only (`R8`, `RGBA8`, `RGBA16F`), so BC blocks are uploaded directly and ASTC formats (`0x79`–`0x94`) are unmapped (`runtime/vk_formats.c`, `tex_vk_format`). Guest storage layout calculations (`runtime/nvn_tex.c`, `fmt_of`) keep the ASTC block dimensions.
 - Draw state. A draw whose program, bound state and textures repeat reuses the previous draw's shaders and skips rebuilding its descriptor sets; descriptor sets are written through update templates (`vk_exec_draw.c`, `vk_pipeline.c`). Behind the previous draw's pipeline, a 1024-entry table of recent pipeline states (compared whole) catches draws that alternate between a few states. Every replay pipeline has the same dynamic state list, so with `XCX_DYN_DELTA` (on by default) a draw records only the dynamic state commands whose values changed since the last ones in the command buffer, across pipeline binds. Template writes to allocated sets go through the recorder thread's ring (`rec_update_tpl`, `vk_rec.c`) ahead of their bind, so the replay thread does not wait on the driver for them.
 - Allocation: Vulkan Memory Allocator. Debugging: Vulkan validation layers, per-pass frame dumps (`XCX_DUMP`, `vk_dump.c`) and a flight recorder (`XCX_FLIGHT`), whose `frames.tsv` has the CPU time each frame of the thread that replays the draws (`replay_cpu_ms`: the replay thread with `replay_async = 1`, else the render thread, which then also does its own work) and of the recorder thread (`rec_cpu_ms`, 0 without it), from the threads' cycle counts on Windows and their CPU clocks on Linux. On Windows the sampling profiler (`XCX_PROFILE`) takes only those threads, with call chains, when `XCX_PROFILE_REPLAY` is set; `tools/prof_report.py` reads its output. RenderDoc cannot capture, because it hides `VK_EXT_external_memory_host` from the application.
 
-Maxwell behaviour the back end has to match, and the XCX bugs other ports fixed: [maxwell.md](maxwell.md).
+Maxwell behaviour the back end has to match, and graphics issues found in other Switch ports: [maxwell.md](maxwell.md).
 
 Why Vulkan rather than D3D12 or wgpu:
 

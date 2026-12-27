@@ -867,7 +867,7 @@ The check sees the usual places, not all of them ([mod-ids.md](mod-ids.md), "Onl
 cells in this guide it doesn't look at a location's `Loc_name`, the name, flag and landing spot of its menu row, the two
 row numbers in the name condition, or the landmark's mark. A number of the mod's own there gets past it and can clash
 with another mod all the same. To see which number each name was given, look in `<profile>/mod-ids.txt`. XCX Setup's
-Mods window doesn't make this check: it shows such a mod as on.
+Mods tab doesn't make this check: it shows such a mod as on.
 
 **One file.** Other mistakes leave out only the file they are in (a placement record that can't be put on, such as a new
 one without its `size`, leaves out all the mod's records for that placement file: step 6), with a `left out` line in the

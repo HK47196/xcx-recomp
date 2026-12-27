@@ -88,6 +88,7 @@ unsigned coop_session_self(const CoopSession *s);        // this game's peer id
 unsigned coop_session_creator(const CoopSession *s);
 unsigned coop_session_generation(const CoopSession *s);  // 0 is also a generation: ask the state for "no session"
 unsigned coop_roster_count(const CoopSession *s);        // members, this game included
+unsigned coop_session_capacity(const CoopSession *s);    // the room's seats, 2 to COOP_MAX_PEERS
 unsigned coop_roster_mask(const CoopSession *s);         // bit (id - 1) for each
 const CoopPeer *coop_peer(const CoopSession *s, unsigned id);           // NULL for an id that is no member
 const CoopPeer *coop_peer_at_station(const CoopSession *s, unsigned station);
@@ -126,6 +127,17 @@ unsigned coop_session_budget(const CoopSession *s, unsigned dst);
 unsigned coop_session_last_end(const CoopSession *s);           // why the last session ended; 0 before any did
 // The generation of the last session that started. 0 before any did, and 0 is also a generation.
 unsigned coop_session_last_generation(const CoopSession *s);
+// The room as the last session that started knew it when it ended, for the game that makes the room again: the members
+// still in it then (this game and the creator too), and its seats. All zero before any session started.
+typedef struct {
+    uint8_t self, creator;  // peer ids
+    uint8_t roster;         // bit (id - 1) for each member
+    uint8_t capacity;
+} CoopSessionLast;
+CoopSessionLast coop_session_last(const CoopSession *s);
+// The member that makes the room again when its creator is gone: the lowest peer id of `roster` other than `creator`.
+// Every member works it out alike from the two. 0 when there is none.
+unsigned coop_next_creator(unsigned roster, unsigned creator);
 uint64_t coop_session_refused(const CoopSession *s);            // transport events that broke its contract, ignored
 
 #endif

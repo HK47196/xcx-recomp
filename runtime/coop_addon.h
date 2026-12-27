@@ -10,6 +10,8 @@
 // Once, after the mods loaded and before rt_boot (main.c): registers when the setting coop_addon is 1 and no other
 // add-on did.
 void coop_addon_init(void);
+// 1 when the built-in add-on registered: what the F1 menu shows its setting under.
+int coop_addon_registered(void);
 // Every controller read (ov_input.c npad_states): the session's poll. Returns at once unless a room is wanted or up.
 void coop_addon_poll(void);
 // After rt_boot returned (main.c): leaves the room, which ends it for everyone when this game created it.

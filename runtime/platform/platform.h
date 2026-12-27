@@ -182,7 +182,6 @@ int plat_event_wait_ns(PlatEvent *e, uint64_t ns);   // 1 when the event was set
 static inline int32_t plat_inc32(volatile int32_t *p) { return __atomic_add_fetch(p, 1, PLAT_SC); }
 static inline int32_t plat_dec32(volatile int32_t *p) { return __atomic_sub_fetch(p, 1, PLAT_SC); }
 static inline int32_t plat_add32(volatile int32_t *p, int32_t v) { return __atomic_add_fetch(p, v, PLAT_SC); }
-static inline int32_t plat_xadd32(volatile int32_t *p, int32_t v) { return __atomic_fetch_add(p, v, PLAT_SC); }
 static inline int32_t plat_xchg32(volatile int32_t *p, int32_t v) { return __atomic_exchange_n(p, v, PLAT_SC); }
 static inline int32_t plat_cas32(volatile int32_t *p, int32_t xchg, int32_t cmp) {
     __atomic_compare_exchange_n(p, &cmp, xchg, 0, PLAT_SC, PLAT_SC);
@@ -248,11 +247,12 @@ void plat_mem_fault_hook(int (*fn)(uint64_t addr));
 // replaces this process with it (Linux). Environment changes made before the call are passed on.
 _Noreturn void plat_reexec(void);
 // Starts another copy of this program (this executable's own path, the same arguments) and returns at once, this
-// process going on; 1 when it started. The copy gets this process's environment with set ("NAME=value", or NULL)
-// added and the names in drop (NULL-terminated, or NULL) removed, built for the copy alone: this process's own
-// environment isn't changed, so threads reading it meanwhile see nothing move. It inherits no handles or descriptors.
+// process going on; 1 when it started. The copy gets this process's environment with set ("NAME=value" each,
+// NULL-terminated, or NULL) added and the names in drop (NULL-terminated, or NULL) removed, built for the copy
+// alone: this process's own environment isn't changed, so threads reading it meanwhile see nothing move. It inherits no
+// handles or descriptors.
 // For a restart: the copy waits for this process to end (plat_wait_process_exit) before it does anything.
-int plat_start_copy(const char *set, const char *const *drop);
+int plat_start_copy(const char *const *set, const char *const *drop);
 // Waits up to ms for process pid to end; 1 when it has (or there is no such process), 0 when it still runs.
 int plat_wait_process_exit(uint32_t pid, uint32_t ms);
 // When process pid was started, in seconds since 1970 (UTC); -1 when no such process runs. A process id is reused soon
@@ -540,6 +540,9 @@ int64_t plat_disk_free(const char *path);
 void *plat_lib_open(const char *name);
 void *plat_lib_sym(void *lib, const char *name);
 void plat_lib_close(void *lib);   // NULL: nothing
+// The file the loaded library lib was read from, as the system's loader names it (UTF-8); 0 when it does not say.
+// Not always the name asked for: another program may answer a load with its own library.
+int plat_lib_path(void *lib, char *out, size_t cap);
 
 // ---- machine load for the performance overlay (perfmon.c's sampling thread; each call can take milliseconds). A number
 // the system does not give is -1.
@@ -579,7 +582,16 @@ typedef struct PlatChild PlatChild;
 // Children start one at a time so none inherits another pipe ends.
 PlatChild *plat_child_start(const char *exe, const char *arg, uint32_t *err);
 void plat_child_stop(PlatChild *c);                       // kills the child and frees c
+void plat_child_kill(PlatChild *c);                       // only kills it: a plat_child_write another thread waits in then fails
 void plat_child_lower(PlatChild *c);                      // Linux: nice 4 for good (background work); Windows: nothing
 int plat_child_lowers(void);                              // 1 when plat_child_lower changes anything (Linux), else 0
 int plat_child_write(PlatChild *c, const void *data, size_t n);   // 1 when all n bytes were written
 long plat_child_read(PlatChild *c, void *buf, size_t cap);        // bytes read (at least 1); 0 or negative: pipe broke
+#define PLAT_CHILD_QUIET (-2)
+long plat_child_read_for(PlatChild *c, void *buf, size_t cap, uint32_t ms);   // the same, PLAT_CHILD_QUIET when nothing came for ms
+// In a child of ours that does one risky job, first thing: at most memory_bytes of memory for good, a crash ends it at
+// once (no system dialog, no dump), stdin and stdout pass bytes as they are. 0 when the limit could not be set.
+int plat_helper_process(uint64_t memory_bytes);
+// Closes the child's stdin, waits up to ms for it to exit, kills it if it has not, frees c. Its exit code, or -1 when it
+// had to be killed.
+int plat_child_finish(PlatChild *c, uint32_t ms);

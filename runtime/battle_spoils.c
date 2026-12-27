@@ -266,7 +266,8 @@ static void list_add(const char *name, int rarity, uint32_t word, uint32_t price
 }
 
 // How many of each line's stacked item (types 20-31: materials and the like) the box holds now: its entry's count,
-// bits 19 up, in one pass over the box. 0 for gear or an item not held.
+// bits 19-26 as the game's own add reads it (main+0x13d0c4), in one pass over the box. The bits above are not part of
+// it: 31 is set once the item was looked at, the others are not traced. 0 for gear or an item not held.
 static void held(uint64_t gd, uint32_t *had) {
     for (int i = 0; i < n_list; i++) had[i] = 0;
     if (!gd) return;
@@ -275,7 +276,7 @@ static void held(uint64_t gd, uint32_t *had) {
         if (!(e & 0x7ffff)) continue;
         for (int i = 0; i < n_list; i++) {
             uint32_t w = list[i].word, t = w >> 13 & 63;
-            if (t >= 20 && t <= 31 && (e & 0x7ffff) == (w & 0x7ffff) && e >> 19 > had[i]) had[i] = e >> 19;
+            if (t >= 20 && t <= 31 && (e & 0x7ffff) == (w & 0x7ffff) && (e >> 19 & 255) > had[i]) had[i] = e >> 19 & 255;
         }
     }
 }

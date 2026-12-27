@@ -1,7 +1,8 @@
 """The F1 Mods tab's library install, runtime/mod_zip.c mod_zip_unpack_romfs, through tests/mod_zip_check.c on zips
 built here: game files below the romfs folder go to romfs/, the mod's own files (MOD_ROOT: mod.json, cheats/, minimap/,
 mapscreen/, collectopedia/, variants/) from the folder that holds the romfs folder go beside it in the game's spelling,
-as Setup's planner (installer/mod_layout.py) places them; a zip with several romfs folders keeps none; root files alone are no mod;
+as Setup's planner (installer/mod_layout.py) places them; a zip with several romfs folders keeps none; root files
+alone are a mod only with their mod.json;
 the same file twice in any case, unsafe names (by Setup's own rule, installer/archive.py safe_name), another game's
 title id, paths too deep and links refuse the zip. The cases that install plain names are checked against
 installer/mod_layout.py's plan of the same names. No game files.
@@ -149,7 +150,37 @@ class ModZip(unittest.TestCase):
         self.assertEqual(got, {'romfs/bdat/a.bdat': b'A', 'mod.json': b'{}', 'cheats/x.txt': b'C'})
 
     def test_root_files_alone_are_no_mod(self):
-        self.refuses(['mod.json', 'cheats/x.txt'], 'the zip has no romfs folder, so it holds no game files')
+        why = 'the zip has no romfs folder, so it holds no game files'
+        self.refuses(['cheats/x.txt', 'README.md'], why)
+        for more in (['bdat/a.json'], ['main.lua'], ['a.so'], ['sub/readme.txt'], ['a/mod.json'], ['mod.ini'], ['a.dll'],
+                     ['a.zip'], ['exefs/main.npdm'], ['notes.json']):
+            with self.subTest(more):
+                self.refuses(['mod.json'] + more, why)
+                files = [Member(n, 'file', 1, True) for n in ['mod.json'] + more]
+                self.assertIsNone(mod_layout.from_data([m.name for m in files]))
+        self.refuses(['Mod/mod.json', 'Other/a.txt'], why)
+        self.refuses(['Mod/mod.json', 'Mo/a.txt'], why)
+        # several romfs folders: the game files, and a mod.json that belongs to none of them is left out
+        self.installs(['a/romfs/bdat/a.bdat', 'b/romfs/bdat/b.bdat', 'c/mod.json'],
+                      {'romfs/bdat/a.bdat': 'a/romfs/bdat/a.bdat', 'romfs/bdat/b.bdat': 'b/romfs/bdat/b.bdat'})
+
+    def test_no_script_or_program_is_placed(self):
+        # beside the romfs folder they are left out. Below it they are files of the game like any other: it asks for
+        # none by such a name.
+        for name in ('main.lua', 'a.dll', 'a.so', 'native/a.dll'):
+            self.installs(['Mod/romfs/bdat/a.bdat', 'Mod/mod.json', 'Mod/' + name],
+                          {'romfs/bdat/a.bdat': 'Mod/romfs/bdat/a.bdat', 'mod.json': 'Mod/mod.json'})
+            self.installs(['romfs/bdat/a.bdat', 'mod.json', 'romfs/' + name],
+                          {'romfs/bdat/a.bdat': 'romfs/bdat/a.bdat', 'mod.json': 'mod.json', 'romfs/' + name: 'romfs/' + name})
+
+    def test_a_mod_json_without_game_files_is_a_mod(self):
+        """a mod of settings or rules: its mod.json and what the game reads beside it, as Setup places it"""
+        self.installs(['mod.json'], {'mod.json': 'mod.json'})
+        self.installs(['read me.txt', 'Top/Mod/Mod.json', 'top/mod/Cheats/a.txt', 'Top/Mod/README.de.md', 'Top/shot.png',
+                       'Top/Mod/LICENSE', 'Top/Mod/minimap/a.json', 'Top/Mod/empty/'],
+                      {'mod.json': 'Top/Mod/Mod.json', 'cheats/a.txt': 'top/mod/Cheats/a.txt',
+                       'minimap/a.json': 'Top/Mod/minimap/a.json'})
+        self.refuses(['mod.json', 'cheats/a.txt', 'Cheats/A.txt'], 'the zip has the same file twice')
 
     def test_same_root_file_twice(self):
         self.refuses(['romfs/bdat/a.bdat', 'mod.json', 'MOD.json'], 'the zip has the same file twice')

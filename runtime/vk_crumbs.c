@@ -3,7 +3,7 @@
 // command before it has finished. Each crumb writes both, into two words of one host-coherent buffer, so after a
 // device loss word 0 names the newest point the GPU reached and word 1 the newest point it had finished: the hang lies
 // between them. A code is the crumb kind in the top 4 bits and its number in the low 28. The markers cost two small
-// writes per crumb, and crumbs mark submissions, upload batches, ASTC chunks and presents, not draws.
+// writes per crumb, and crumbs mark submissions, upload batches and presents, not draws.
 #include <stdint.h>
 #include <stdio.h>
 
@@ -48,10 +48,15 @@ void vk_crumb(VkCommandBuffer cb, int kind, uint64_t n) {
 }
 
 static void describe(uint32_t code, char *o, size_t size) {
-    static const char *const kinds[] = {"nothing", "the start of a part of submission", "the end of submission",
-                                        "the start of upload batch", "the end of upload batch",
-                                        "ASTC decode chunk", "the start of present",
-                                        "the end of present"};
+    static const char *const kinds[] = {
+        [0] = "nothing",
+        [VK_CRUMB_SUBMIT] = "the start of a part of submission",
+        [VK_CRUMB_SUBMIT_END] = "the end of submission",
+        [VK_CRUMB_UPLOAD] = "the start of upload batch",
+        [VK_CRUMB_UPLOAD_END] = "the end of upload batch",
+        [VK_CRUMB_PRESENT] = "the start of present",
+        [VK_CRUMB_PRESENT_END] = "the end of present",
+    };
     unsigned k = code >> 28;
     if (!code) snprintf(o, size, "nothing yet");
     else if (k < sizeof kinds / sizeof *kinds) snprintf(o, size, "%s %u", kinds[k], code & 0x0fffffff);

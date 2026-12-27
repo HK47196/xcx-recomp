@@ -9,7 +9,8 @@
 // (runtime/mod_game.c), is held only to copy a few small records, never across a call into the game or into Lua, so a
 // game thread that meets it held waits for a copy, not for a mod.
 //
-// Test hook XCX_MOD_EVENTS_TEST (runtime/cfg_rows/test_mod_events.inc, docs/testing.md): "log" logs every event;
+// Test hook XCX_MOD_EVENTS_TEST (runtime/cfg_rows/test_mod_events.inc, docs/testing.md): "log" logs every event and every
+// chest roll (runtime/chest_roll.c);
 // "toast" also puts a card up for each defeat; "item:<type>:<id>" also gives one of that item at the first defeat.
 #include "mod_events.h"
 #include "dev_warp.h"
@@ -370,6 +371,8 @@ static void test_listener(const ModEvent *e, void *user) {
     static atomic_int given;
     if (test_mode == 3 && !atomic_exchange(&given, 1)) mod_action_item("_test", test_type, test_id, 1);
 }
+
+int mod_events_test_log(void) { return test_mode != 0; }
 
 static void test_start(void) {
     const char *v = test_key("XCX_MOD_EVENTS_TEST");

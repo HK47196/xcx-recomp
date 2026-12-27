@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+#include "coop_couch.h"
 #include "host.h"
 #include "mod_fetch.h"
 #include "mod_zip.h"
@@ -1018,6 +1019,7 @@ static void upg_rollback_at_quit(void) {
     upg_helper_exe(setup, exe, sizeof exe);
     const char *action[] = {"--rollback", "--dest", game, "--wait-pid", pid, "--relaunch", NULL};
     const char *args[16];
+    coop_couch_plain();   // the helper starts the game again as an ordinary one
     int ok = plat_start_detached(exe, upg_helper_args(args, action), setup);
     rt_log("update: %s", ok ? "going back: Setup swaps the kept version in as the game closes"
                             : "Setup could not be started to go back");
@@ -1078,6 +1080,7 @@ void upg_at_quit(void) {
         upg_restart_instead();
         return;
     }
+    coop_couch_plain();
     int ok = plat_start_detached(exe, args, setup);
     plat_fs_unlink(ok ? ready : started);
     if (!ok) rt_log("update: Setup's update mode could not be started; the update stays ready");

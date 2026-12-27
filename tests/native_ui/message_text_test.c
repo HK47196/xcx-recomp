@@ -33,11 +33,22 @@ static size_t build(uint8_t *t, uint32_t rows, unsigned n, const uint32_t *ids, 
 int main(void) {
     // The hash is FNV-1a 64 (known vectors), and the recorded rows keep the limits the callers rely on.
     assert(message_text_hash((const uint8_t *)"", 0) == 0xcbf29ce484222325ull && message_text_hash((const uint8_t *)"a", 1) == 0xaf63dc4c8601ec8cull);
-    for (unsigned k = 0; k < MESSAGE_POOL_ROWS; k++) assert(message_text_row(k)->length >= MESSAGE_TEXT_MAX && message_text_row(k)->length < MESSAGE_ORIGINAL_MAX);
+    // English (the first string of each row) is what a mod's ASCII texts are sized for; every language's string fits the copy kept of
+    // it, and the add-on's UTF-8 limits are the longest rows of all languages.
+    for (unsigned k = 0; k < MESSAGE_POOL_ROWS; k++) assert(message_text_row(k)->lang[0].length >= MESSAGE_TEXT_MAX);
+    uint32_t longest[MESSAGE_ROWS] = {0};
+    for (unsigned k = 0; k < MESSAGE_ROWS; k++)
+        for (unsigned l = 0; l < MESSAGE_LANGS; l++) {
+            uint32_t n = message_text_row(k)->lang[l].length;
+            assert(n && n < MESSAGE_ORIGINAL_MAX);
+            if (n > longest[k]) longest[k] = n;
+        }
+    assert(longest[0] <= MESSAGE_TEXT_BYTES && longest[1] == MESSAGE_TEXT_BYTES && longest[2] <= MESSAGE_TEXT_BYTES &&
+           longest[MESSAGE_TOAST_ROW] == MESSAGE_TOAST_BYTES && longest[MESSAGE_LABEL_ROW] == ONLINE_ADDON_LABEL_BYTES);
     assert(message_text_row(MESSAGE_ROWS) == NULL && MESSAGE_LABEL_ROW == MESSAGE_ROWS - 1 && MESSAGE_TOAST_ROW == MESSAGE_LABEL_ROW - 1);
     assert(message_text_row(MESSAGE_TOAST_ROW)->table == MESSAGE_TABLE_NOTICE && message_text_row(MESSAGE_TOAST_ROW)->id == 0x23e &&
-           message_text_row(MESSAGE_TOAST_ROW)->length == MESSAGE_TOAST_MAX);
-    assert(message_text_row(MESSAGE_LABEL_ROW)->length == ONLINE_ADDON_LABEL_MAX);
+           message_text_row(MESSAGE_TOAST_ROW)->lang[0].length == MESSAGE_TOAST_MAX);
+    assert(message_text_row(MESSAGE_LABEL_ROW)->lang[0].length == ONLINE_ADDON_LABEL_MAX);
 
     const char *file_name = getenv("XCX_MESSAGE_TABLE");
     if (file_name) { // the player's own table, before any synthetic override: each recorded row must be found exactly once
@@ -51,10 +62,10 @@ int main(void) {
         fclose(fp);
         for (unsigned k = 0; k < MESSAGE_ROWS; k++) {
             uint64_t where[4]; unsigned have = 0;
-            message_text_find(file, (uint64_t)size, message_text_row(k), where, 4, &have);
-            assert(have == 1);
-            assert(message_text_hash(file + where[0], message_text_row(k)->length) == message_text_row(k)->hash && !file[where[0] + message_text_row(k)->length]);
-            printf("player's table: row %u (id %#x) found once, %u characters\n", k, message_text_row(k)->id, message_text_row(k)->length);
+            uint32_t length[4];
+            message_text_find(file, (uint64_t)size, message_text_row(k), where, 4, &have, length);
+            assert(have == 1 && !file[where[0] + length[0]]);
+            printf("player's table: row %u (id %#x) found once, %u bytes\n", k, message_text_row(k)->id, length[0]);
         }
         free(file);
     }
@@ -73,6 +84,17 @@ int main(void) {
     assert(message_text_toast_valid("A toast.") && message_text_toast_valid("[ST:col p1=red ]A red toast") && message_text_toast_valid(toast_exact));
     assert(!message_text_toast_valid(NULL) && !message_text_toast_valid("") && !message_text_toast_valid(toast_longer) &&
            !message_text_toast_valid("two\nlines") && !message_text_toast_valid("caf\xc3\xa9"));
+    // The add-on's own texts: well-formed UTF-8 of a byte budget, a newline only where lines are allowed, and a character limit.
+    assert(message_text_utf8_valid("caf\xc3\xa9", 5, 0, 0) && !message_text_utf8_valid("caf\xc3\xa9", 4, 0, 0));
+    assert(message_text_utf8_valid("\xe3\x83\x97\xe3\x83\xac\xe3\x82\xa4\xe3\x83\xa4\xe3\x83\xbc\xef\xbc\x9a", 24, 0, 6)); // 6 characters, 18 bytes
+    assert(!message_text_utf8_valid("\xe3\x83\x97\xe3\x83\xac\xe3\x82\xa4\xe3\x83\xa4\xe3\x83\xbc\xef\xbc\x9a", 24, 0, 5));
+    assert(message_text_utf8_valid("a\nb", 8, 1, 0) && !message_text_utf8_valid("a\nb", 8, 0, 0) && !message_text_utf8_valid("tab\there", 20, 1, 0));
+    assert(!message_text_utf8_valid(NULL, 8, 0, 0) && !message_text_utf8_valid("", 8, 0, 0) && !message_text_utf8_valid("del\x7f", 8, 0, 0));
+    assert(!message_text_utf8_valid("\xc3", 8, 0, 0) && !message_text_utf8_valid("\xc3(", 8, 0, 0) && !message_text_utf8_valid("\x80", 8, 0, 0));
+    assert(!message_text_utf8_valid("\xc0\xaf", 8, 0, 0) && !message_text_utf8_valid("\xe0\x80\xaf", 8, 0, 0)); // overlong forms
+    assert(!message_text_utf8_valid("\xed\xa0\x80", 8, 0, 0) && !message_text_utf8_valid("\xf4\x90\x80\x80", 8, 0, 0)); // a surrogate, above U+10FFFF
+    assert(message_text_utf8_valid("\xf0\x9f\x98\x80", 8, 0, 1) && !message_text_utf8_valid("\xf8\x88\x80\x80\x80", 8, 0, 0));
+
     // The label and the status are short printable texts (the label as long as its row).
     char label_exact[ONLINE_ADDON_LABEL_MAX + 1], label_longer[ONLINE_ADDON_LABEL_MAX + 2];
     memset(label_exact, 'd', ONLINE_ADDON_LABEL_MAX); label_exact[ONLINE_ADDON_LABEL_MAX] = 0;
@@ -111,20 +133,20 @@ int main(void) {
     for (unsigned k = 0; k < MESSAGE_ROWS; k++) {      // each row is found once, in its own table, and only there
         const MessageRow *row = message_text_row(k);
         uint64_t found[4]; unsigned have = 0;
-        message_text_find(heap, end + 10, row, found, 4, &have);
+        message_text_find(heap, end + 10, row, found, 4, &have, NULL);
         assert(have == 1 && found[0] == pos[k]);
-        assert(message_text_holds(heap + pos[k], original[k], row->length, NULL) && message_text_holds(heap + pos[k], original[k], row->length, ""));
-        assert(!message_text_holds(heap + pos[k], original[k], row->length, "Made-up text"));
-        message_text_write(heap + pos[k], row->length, "Made-up text");
-        assert(message_text_holds(heap + pos[k], original[k], row->length, "Made-up text") && !message_text_holds(heap + pos[k], original[k], row->length, NULL));
+        assert(message_text_holds(heap + pos[k], original[k], row->lang[0].length, NULL) && message_text_holds(heap + pos[k], original[k], row->lang[0].length, ""));
+        assert(!message_text_holds(heap + pos[k], original[k], row->lang[0].length, "Made-up text"));
+        message_text_write(heap + pos[k], row->lang[0].length, "Made-up text");
+        assert(message_text_holds(heap + pos[k], original[k], row->lang[0].length, "Made-up text") && !message_text_holds(heap + pos[k], original[k], row->lang[0].length, NULL));
         assert(!strcmp((char *)heap + pos[k], "Made-up text"));
-        for (size_t i = strlen("Made-up text"); i < row->length; i++) assert(!heap[pos[k] + i]); // zero fill
+        for (size_t i = strlen("Made-up text"); i < row->lang[0].length; i++) assert(!heap[pos[k] + i]); // zero fill
         uint64_t again[4]; unsigned none = 0;
-        message_text_find(heap, end + 10, row, again, 4, &none);
+        message_text_find(heap, end + 10, row, again, 4, &none, NULL);
         assert(none == 0);                              // the original is gone while the row holds another text (its hash no longer matches)
-        message_text_restore(heap + pos[k], original[k], row->length);
-        assert(message_text_holds(heap + pos[k], original[k], row->length, NULL) && !strcmp((char *)heap + pos[k], original[k]));
-        have = 0; message_text_find(heap, end + 10, row, found, 4, &have);
+        message_text_restore(heap + pos[k], original[k], row->lang[0].length);
+        assert(message_text_holds(heap + pos[k], original[k], row->lang[0].length, NULL) && !strcmp((char *)heap + pos[k], original[k]));
+        have = 0; message_text_find(heap, end + 10, row, found, 4, &have, NULL);
         assert(have == 1);                              // found again once restored
     }
     assert(!strcmp((char *)heap + end, "neighbour"));    // the neighbour is intact
@@ -142,9 +164,9 @@ int main(void) {
         uint64_t off[4], f[4]; unsigned n = 0;
         size_t first = build(two + 1, 8, 4, main_ids, main_strs, off);
         build(two + 1 + ((first + 15) & ~(size_t)15), 8, 4, main_ids, main_strs, off);
-        message_text_find(two, sizeof two, message_text_row(0), f, 4, &n);
+        message_text_find(two, sizeof two, message_text_row(0), f, 4, &n, NULL);
         assert(n == 2);
-        n = 0; message_text_find(two, sizeof two, message_text_row(0), f, 1, &n);
+        n = 0; message_text_find(two, sizeof two, message_text_row(0), f, 1, &n, NULL);
         assert(n == 1);
     }
     // Not found: another shape, another language or a modified table (a different hash), a row outside the table, wrong column types,
@@ -153,28 +175,39 @@ int main(void) {
         uint8_t t2[2048] = {0};
         uint64_t off[4], f[4]; unsigned n;
         size_t size = build(t2, 8, 4, main_ids, main_strs, off);
-        n = 0; message_text_find(t2, size, message_text_row(0), f, 4, &n); assert(n == 1);
+        n = 0; message_text_find(t2, size, message_text_row(0), f, 4, &n, NULL); assert(n == 1);
         put_u32(t2 + 12, 9);                                          // another row count
-        n = 0; message_text_find(t2, size, message_text_row(0), f, 4, &n); assert(n == 0);
+        n = 0; message_text_find(t2, size, message_text_row(0), f, 4, &n, NULL); assert(n == 0);
         put_u32(t2 + 12, 8);
         t2[off[0] + 3] ^= 1;                                          // another text of the same length
-        n = 0; message_text_find(t2, size, message_text_row(0), f, 4, &n); assert(n == 0);
+        n = 0; message_text_find(t2, size, message_text_row(0), f, 4, &n, NULL); assert(n == 0);
         t2[off[0] + 3] ^= 1;
         t2[48] = 7;                                                   // another column type
-        n = 0; message_text_find(t2, size, message_text_row(0), f, 4, &n); assert(n == 0);
+        n = 0; message_text_find(t2, size, message_text_row(0), f, 4, &n, NULL); assert(n == 0);
         t2[48] = 9;
-        n = 0; message_text_find(t2, size - 3, message_text_row(3 - 3), f, 4, &n); assert(n == 0); // strings cut short
-        message_text_test_row(0, MESSAGE_TABLE_MAIN, 9, lens[0], message_text_row(0)->hash);       // a row after the last
-        n = 0; message_text_find(t2, size, message_text_row(0), f, 4, &n); assert(n == 0);
+        n = 0; message_text_find(t2, size - 3, message_text_row(3 - 3), f, 4, &n, NULL); assert(n == 0); // strings cut short
+        message_text_test_row(0, MESSAGE_TABLE_MAIN, 9, lens[0], message_text_row(0)->lang[0].hash); // a row after the last
+        n = 0; message_text_find(t2, size, message_text_row(0), f, 4, &n, NULL); assert(n == 0);
         message_text_test_row(0, MESSAGE_TABLE_MAIN, main_ids[0], lens[0], message_text_hash((const uint8_t *)original[0], lens[0]));
-        n = 0; message_text_find(t2, size, message_text_row(0), f, 4, &n); assert(n == 1);
-        n = 0; message_text_find((const uint8_t *)"\0some other bytes, no table here at all............", 50, message_text_row(2), f, 4, &n); assert(n == 0);
+        n = 0; message_text_find(t2, size, message_text_row(0), f, 4, &n, NULL); assert(n == 1);
+        n = 0; message_text_find((const uint8_t *)"\0some other bytes, no table here at all............", 50, message_text_row(2), f, 4, &n, NULL); assert(n == 0);
         // a notice-shaped table is not taken for the main one
         uint8_t t3[2048] = {0};
         size_t nsz = build(t3, 6, 1, notice_ids, notice_strs, off);
-        n = 0; message_text_find(t3, nsz, message_text_row(0), f, 4, &n); assert(n == 0);
-        n = 0; message_text_find(t3, nsz, message_text_row(MESSAGE_TOAST_ROW), f, 4, &n); assert(n == 1);
+        n = 0; message_text_find(t3, nsz, message_text_row(0), f, 4, &n, NULL); assert(n == 0);
+        n = 0; message_text_find(t3, nsz, message_text_row(MESSAGE_TOAST_ROW), f, 4, &n, NULL); assert(n == 1);
+        // a table in another language: its string is found by that language's length and hash, which the caller gets back
+        const char *other = "Eine erfundene Zeile in einer anderen Sprache"; // made up
+        const char *other_strs[4] = {other, original[1], original[2], original[MESSAGE_LABEL_ROW]};
+        uint8_t t4[2048] = {0};
+        size_t osz = build(t4, 8, 4, main_ids, other_strs, off);
+        uint32_t len[4] = {0};
+        n = 0; message_text_find(t4, osz, message_text_row(0), f, 4, &n, len); assert(n == 0); // English only: not found
+        message_text_rows()[0].lang[3] = (MessageString){(uint32_t)strlen(other), message_text_hash((const uint8_t *)other, strlen(other))};
+        n = 0; message_text_find(t4, osz, message_text_row(0), f, 4, &n, len); assert(n == 1 && len[0] == strlen(other) && f[0] == off[0]);
+        n = 0; message_text_find(t2, size, message_text_row(0), f, 4, &n, len); assert(n == 1 && len[0] == lens[0]); // English still
+        message_text_rows()[0].lang[3] = (MessageString){0};
     }
-    puts("message rows: valid texts, tables found by shape, rows by id, length and hash, write, restore, fallbacks");
+    puts("message rows: valid texts, tables found by shape, rows by id, a language's length and hash, write, restore, fallbacks");
     return 0;
 }

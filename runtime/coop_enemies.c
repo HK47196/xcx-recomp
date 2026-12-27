@@ -447,13 +447,18 @@ static void copies_update(Cpu *c, uint64_t actor) {
 // list has no player of the owner's, its combat manager is not a participant, and the game releases the enemy within
 // seconds (main+0x4c3a8 in world mode 0, run r10a2). On the owner, after the game's call, the same function adds the
 // owner's own player with kind 2 and no propagation, as the propagation does offline; it skips a row that is there and a
-// full list itself. The earlier split-screen mod does the same (its V237, played). The Skell's row waits for step 11.
+// full list itself. The propagation adds two rows for each member, its character (main+0x174eec) and its Skell
+// (main+0x1751f8), so the owner's Skell gets its row the same way: an owner who fights from its Skell is the Skell in the
+// battle, and with the character's row alone its game is still no participant (the earlier split-screen mod, V238,
+// played). A party entry with no Skell (none yet, or destroyed) has 0 there and gets no row. The earlier split-screen
+// mod does the same (its V237 and V238, played).
 int rt_coop_enemy_engage(Cpu *c) {
     if (c->x[30] != COOP_MAIN(0x4cd10) || !here() || !owner()) return 0;
     uint64_t list = c->x[0];
     uint64_t result = coop_call(c, COOP_MAIN(0x52050), list, c->x[1], c->x[2], c->x[3], 0);
-    uint32_t own = coop_u32(COOP_MAIN(0x1df58d0), 0xc);   // party entry 0's character
-    if (own) {
+    for (unsigned k = 0; k < 2; k++) {      // party entry 0's character, then its Skell
+        uint32_t own = coop_u32(COOP_MAIN(0x1df58d0), 0xc + 4 * k);
+        if (!own) continue;
         scratch->handle = own;
         coop_call(c, COOP_MAIN(0x52050), list, coop_address(&scratch->handle), 2, 0, 0);
     }
@@ -610,6 +615,19 @@ int coop_enemies_end(Cpu *c, int attached) {
                 n++;
             }
         }
+        // This game's player and its Skell (party entry 0) leave the owner's battles. Their counts came from the
+        // owner's records only (above, "this game's player in the owner's battles"), and the owner's -1s never come
+        // once the room has ended, so the game kept them in battle to the end: the battle view stayed and the combat
+        // manager still counted this game in (run bl3: the owner's game ends while the joiner fights, both counts 2
+        // to the end). The counts left are taken away with the same call the records make, as when the owner's world
+        // goes down. The retirement of the copies above takes none away: their lists do not hold this game's player.
+        int32_t left = 0;
+        for (unsigned k = 0; k < 2; k++) {
+            uint32_t handle = coop_u32(COOP_MAIN(0x1df58d0), 0xc + 4 * k);
+            left += battles_leave(c, handle ? coop_actor(handle) : 0);
+        }
+        if (left) rt_log("coop: this game's player left the owner's battles: the session ended (%d)", left);
+        memset(&me, 0, sizeof me);
     }
     if (n) rt_log("coop: the session's end: %u %s", n, owner() ? "enemies of this game's keep their bodies"
                                                                 : "copies of the owner's enemies retired");

@@ -89,14 +89,14 @@ bool compile(const std::string &text, std::regex *out) {
 }
 
 // The terms of a condition that are log terms, each as its regex. The condition is read as plan_cond_now reads it: a
-// trailing /<n> is cut at the last '/' (a regex cannot hold one: \x2f), the rest is split at '|' (\x7c).
+// trailing /<n> is cut at the last '/' (a regex cannot hold one: \x2f), the rest is split at '|' (\x7c) and '&' (\x26).
 std::vector<std::string> log_terms(const char *cond) {
     std::string c = cond;
     size_t slash = c.rfind('/');
     if (slash != std::string::npos) c.erase(slash);
     std::vector<std::string> out;
     for (size_t at = 0; at <= c.size();) {
-        size_t bar = c.find('|', at);
+        size_t bar = c.find_first_of("|&", at);
         if (bar == std::string::npos) bar = c.size();
         std::string term = c.substr(at, bar - at);
         if (!term.compare(0, 4, "log:")) out.push_back(term.substr(4));

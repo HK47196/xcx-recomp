@@ -20,7 +20,7 @@ In builds newer than release 0.2.0, for a mod that sets `api=2` in its `mod.ini`
 
 Release 0.2.0 refuses a mod with `api=2`, so tell your players which build they need. The Online menu shortcut, the squad screen, and the game events and actions need game version 2.0.0.
 
-If you only need to count something, reward it or show a notice, a newer build can also do that from rules in a `mod.json` file, with no Lua: see [Mod logic](../mod-logic.md).
+If you only need to count something, reward it, show a notice or make chests better for a while, a newer build can also do that from rules in a `mod.json` file, with no Lua: see [Mod logic](../mod-logic.md). `examples/mods/kill-chain-rules` is a small one to copy.
 
 ## What it can't do
 

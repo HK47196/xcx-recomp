@@ -7,6 +7,7 @@
 #include <time.h>
 
 #include "bug_report.h"
+#include "cfg.h"
 #include "host.h"
 #include "mod_zip.h"
 #include "platform/platform.h"
@@ -97,7 +98,10 @@ static void zip_add(Zip *z, const char *name, const uint8_t *data, size_t n) {
     free(m);
 }
 
-// A file from the disk; a missing one is no entry. text: masked (zip_add), else copied as it is (the save).
+enum { ZIP_RAW, ZIP_TEXT, ZIP_INI };
+
+// A file from the disk; a missing one is no entry. ZIP_TEXT: masked (zip_add). ZIP_INI: the values of private settings
+// left out too (cfg_ini_shown). ZIP_RAW: copied as it is (the save).
 static void zip_file_as(Zip *z, const char *name, const char *path, int text) {
     if (!path || !plat_file_exists(path)) return;
     int64_t size = plat_file_size(path);
@@ -111,12 +115,18 @@ static void zip_file_as(Zip *z, const char *name, const char *path, int text) {
         note_skip(z, name, "unreadable");
         return;
     }
-    if (text) zip_add(z, name, data, (size_t)n);
+    if (text == ZIP_INI) {
+        size_t shown_n = 0;
+        char *shown = cfg_ini_shown((const char *)data, (size_t)n, &shown_n);
+        if (shown) zip_add(z, name, (const uint8_t *)shown, shown_n);
+        else z->failed = 1;
+        free(shown);
+    } else if (text) zip_add(z, name, data, (size_t)n);
     else zip_add_raw(z, name, data, (size_t)n);
     free(data);
 }
 
-static void zip_file(Zip *z, const char *name, const char *path) { zip_file_as(z, name, path, 1); }
+static void zip_file(Zip *z, const char *name, const char *path) { zip_file_as(z, name, path, ZIP_TEXT); }
 
 static int zip_finish(Zip *z) {
     if (z->failed || !grow(&z->buf, &z->cap, z->n + z->cn + 22)) return 0;
@@ -147,9 +157,7 @@ static const char *base_of(const char *path) {
 }
 
 void bug_report_version_line(char *out, size_t cap) {
-    char game[16];
-    if (*rt_game_name) snprintf(game, sizeof game, "%s", rt_game_name);
-    else snprintf(game, sizeof game, "%d.%d.%d", rt_game_version / 100, rt_game_version / 10 % 10, rt_game_version % 10);
+    const char *game = *rt_game_name ? rt_game_name : "unknown";
     snprintf(out, cap, "XCX Recomp %s, game %s, runtime built %s %s", rt_port_version, game, __DATE__, __TIME__);
 }
 
@@ -164,7 +172,7 @@ static int walk_entry(const char *name, int kind, uint64_t size, void *ctx) {
         snprintf(entry, sizeof entry, "%s/%s", w->prefix, name) >= (int)sizeof entry)
         return 1;
     if (kind == PLAT_FS_FILE) {
-        zip_file_as(w->z, entry, path, 0);
+        zip_file_as(w->z, entry, path, ZIP_RAW);
     } else if (kind == PLAT_FS_DIR && w->depth < 8) {
         Walk sub = {w->z, path, entry, w->depth + 1};
         plat_fs_list(path, walk_entry, &sub);
@@ -242,8 +250,8 @@ const char *bug_report_write(int with_save, const char *sysinfo, char *out, size
             else snprintf(entry, sizeof entry, "crash.txt");
             zip_file(&z, entry, path);
         }
-    snprintf(path, sizeof path, "%s/xcx.ini", exe_dir);
-    zip_file(&z, "xcx.ini", path);
+    snprintf(path, sizeof path, "%s", cfg_path());
+    zip_file_as(&z, "xcx.ini", path, ZIP_INI);
 
     // system info: the version line first, then the paths a support question asks about
     {

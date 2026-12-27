@@ -61,7 +61,7 @@ def auto_language(dest, state):
     """--lang auto: the language already in the folder's xcx.ini, else the recorded one, else the window's default.
     A launcher passes it, so a language the player changed in xcx.ini survives an update."""
     path = dest / 'xcx.ini'
-    chosen = ini.get_language(path.read_text(encoding='utf-8-sig')) if path.is_file() else None
+    chosen = ini.get_language(ini.read(path)) if path.is_file() else None
     recorded = (state or {}).get('lang')   # a fresh folder has no state
     return ini.playable(chosen or recorded or guilogic.default_game_language(guilogic.windows_ui_language()))
 
@@ -79,7 +79,7 @@ def main(argv=None):
     ap.add_argument('--update', type=Path, help='2.0.0 update NSP')
     ap.add_argument('--dlc', type=Path, nargs='*', help='add-on content NSPs (optional)')
     ap.add_argument('--keys', type=Path, help='prod.keys')
-    ap.add_argument('--lang', help='game language, a Switch language code (en-US, en-GB, ja, de, ru, ...), or auto')
+    ap.add_argument('--lang', help='game language, a Switch language code (en-US, en-GB, ja, de, ...), or auto')
     ap.add_argument('--dest', type=Path, required=True, help='install folder')
     ap.add_argument('--root', type=Path, help='release folder or repository (default: the folder above installer/)')
     ap.add_argument('--temp', type=Path, help='temp folder (default: temp/ of the release on Windows, .setup-temp in '
@@ -87,11 +87,11 @@ def main(argv=None):
     ap.add_argument('--verify', action='store_true', help='hash every kept file, also those this release made')
     ap.add_argument('--dlss', action='store_true', help="download NVIDIA's nvngx_dlss.dll (NVIDIA RTX SDK license) next "
                                                       'to the game, for upscaler = dlss')
-    ap.add_argument('--fsr4', action='store_true', help="with an AMD GPU: download AMD's FidelityFX libraries (MIT) "
-                                                      'next to the game for upscaler = fsr4; on Linux build fsr4up-vk '
-                                                      'from them')
-    ap.add_argument('--fsr4-any-gpu', action='store_true', help='--fsr4 whatever the GPU (a test: the library present '
-                                                              'on a GPU without FSR 4)')
+    ap.add_argument('--fsr4', action='store_true', help="Windows: download AMD's FidelityFX libraries (MIT) next to "
+                                                      'the game, for upscaler = fsr4 and fsr3; Linux, with an AMD GPU: '
+                                                      'build fsr4up-vk from them, for fsr4')
+    ap.add_argument('--fsr4-any-gpu', action='store_true', help='--fsr4 on Linux whatever the GPU (a test: the '
+                                                              'FSR 4 library present on a GPU without FSR 4)')
     ap.add_argument('--prepare-shaders', nargs='?', const='now', default='now',
                     choices=CHOICES,
                     help="the game's shaders: now (a minute or two; the default, as in the window), background (while "

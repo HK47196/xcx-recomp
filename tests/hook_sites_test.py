@@ -164,16 +164,18 @@ class HookSites(unittest.TestCase):
         mod = FakeModule(dev_warp)
         self.assertEqual(dev_warp.entry(mod, BASE + dev_warp.FRAME), 'rt_dev_warp_frame(c);')
         self.assertEqual(dev_warp.entry(mod, BASE + dev_warp.CONSOLE), 'rt_dev_console_command(c);')
+        self.assertEqual(dev_warp.entry(mod, BASE + dev_warp.LOAD_STEP), 'rt_dev_state_load(c);')
         self.assertEqual(dev_warp.entry(mod, BASE + dev_warp.CONSOLE + 4), '')
 
     def test_dev_warp_hooks_are_defined_and_the_console_line_is_a_test_line(self):
         """Each function the hooks call is defined in runtime/ (a typo would only fail at link time, in a full build), and
         the console's log line sits behind TEST_HOOKS_ON(), says the same thing a plan waits on, and has no game text."""
         text = (ROOT / 'runtime' / 'dev_warp.c').read_text(encoding='utf-8')
+        state = (ROOT / 'runtime' / 'dev_state.c').read_text(encoding='utf-8')   # the load step's hook
         header = (ROOT / 'runtime' / 'cpu.h').read_text(encoding='utf-8')
         for hook in dev_warp.HOOKS.values():
             name = re.match(r'(\w+)\(c\);', hook).group(1)
-            self.assertRegex(text, rf'(?m)^void {name}\(Cpu \*c\) \{{', name)
+            self.assertRegex(text + state, rf'(?m)^void {name}\(Cpu \*c\) \{{', name)
             self.assertIn(f'void {name}(Cpu *c);', header, name)
         body = text.split('void rt_dev_console_command(Cpu *c) {')[1].split('\n}\n')[0]
         self.assertRegex(body, r'^\s*if \(!TEST_HOOKS_ON\(\)\) return;')   # first: nothing else runs while the hooks are off
@@ -213,6 +215,11 @@ class HookSites(unittest.TestCase):
             session_test.validate_patches(table)
         self.assertIsNotNone(hook_checks.refusal([session_test.SESSION_TEST]))
         session_test.validate_patches(SimpleNamespace(sites={'main': {session_test.SESSION_TEST + 4: None}}))
+        # the same for "connected?"
+        with self.assertRaises(ValueError):
+            session_test.validate_patches(SimpleNamespace(sites={'main': {session_test.CONNECTED: None}}))
+        self.assertIn(f'{session_test.CONNECTED:#x}', hook_checks.refusal([session_test.CONNECTED]))
+        session_test.validate_patches(SimpleNamespace(sites={'main': {session_test.CONNECTED + 4: None}}))
 
     def test_coop_hooks(self):
         self.check(coop_hooks)

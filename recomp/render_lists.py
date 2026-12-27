@@ -22,9 +22,15 @@ entry hook skips the step while the manager is null, as those readers do.
 
 Entry hooks make the render job one step against the flip, the rule the game's own wait keeps once the worker has
 started: the flip waits while a job runs, a job waits while a flip runs. The job and the flip run their own bodies
-through rt_call so their hooks know when they are done. Two more hooks, on the open and the close, only serve the
-test keys (a delay inside a list, and a log line when a list closes in another slot than it opened in). Another
-build gets no hooks.
+through rt_call so their hooks know when they are done. Two more hooks, on the open and the close, serve the
+frees below and the test keys (a delay inside a list, and a log line when a list closes in another slot than it
+opened in). Another build gets no hooks.
+
+The recorders (main+0x2a0830 to main+0x2a27e0, one per state command) write into the open list when the caller is not
+the graphics thread and the byte main+0x26d4988 says that a list is open. Nothing checks that the caller is the job.
+main+0x2a1520 frees a graphics resource, and the game's main thread calls it when it drops a character's model
+(main+0x284e40, for each of its buffers): while the job has a list open, both threads then write at the same place of
+that list. Its entry hook keeps such a free while a list is open, and the job's close hook records it in that list.
 """
 
 BUILD = 'ec4ed46bbc4a9ebbe7ce0af7a4a8ebbc09e5724a'
@@ -34,10 +40,13 @@ JOB = 0x272004     # the render job: opens and closes the frame's five lists
 OPEN = 0x2a2a50    # opens list w0 in the current slot
 CLOSE = 0x2a2b60   # closes it: its size is the slot's write pointer minus the start the open stored
 FLIP = 0x2a3050    # replay slot = current slot, current slot = the other one, emptied
+FREE = 0x2a1520    # frees the graphics resource in the field at x0: recorded, or at once on the graphics thread
 MAP_OBJECTS = 0x28ac40   # the map objects' frame step: uses the manager the render thread makes, without a null check
 HOOKS = {JOB: 'if (rt_render_job(c)) return;', OPEN: 'rt_render_list_open(c);', CLOSE: 'rt_render_list_close(c);',
-         FLIP: 'if (rt_render_list_flip(c)) return;', MAP_OBJECTS: 'if (rt_map_objects_frame(c)) return;'}
-WORDS = {JOB: 0xa9be7bfd, OPEN: 0xa9bc7bfd, CLOSE: 0xa9bd7bfd, FLIP: 0xb000d5a8, MAP_OBJECTS: 0xd101c3ff}
+         FLIP: 'if (rt_render_list_flip(c)) return;', FREE: 'if (rt_render_list_free(c)) return;',
+         MAP_OBJECTS: 'if (rt_map_objects_frame(c)) return;'}
+WORDS = {JOB: 0xa9be7bfd, OPEN: 0xa9bc7bfd, CLOSE: 0xa9bd7bfd, FLIP: 0xb000d5a8, FREE: 0xa9be7bfd,
+         MAP_OBJECTS: 0xd101c3ff}
 
 
 def verified(mod):

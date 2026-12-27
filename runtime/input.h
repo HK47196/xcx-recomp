@@ -13,12 +13,26 @@ void input_block(int on);
 // The in-game menu (ui/menu.h): input_menu(1) when it opens (input_poll reports nothing, the cursor is released), (0) when
 // it closes (nothing until every button and stick direction is released). Independent of input_block.
 void input_menu(int open);
+// Two games on one computer (coop_couch.h): the controller this game uses from now on, and the other game's, as
+// pad_choice.h writes them; "" for mine goes back to the first one. Any thread, also before the first poll.
+void input_pad_choose(const char *mine, const char *other);
+int input_keys_off(void);   // 1 while this game was given a controller: the keyboard and mouse are the other game's
+int input_pad_here(void);   // 1 while this game has a controller open
+// Every connected controller at once, for the prompt that asks who plays with which (ui/menu.cpp). input_pads_done
+// lets go of them.
+typedef struct {
+    uint32_t dev;            // SDL's id: the same while it stays connected
+    int held, back;          // any button held; its Back, View or Minus button held
+    char name[64], choice[512];   // PAD_CHOICE_MAX (pad_choice.h)
+} InputPad;
+int input_pads_see(InputPad *out, int max);
+void input_pads_done(void);
 // The gamepad alone, for the menu: Switch button bits and the left stick (up +y). 0 without a connected gamepad.
 // Minus+Plus combo and the neutral pad while the menu is open (input_map.c, window-system free): *held is the caller's memory
 // of the combo, sticks are lx, ly, rx, ry. Returns 1 in the poll where the combo goes down (toggle the menu once).
 int input_menu_gate(int *held, int menu_open, uint64_t *buttons, int32_t sticks[4]);
 int input_overlay_gate(int *held, uint64_t *buttons);   // L3+R3: 1 in the poll both go down
-int input_overlay_f2(void);   // F2 steps the overlay as F10 does: 1 while no button is bound to F2
+int input_key_free(int key);   // 1 while no button is bound to that KEY_ id (input_map.h): the menu keys F2, F3, F5, F6 act
 // L+R+ZL+ZR held for INPUT_QUIT_HOLD_NS: 1 once in the poll the hold is complete (the Quit Game prompt). The caller
 // keeps *q, zeroed at first.
 #define INPUT_QUIT_HOLD_NS 1000000000ull
@@ -54,6 +68,16 @@ enum { INPUT_CAPTURE_NONE, INPUT_CAPTURE_KEY, INPUT_CAPTURE_PAD, INPUT_CAPTURE_C
 struct InputMap;   // input_map.h (not included here: swkbd_win.c has button names of its own)
 void input_map_snapshot(struct InputMap *m);
 int input_capture(int reset, int *id);
+// The Screenshot binding (B_SCREENSHOT). input_shot_key: 1 for a key bound to it, asked by the window layers at each key
+// press, so a tap shorter than a frame counts; takes no lock. input_shot_pressed: 1 in the first call that finds its
+// gamepad or mouse button down, and passes changed bindings on to input_shot_key. One caller, once a present (ui/menu.cpp),
+// so it works while the game reads no input.
+int input_shot_key(int key);
+int input_shot_pressed(void);
+// The key id (input_map.h) of a WM_KEYDOWN's or WM_SYSKEYDOWN's wParam and lParam (input_win.c) or of an SDL scancode
+// (input_sdl.c); 0 for none.
+int input_key_of_msg(uintptr_t wparam, intptr_t lparam);
+int input_key_of_scancode(int scancode);
 // The character on a punctuation key (KEY_MINUS..KEY_GRAVE) in the keyboard layout in use, 0 for another key.
 uint32_t input_key_char(int key);
 // F8, the flight recorder's key (no KEY_ id), held while the game window is in front.

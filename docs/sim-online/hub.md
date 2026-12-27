@@ -171,7 +171,7 @@ Whatever the hub accepts from a member counts as hearing from it; a dropped data
 channel closes a session by itself, so that a loss always ends in our outcome and not the game's.
 
 When any other member than the creator leaves, the rest are told and play on. When the creator leaves or is lost, the
-room ends: every member is told `END` and every later datagram is dropped. The game has no host migration, so the hub
+room ends (the add-on then makes the next one, [addon.md](addon.md), "The room starts again"): every member is told `END` and every later datagram is dropped. The game has no host migration, so the hub
 has none. A room starts again, as its next generation, by `coop_hub_open`; datagrams of the old generation are then
 dropped by the generation check.
 

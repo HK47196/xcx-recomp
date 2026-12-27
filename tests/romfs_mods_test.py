@@ -43,7 +43,7 @@ class RomfsModsTest(unittest.TestCase):
         stub = []
         if hooks:   # the part of main_table.c that gen.py writes for a build with the Mustache and Beard hooks
             table = tmp / 'main_table.c'
-            table.write_text('// main_table.c of a build lifted with --avatar-hair-hook, as gen.py writes it\n' +
+            table.write_text('// main_table.c of a build of the 2.0.0 main, as gen.py writes it\n' +
                              avatar_beard.TABLE_TEXT)
             stub.append(str(table))
         subprocess.run([clang(), '-std=gnu11', '-O1', '-Wall', f'-I{rt}', f'-I{rt / "platform"}', *stub,

@@ -37,8 +37,8 @@ Linux) unless it is a dev build itself, so renaming it back restores the release
 rest. Each build writes xcx-build.json beside the exe (and --install
 into the game folder): the commit, branch, changed and new source files, build time and the exe's SHA-256.
 
-There is no FidelityFX step: the library upscaler = fsr4 loads (installer/steps.py Ffx) is only in a game folder the
-setup made, where --install leaves it; for an exe elsewhere set XCX_FFX_LIB to it (docs/building.md).
+There is no FidelityFX step: the libraries upscaler = fsr4 and fsr3 load (installer/steps.py Ffx, Fsr3) are only in a
+game folder the setup made, where --install leaves them; for an exe elsewhere set XCX_FFX_LIB to one (docs/building.md).
 
 Stdlib only. The tools run with the checkout's tools/ and recomp/ first on sys.path, so a release's Python, whose
 ._pth names the release's own copies, runs this checkout's code.
@@ -210,17 +210,14 @@ class Lock:
         self.f.close()
 
 
-def lift(python, src, gen, logs, force, game=None, avatar_hair=False):
+def lift(python, src, gen, logs, force, game=None):
     """gen.py (and with a game folder, cheats.py first) into gen, unless the inputs and gen are what the last lift
-    recorded. avatar_hair adds gen.py --avatar-hair-hook, which the installer never passes. Returns the seconds it
-    took, or None when skipped."""
+    recorded. Returns the seconds it took, or None when skipped."""
     exefs = src / 'exefs' if game else src
     mods = game / 'mods' if game else None
     builtin = ROOT / 'tools' / 'data' / 'cheats'
     cheats = cheat_files(mods) if mods else []
     gen_opts = ['--mod-menu-hook'] if game else []   # installer/steps.py Lift: 2.0.0, the one version it builds
-    if avatar_hair:   # the character creator's hooks (docs/character-creator.md), for testing only
-        gen_opts.append('--avatar-hair-hook')
     # tools/cheats.py names each patch set after its mod folder, so the cheat files' paths count too
     key = digest('lift-2', lifter_versions(python), *gen_opts, ROOT / 'recomp', ROOT / 'tools' / 'check_content.py', exefs,
                  *([ROOT / 'tools' / 'cheats.py', builtin] if game else []),
@@ -351,8 +348,8 @@ def main():
                     help='x86-64 level (default x86-64-v3; x86-64-v2 for CPUs without AVX2)')
     ap.add_argument('--work', type=Path, help='with --game: the work folder (default build/dev/<folder name>-<hash>)')
     ap.add_argument('--avatar-hair-hook', action='store_true',
-                    help="lift with gen.py --avatar-hair-hook: the character creator's hooks (docs/character-creator.md), "
-                         'which release builds leave out')
+                    help="does nothing: every build has the character creator's hooks (docs/character-creator.md). Still "
+                         'accepted so that older commands work')
     args = ap.parse_args()
     if (args.install or args.work) and not args.game:
         ap.error('--install and --work need --game')
@@ -395,7 +392,7 @@ def main():
 
     with Lock(work):
         print('[1/3] lift')
-        t = lift(python, src, gen, logs, args.force_lift, game, args.avatar_hair_hook)
+        t = lift(python, src, gen, logs, args.force_lift, game)
         if t is None:
             print('  inputs and output unchanged, skipped')
         else:

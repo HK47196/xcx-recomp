@@ -67,6 +67,7 @@ static struct {
     PFN_Evaluate evaluate;
     PFN_Release release;
     int tried, loaded, available;
+    int foreign;   // the file that answered the core's load is not the one asked for
     NgxParam *params;   // the parameters of every feature creation and evaluation
 } N;
 
@@ -104,6 +105,20 @@ static int p_getp(const NgxParam *p, const char *n, void **v) { return NGX_OK(((
 // extensions can only be asked for at device creation, and loading the driver's NGX core on every NVIDIA machine would
 // cost start time and change the device for everyone else. Chosen while the game runs, dlss applies after a restart.
 
+// Whether got, the file the loader answered with, is another one than asked: the full path of the driver's core on
+// Windows, on Linux a bare name the loader looks up. A program that hooks the load (OptiScaler's winmm.dll) answers
+// with its own library.
+static int other_file(const char *asked, const char *got) {
+#ifdef _WIN32
+    uint64_t a[4], b[4];   // the same file may be spelled two ways
+    if (plat_file_identity(asked, a) && plat_file_identity(got, b)) return memcmp(a + 1, b + 1, 3 * sizeof *a) != 0;
+    return _stricmp(asked, got) != 0;
+#else
+    const char *sep = plat_last_sep(got);
+    return strcmp(sep ? sep + 1 : got, asked) != 0;
+#endif
+}
+
 static int core_load(void) {
     if (N.tried) return N.loaded;
     N.tried = 1;
@@ -131,6 +146,11 @@ static int core_load(void) {
     }
 #define FN(f, name) N.f = plat_lib_sym(N.core, name)
 #endif
+    // the file the handle belongs to, which is not the one asked for when another program answered the load
+    char got[PLAT_PATH_MAX];
+    if (!plat_lib_path(N.core, got, sizeof got)) snprintf(got, sizeof got, "%s", path);
+    N.foreign = other_file(path, got);
+    if (N.foreign) rt_log("dlss: asked for the NGX core %s, but %s answered", path, got);
     FN(init, "NVSDK_NGX_VULKAN_Init_Ext2");
     FN(req_ext, "NVSDK_NGX_VULKAN_RequiredExtensions");
     FN(caps, "NVSDK_NGX_VULKAN_GetCapabilityParameters");
@@ -141,11 +161,11 @@ static int core_load(void) {
     FN(release, "NVSDK_NGX_VULKAN_ReleaseFeature");
 #undef FN
     if (!N.init || !N.req_ext || !N.caps || !N.alloc_params || !N.create || !N.evaluate || !N.release) {
-        rt_log("dlss: the NGX core %s lacks Vulkan entry points: DLSS off", path);
+        rt_log("dlss: the NGX core %s lacks Vulkan entry points: DLSS off", got);
         return 0;
     }
     N.loaded = 1;
-    rt_log("dlss: NGX core %s", path);
+    rt_log("dlss: NGX core %s", got);
     return 1;
 }
 
@@ -254,6 +274,12 @@ static void dlss_init(void) {
 }
 
 static int dlss_available(void) { return N.available; }
+
+// Why DLSS is not running: no core to load, another program's file in its place, else what the log says.
+static UiTextId dlss_why_off(void) {
+    if (!N.core) return UI_MENU_UPSCALER_OFF_NGX;
+    return N.foreign ? UI_MENU_UPSCALER_OFF_FOREIGN : UI_MENU_UPSCALER_OFF_LOG;
+}
 
 // The model per mode, as NVIDIA recommends for DLSS 4.5 (310.x; NVSDK_NGX_DLSS_Hint_Render_Preset 11 K, 12 L, 13 M):
 // K for DLAA, Quality and Balanced, M for Performance, L for Ultra Performance. XCX_DLSS_PRESET=<a..m> takes one model
@@ -365,6 +391,7 @@ const VkUpscaler vk_upscaler_dlss = {
     .device_features = NULL,   // NGX asks for extensions only
     .init = dlss_init,
     .available = dlss_available,
+    .why_off = dlss_why_off,
     .create = dlss_create,
     .release = dlss_release,
     .evaluate = dlss_evaluate,

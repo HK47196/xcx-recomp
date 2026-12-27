@@ -33,10 +33,16 @@ CHANGELOG_DIR = ROOT / 'changelog'
 CHANGELOG_FILE = ROOT / 'CHANGELOG.md'
 NOTES_FILE = ROOT / 'release-notes.json'   # the release's "What's new" data; the packages carry it (Setup writes whats-new.json)
 
-# The release notes' sections, in their order. "Internal" (builds, tests, docs, developer tools) is gathered and
-# deleted like the rest; the release page gets it only inside an HTML comment, CHANGELOG.md under its own heading.
-AREAS = ['Crashes', 'Graphics', 'Frame rate and pacing', 'Game and menus', 'Mods', 'Setup and install', 'Internal']
-VISIBLE_AREAS = AREAS[:-1]
+# The release notes' sections, in their order. The hidden areas (changelog/README.md says what goes in each) are gathered
+# and deleted like the rest; the release page gets them in a collapsed list at the end, CHANGELOG.md under their own
+# headings, the game's windows not at all.
+VISIBLE_AREAS = ['Crashes', 'Graphics', 'Frame rate and pacing', 'Game and menus', 'Mods', 'Setup and install']
+HIDDEN_AREAS = ['Documentation', 'Internal']
+AREAS = VISIBLE_AREAS + HIDDEN_AREAS
+# The game's update window shows a release's notes down to this line (runtime/update_check.c, window_notes).
+WINDOW_END = '<!-- xcx: window end -->'
+CONTRIBUTORS_HINT = ('<!-- Write "## For contributors" here: three to six points from the list below (changelog/README.md, '
+                     '"For contributors"). Leave it out when there is nothing to say. -->')
 MAX_LINES = 2
 MAX_HIGHLIGHTS = 3   # a release's highlights: the What's new window shows a few, above the lines by area
 
@@ -46,6 +52,8 @@ META_LINE = re.compile(r'^(highlight|setting|picture):\s*(.*?)\s*$', re.IGNORECA
 SETTING_KEY = re.compile(r'^XCX_[A-Z0-9_]+$')
 PICTURE_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*\.(png|jpg|jpeg)$')
 TAIL = re.compile(r'\s*\(((?:#[0-9]+(?:, #[0-9]+)*)?(?:, )?(?:by [^()]+)?)\)$')
+# The closing brackets meant as number and credit, however they are written: each has a #number or starts with "by".
+LOOSE_TAIL = re.compile(r'(?:\s*\((?=[^()]*#[0-9]|[0-9, ]*by\b)[^()]*\))+\.?$', re.IGNORECASE)
 VERSION = re.compile(r'^[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.-]+)?$')
 CHANGELOG_HEADER = ('# Changelog\n\n'
                     'The release notes of each version, newest first. Built by `tools/gather_changelog.py`.\n')
@@ -53,6 +61,32 @@ CHANGELOG_HEADER = ('# Changelog\n\n'
 
 class EntryError(ValueError):
     pass
+
+
+def tail_problem(number, line):
+    """What is wrong with the end of a change line, or None. It ends "(#<number>, by <name>)", with the numbers of
+    what the pull request answers between the two if there are any. Without "by" it passes too: the maintainer's own
+    lines need no credit, and nothing here can tell whose line it is, nor (without the network) what another number
+    stands for."""
+    m = LOOSE_TAIL.search(line)
+    brackets = re.findall(r'\(([^()]*)\)', m.group()) if m else []
+    if len(brackets) == 1 and re.search(rf'\(#{number}(?:, #(?!{number}\b)[0-9]+)*(?:, by [^()#\s][^()#]*)?\)$', line):
+        return None
+    others, names = [], []
+    for inner in brackets:
+        before, _, by = re.sub(r'\bby\b', '\n', inner, count=1, flags=re.IGNORECASE).partition('\n')
+        others += re.findall(r'(?:#|^|, ?)([1-9][0-9]*)', before) + re.findall(r'#([1-9][0-9]*)', by)
+        names.append(re.sub(r'(?:,|\band\b)?\s*#[0-9]+', '', by).strip(' ,;'))
+    others = [n for n in dict.fromkeys(others) if n != str(number)]
+    ending = (f'({", ".join(f"#{n}" for n in [number, *others])}, '
+              f'by {", ".join(n for n in names if n) or "<GitHub name>"})')
+    if line.endswith(').'):
+        why = 'the brackets end the line, with no period after them'
+    else:
+        why = f'the line ends with the number in the file name, #{number}, then who built it'
+    keep = (f'; keep {", ".join(f"#{n}" for n in others)} only for a report, request or discussion this pull request '
+            'answers, never for a design issue') if others else ''
+    return f'{why}: "{ending}"{keep} (got "...{line[-40:]}")'
 
 
 def parse_entry(path):
@@ -89,13 +123,6 @@ def parse_full(path):
                 raise EntryError(f'{path.name}: "{key}:" twice')
             meta[key] = value
         elif line.startswith('- '):
-            if line.endswith(').'):
-                raise EntryError(f'{path.name}: the brackets end the line, with no full stop after them '
-                                 f'(got "...{line[-40:]}")')
-            tail = re.search(r'\(([^()]*)\)$', line)
-            if tail and re.search(r'\bby\b', tail.group(1)) and not TAIL.search(line):
-                raise EntryError(f'{path.name}: the closing bracket reads "({tail.group(1)})"; credits look like '
-                                 f'"(#12, by Name)" or "(by Name)"')
             lines.append(line)
         else:
             raise EntryError(f'{path.name}: each change is one line starting with "- " (got "{line[:40]}")')
@@ -111,14 +138,17 @@ def parse_full(path):
             raise EntryError(f'{path.name}: "highlight:" needs a title')
         if not meta.get('highlight'):
             raise EntryError(f'{path.name}: "setting:" and "picture:" go with a "highlight: <title>" line')
-        if area == 'Internal':
-            raise EntryError(f'{path.name}: an Internal change cannot be a highlight')
+        if area in HIDDEN_AREAS:
+            raise EntryError(f'{path.name}: {area} changes cannot be highlights')
         if meta.get('setting') and not SETTING_KEY.match(meta['setting']):
             raise EntryError(f'{path.name}: setting: takes a settings key like XCX_BLOOM (got "{meta["setting"]}")')
         if meta.get('picture') and not PICTURE_NAME.match(meta['picture']):
             raise EntryError(f'{path.name}: picture: takes a plain file name like bloom.png; the game reads PNG and JPEG '
                              f'(got "{meta["picture"]}")')
         highlight = {'title': meta['highlight'], 'setting': meta.get('setting', ''), 'picture': meta.get('picture', '')}
+    problems = [p for p in (tail_problem(int(m.group(1)), line) for line in lines) if p]
+    if problems:
+        raise EntryError('\n'.join(f'{path.name}: {p}' for p in problems))
     return int(m.group(1)), area, lines, highlight
 
 
@@ -198,8 +228,8 @@ def pick_problems(parsed, picks):
     for n in picks:
         if n not in areas:
             problems.append(f'#{n}: no changelog/{n}.md in this release')
-        elif areas[n] == 'Internal':
-            problems.append(f'#{n}: an Internal change cannot be a highlight')
+        elif areas[n] in HIDDEN_AREAS:
+            problems.append(f'#{n}: {areas[n]} changes cannot be highlights')
         elif n not in proposed:
             problems.append(f'#{n}: changelog/{n}.md proposes no highlight (add a "highlight: <title>" line)')
     return problems
@@ -220,7 +250,7 @@ def build_notes(version, parsed, picks=()):
     for pr, area, lines, hl in sorted(parsed, key=lambda e: e[0]):
         for line in lines:
             text, names = split_line(line)
-            if area != 'Internal':
+            if area in VISIBLE_AREAS:
                 by_area[area].append(text)
             for n in names:
                 if n.lower() not in seen:
@@ -235,19 +265,26 @@ def build_notes(version, parsed, picks=()):
             'contributors': people}
 
 
-def render(entries, internal='comment'):
+def render(entries, hidden='details', hint=True):
     """The release-note body: a bold heading per area in AREAS order, then that area's lines in PR order.
-    Internal lines go last: inside an HTML comment for the release page (internal='comment': the editor sees them,
-    the page doesn't), or under their own heading (internal='heading', for CHANGELOG.md)."""
+    The hidden areas go last. For the release page (hidden='details') they are one collapsed list below WINDOW_END, and a
+    reminder to write the contributors' section (hint) is above it, so the game's update window shows that section. An
+    empty line ends the list: GitHub shows a heading straight under </details> as plain text. For CHANGELOG.md
+    (hidden='heading') each has its own heading and the markers are left out."""
     by_area = {a: [] for a in AREAS}
     for _, area, lines in sorted(entries, key=lambda e: e[0]):
         by_area[area].extend(lines)
     blocks = [f'**{a}**\n' + '\n'.join(by_area[a]) for a in VISIBLE_AREAS if by_area[a]]
-    if by_area['Internal']:
-        if internal == 'heading':
-            blocks.append('**Internal**\n' + '\n'.join(by_area['Internal']))
-        else:
-            blocks.append('<!-- Internal, not for the release page:\n' + '\n'.join(by_area['Internal']) + '\n-->')
+    rest = [f'**{a}**\n' + '\n'.join(by_area[a]) for a in HIDDEN_AREAS if by_area[a]]
+    if hidden == 'heading':
+        blocks += rest
+    elif blocks or rest:
+        if rest and hint:
+            blocks.append(CONTRIBUTORS_HINT)
+        blocks.append(WINDOW_END)
+        if rest:
+            blocks += ['<details>\n<summary>All documentation and internal changes</summary>', *rest,
+                       '</details>\n']
     return '\n\n'.join(blocks) + '\n' if blocks else ''
 
 
@@ -319,7 +356,7 @@ def main(argv=None):
     if problems:
         print('--highlights:\n' + '\n'.join(problems), file=sys.stderr)
         return 1
-    body = render(entries)
+    body = render(entries, hint=not args.since)   # the contributors' section is for releases, not for test builds
     if not body:
         print('No changelog files to gather.', file=sys.stderr)
         return 1 if args.release else 0

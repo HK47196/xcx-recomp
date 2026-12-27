@@ -431,6 +431,11 @@ class StageTest(Bed):
         self.assertEqual(self.stage(), update.NEEDS_GAME)
         self.assertEqual(self.exe(), 'exe 0.2.0')
 
+    def test_the_stage_holds_a_library_the_player_put_there(self):   # the Fsr3 step sees it there and keeps it
+        (self.game / 'libffx_fsr3_vk.so').write_bytes(b'mine')
+        self.assertEqual(self.stage(), 0)
+        self.assertEqual((self.game / 'update' / 'staged' / 'libffx_fsr3_vk.so').read_bytes(), b'mine')
+
     def test_apply_staged_then_rollback_twice(self):
         self.assertEqual(self.stage(), 0)
         staged = self.game / 'update' / 'staged'
@@ -817,6 +822,93 @@ class SwapSafetyTest(Bed):
         # a live process's pid left in the file (a pid the system gave out again) means nothing without the lock
         (self.game / 'update' / update.LOCK).write_text(str(os.getpid()))
         self.assertEqual(self.apply(), 0)
+
+
+class DoneFileTest(Bed):
+    """recomplauncher.json's prepare.done file through the updater: there for a whole build, gone for any other."""
+
+    def setUp(self):
+        super().setUp()
+        self.staged = self.game / 'update' / 'staged'
+
+    def done(self):
+        return (self.game / state.DONE).is_file()
+
+    def stage_and_apply(self, rename=None):
+        self.assertEqual(self.cli('0.2.1', '--stage', str(self.staged), '--dest', str(self.game)), 0)
+        with mock.patch('installer.update.rename', rename or os.replace):
+            return self.cli('0.2.1', '--apply-staged', str(self.staged), '--dest', str(self.game))
+
+    def rollback(self):
+        return self.cli('0.2.1', '--rollback', '--dest', str(self.game))
+
+    def test_update_in_place(self):
+        self.assertTrue(self.done())
+        FAKE.game = 'g2'   # needs the game files: stops before any step changes the folder
+        self.assertEqual(self.cli('0.2.1', '--apply-update', '--dest', str(self.game)), update.NEEDS_GAME)
+        self.assertTrue(self.done())
+        FAKE.game, FAKE.fail = 'g1', 'compile'
+        self.assertEqual(self.cli('0.2.1', '--apply-update', '--dest', str(self.game)), update.FAILED)
+        self.assertFalse(self.done())
+        FAKE.fail = None
+        self.assertEqual(self.cli('0.2.1', '--apply-update', '--dest', str(self.game)), 0)
+        self.assertTrue(self.done())
+
+    def test_gone_during_a_swap_and_back_after_it_and_after_a_rollback(self):
+        seen = []
+
+        def watching(src, dst):
+            if Path(src).parent != self.game / 'update':   # the commit's folder renames: the build is in by then
+                seen.append(self.done())
+            os.replace(src, dst)
+
+        self.assertEqual(self.stage_and_apply(watching), 0)
+        self.assertEqual(set(seen), {False})
+        self.assertTrue(self.done())
+        seen.clear()
+        with mock.patch('installer.update.rename', watching):
+            self.assertEqual(self.rollback(), 0)
+        self.assertEqual(set(seen), {False})
+        self.assertTrue(self.done())
+
+    def test_rollback_to_a_build_made_before_the_done_file(self):
+        (self.game / state.DONE).unlink()
+        self.assertEqual(self.stage_and_apply(), 0)
+        self.assertTrue(self.done())
+        self.assertEqual(self.rollback(), 0)
+        self.assertEqual(self.exe(), 'exe 0.2.0')
+        self.assertTrue(self.done())
+
+    def test_back_after_an_undone_swap(self):
+        self.assertEqual(self.stage_and_apply(failing_replace(4)), update.FAILED)
+        self.assertEqual(self.exe(), 'exe 0.2.0')
+        self.assertTrue(self.done())
+
+    def test_gone_while_a_swap_is_stuck_and_back_once_it_is_undone(self):
+        self.assertEqual(self.stage_and_apply(failing_replace(4, undo_fail_at=(5,))), update.FAILED)
+        self.assertEqual(self.result()['error'], 'update.swap_stuck')
+        self.assertFalse(self.done())
+        self.assertEqual(self.rollback(), update.FAILED)   # undoes the swap, then finds nothing to roll back to
+        self.assertEqual(self.exe(), 'exe 0.2.0')
+        self.assertTrue(self.done())
+
+    def test_gone_after_a_crash_mid_swap_and_back_once_it_is_undone(self):
+        with self.assertRaises(Crash):
+            self.stage_and_apply(failing_replace(4, Crash))
+        self.assertFalse(self.done())
+        self.assertEqual(self.rollback(), update.FAILED)
+        self.assertTrue(self.done())
+
+    def test_there_when_only_the_previous_build_is_left_to_store(self):
+        def held(src, dst):
+            if Path(src).name == 'previous.part':
+                raise PermissionError('held')
+            os.replace(src, dst)
+
+        with mock.patch('installer.update.COMMIT_RETRY_SECONDS', 0):
+            self.assertEqual(self.stage_and_apply(held), 0)
+        self.assertEqual(update.read_json(self.game / 'update' / update.JOURNAL)['phase'], 'commit')
+        self.assertTrue(self.done())
 
 
 class FailuresTest(Bed):

@@ -1,0 +1,7 @@
+{
+  "name": "roster-party",
+  "about": "After chapter 10 with every member recruited and three of the new ones in the party",
+  "after": "10",
+  "members": ["all"],
+  "party": ["Nagi", "H.B.", "Hope"]
+}

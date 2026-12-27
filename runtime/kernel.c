@@ -17,6 +17,7 @@
 
 #include "cfg.h"
 #include "host.h"
+#include "kern_prio.h"
 #include "kernel.h"
 #include "platform/platform.h"
 #ifdef _WIN32
@@ -394,7 +395,8 @@ static void ap_init(void) {
 }
 
 // Horizon's priority inheritance: o counts at the priority of the best thread blocked on a guest mutex it owns (the
-// owner is read from the mutex word, so it follows hand-offs). Holding G.
+// owner is read from the mutex word, so it follows hand-offs). Holding G. One walk of the wait list per thread asked
+// about: the scheduling decisions use the table of kern_prio.h instead (boost_build), and this only when it overflows.
 static int eff_prio(const RtThread *o) {
     int p = o->prio;
     for (const RtThread *w = g_wait; w; w = w->next)
@@ -404,8 +406,20 @@ static int eff_prio(const RtThread *o) {
     return p;
 }
 
-// The priority the virtual cores go by: raw with XCX_ASYNC_PREEMPT=0, as before.
-static int prio_of(const RtThread *t) { return g_ap > 0 ? eff_prio(t) : t->prio; }
+// The priorities the virtual cores go by: raw with XCX_ASYNC_PREEMPT=0, as before. A decision that compares several
+// threads builds the inheritance table once (boost_build) and asks it for each one (prio_in), instead of walking the
+// wait list per thread (kern_prio.h). Holding G.
+static void boost_build(KernBoost *b) {
+    b->n = b->over = 0;
+    if (g_ap <= 0) return;
+    for (const RtThread *w = g_wait; w; w = w->next)
+        if (w->wkind == W_LOCK && w->waddr)
+            kern_boost_add_word(b, __atomic_load_n((const uint32_t *)(uintptr_t)w->waddr, __ATOMIC_RELAXED), w->prio);
+}
+static int prio_in(const KernBoost *b, const RtThread *t) {
+    if (g_ap <= 0) return t->prio;
+    return b->over ? eff_prio(t) : kern_boost_prio(b, t->handle, t->prio);
+}
 
 // TLR+0x100 disable_count, +0x102 interrupt_flag (any thread may read them; the flag is set from outside as the
 // kernel does).
@@ -805,9 +819,12 @@ static struct DgRel g_dg_rel;   // XCX_CORE_DIAG: the owner core_put is releasin
 static void core_grant(int c) {
     RtThread *b = NULL, **bp = NULL;
     int bpri = 0;
+    if (!g_core_wait) return;   // the most frequent case (every core release with no thread waiting): no table to build
+    KernBoost bt;
+    boost_build(&bt);
     for (RtThread **p = &g_core_wait; *p; p = &(*p)->cnext) {
         if (!core_allowed(*p, c)) continue;
-        int pr = prio_of(*p);
+        int pr = prio_in(&bt, *p);
         if (!b || pr < bpri || (pr == bpri && (*p)->cseq < b->cseq)) {
             b = *p;
             bp = p;
@@ -850,9 +867,12 @@ static void core_put(RtThread *t) {
 
 // Whether a waiter better than t may run on core c.
 static int core_better_waiter(const RtThread *t, int c) {
-    int tp = prio_of(t);
+    if (!g_core_wait) return 0;
+    KernBoost bt;
+    boost_build(&bt);
+    int tp = prio_in(&bt, t);
     for (const RtThread *w = g_core_wait; w; w = w->cnext)
-        if (core_allowed(w, c) && prio_of(w) < tp) return 1;
+        if (core_allowed(w, c) && prio_in(&bt, w) < tp) return 1;
     return 0;
 }
 
@@ -863,9 +883,11 @@ static int core_better_waiter(const RtThread *t, int c) {
 static void core_kick(void) {
     RtThread *w[64];
     int wp[64], op[NCORE], n = 0, claimed = 0;
-    for (int i = 0; i < NCORE; i++) op[i] = g_core_owner[i] ? prio_of(g_core_owner[i]) : 0;
+    KernBoost bt;
+    boost_build(&bt);
+    for (int i = 0; i < NCORE; i++) op[i] = g_core_owner[i] ? prio_in(&bt, g_core_owner[i]) : 0;
     for (RtThread *p = g_core_wait; p && n < 64; p = p->cnext) {
-        int i = n++, pp = prio_of(p);
+        int i = n++, pp = prio_in(&bt, p);
         for (; i > 0 && (wp[i - 1] > pp || (wp[i - 1] == pp && w[i - 1]->cseq > p->cseq)); i--) {
             w[i] = w[i - 1];
             wp[i] = wp[i - 1];
@@ -1803,9 +1825,13 @@ int kern_svc(Cpu *c, uint32_t imm) {
         // Yield: hand the core to a waiting thread of equal or better priority.
         lock();
         int give = 0;
-        int tp = prio_of(t);
-        for (RtThread *w = g_core_wait; w && !give; w = w->cnext)
-            give = t->cur_core >= 0 && core_allowed(w, t->cur_core) && prio_of(w) <= tp;
+        if (g_core_wait) {
+            KernBoost bt;
+            boost_build(&bt);
+            int tp = prio_in(&bt, t);
+            for (RtThread *w = g_core_wait; w && !give; w = w->cnext)
+                give = t->cur_core >= 0 && core_allowed(w, t->cur_core) && prio_in(&bt, w) <= tp;
+        }
         if (give) {
             core_put(t);
             core_take(t);

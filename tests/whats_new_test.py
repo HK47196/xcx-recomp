@@ -23,10 +23,11 @@ from installer import whats_new  # noqa: E402
 
 FRAGMENTS = {
     '261.md': 'area: Graphics\nhighlight: Bloom\nsetting: XCX_BLOOM\npicture: bloom.png\n'
-              '- A Bloom setting on the Graphics tab (#261, by TechnoOerba)\n- Bloom follows the sun (by WarpedEdge)\n',
+              '- A Bloom setting on the Graphics tab (#261, by TechnoOerba)\n- Bloom follows the sun (#261, by WarpedEdge)\n',
     '204.md': 'area: Game and menus\n- 30 manual save slots as pages (#204, by WarpedEdge)\n',
-    '300.md': 'area: Crashes\n- Crash after landing (#232)\n',
-    '301.md': 'area: Internal\n- Faster tests (by Helper)\n',
+    '300.md': 'area: Crashes\n- Crash after landing (#300, #232)\n',
+    '301.md': 'area: Internal\n- Faster tests (#301, by Helper)\n',
+    '305.md': 'area: Documentation\n- A page about fog (#305, by Writer)\n',
     '302.md': 'area: Mods\nhighlight: Mod folders\n- Mods load from subfolders (#302, by technooerba, Fainted93)\n',
 }
 
@@ -109,8 +110,8 @@ class NotesTest(unittest.TestCase):
 
     def test_bad_picks_are_refused_before_anything_is_written(self):
         cases = {'204': 'proposes no highlight', '999': 'no changelog/999.md', '301': 'Internal',
-                 '261,261': 'distinct', 'x': 'distinct', '': 'distinct', '0': 'distinct', '261,,302': 'distinct',
-                 '1_0': 'distinct'}
+                 '305': 'Documentation', '261,261': 'distinct', 'x': 'distinct', '': 'distinct', '0': 'distinct',
+                 '261,,302': 'distinct', '1_0': 'distinct'}
         for picks, why in cases.items():
             with Release(FRAGMENTS) as r, self.subTest(picks=picks):
                 err = io.StringIO()
@@ -125,7 +126,7 @@ class NotesTest(unittest.TestCase):
                 self.assertEqual(len(list(r.dir.glob('*.md'))), len(FRAGMENTS))
 
     def test_more_than_three_picks_are_refused(self):
-        files = dict(FRAGMENTS, **{f'{n}.md': f'area: Graphics\nhighlight: T{n}\n- Change {n}\n' for n in (310, 311)})
+        files = dict(FRAGMENTS, **{f'{n}.md': f'area: Graphics\nhighlight: T{n}\n- Change {n} (#{n})\n' for n in (310, 311)})
         with Release(files) as r:
             err = io.StringIO()
             self.assertEqual(r.release(highlights='261,302,310,311', out=err), 1)
@@ -162,14 +163,17 @@ class NotesTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 gc.main(['--dir', str(r.dir), '--highlights', '261'])
 
-    def test_contributors_once_in_order_and_internal_stays_out_of_sections(self):
+    def test_contributors_once_in_order_and_hidden_areas_stay_out_of_sections(self):
         with Release(FRAGMENTS) as r:
             r.release()
             notes = json.loads(r.notes.read_text(encoding='utf-8'))
-        # PR order: 204 WarpedEdge, 261 TechnoOerba (WarpedEdge again), 301 Helper, 302 technooerba (same person), Fainted93
-        self.assertEqual(notes['contributors'], ['WarpedEdge', 'TechnoOerba', 'Helper', 'Fainted93'])
-        self.assertNotIn('Internal', [s['name'] for s in notes['sections']])
-        self.assertFalse(any('Faster tests' in line for s in notes['sections'] for line in s['lines']))
+        # PR order: 204 WarpedEdge, 261 TechnoOerba (WarpedEdge again), 301 Helper, 302 technooerba (same person),
+        # Fainted93, 305 Writer
+        self.assertEqual(notes['contributors'], ['WarpedEdge', 'TechnoOerba', 'Helper', 'Fainted93', 'Writer'])
+        self.assertEqual([s['name'] for s in notes['sections']], ['Crashes', 'Graphics', 'Game and menus', 'Mods'])
+        shown = '\n'.join(line for s in notes['sections'] for line in s['lines'])
+        self.assertNotIn('Faster tests', shown)
+        self.assertNotIn('about fog', shown)
 
     def test_no_fragments_no_notes_no_file(self):
         with Release({}) as r:
@@ -179,7 +183,7 @@ class NotesTest(unittest.TestCase):
             self.assertFalse((r.base / 'game' / 'whats-new.json').exists())
 
     def test_only_internal_fragments_give_empty_lists(self):
-        with Release({'5.md': 'area: Internal\n- Docs (by Helper)\n'}) as r:
+        with Release({'5.md': 'area: Internal\n- Docs (#5, by Helper)\n'}) as r:
             r.release()
             r.install()
             got = json.loads((r.base / 'game' / 'whats-new.json').read_text(encoding='utf-8'))
@@ -221,9 +225,12 @@ class NotesTest(unittest.TestCase):
                     code = gc.main(['--check', '--dir', str(r.dir)])
                 self.assertEqual(code, 1)
                 self.assertIn(why, err.getvalue())
-        with Release({'9.md': 'area: Internal\nhighlight: T\n- x\n'}) as r:
-            with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
-                self.assertEqual(gc.main(['--check', '--dir', str(r.dir)]), 1)
+        for area in gc.HIDDEN_AREAS:
+            with Release({'9.md': f'area: {area}\nhighlight: T\n- x (#9)\n'}) as r, self.subTest(area=area):
+                err = io.StringIO()
+                with redirect_stderr(err), redirect_stdout(io.StringIO()):
+                    self.assertEqual(gc.main(['--check', '--dir', str(r.dir)]), 1)
+                self.assertIn(f'{area} changes cannot be highlights', err.getvalue())
 
     def test_prerelease_notes_match_only_their_own_package(self):
         with Release(FRAGMENTS) as r:
@@ -265,7 +272,7 @@ class NotesTest(unittest.TestCase):
 
     def test_bare_highlight_and_a_credit_without_its_comma_are_refused(self):
         cases = {'area: Graphics\nhighlight:\n- x\n': 'needs a title',
-                 'area: Graphics\n- Thing (#12 by A)\n': 'credits look like'}
+                 'area: Graphics\n- Thing (#9 by A)\n': '"(#9, by A)"'}
         for body, why in cases.items():
             with Release({'9.md': body}) as r, self.subTest(body=body):
                 err = io.StringIO()

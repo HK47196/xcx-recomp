@@ -33,6 +33,7 @@
 #include "appendage_glyph.h"
 #include "vk_exec.h"
 #include "vk_upscale.h"
+#include "water.h"
 #include "platform/platform.h"
 
 #define MAX_BINDINGS 128
@@ -1453,6 +1454,8 @@ static VkDescriptorSet alloc_set(VkExec *ex, VkDescriptorSetLayout layout) {
     return VK_NULL_HANDLE;
 }
 
+_Static_assert(WATER_SUPPORT_OFFSET == SUPPORT_MAX, "the water shaders' fields follow the support buffer");
+static const float *water_in;   // the draw being built has reflecting water: its fields (water.h), else NULL
 static uint8_t sup_last[SUPPORT_MAX];   // the last support buffer's contents, while B.sup_valid
 static uint32_t support_bytes(void) { return grass_bend_on() ? SUPPORT_MAX : SUPPORT_BASE; }   // the same all run
 
@@ -1743,7 +1746,17 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
         if (n_sets == 2 && i == lo[1]) d0[1] = nd;
         VkDescSlot *o = &d[nd];
         int st = nvn_stage_of(b->stage), kind = 0;   // kind: 0 buffer, 1 image, 2 texel buffer view
-        if (b->kind == VK_PIPE_SUPPORT) {
+        if (b->kind == VK_PIPE_SUPPORT && water_in && (b->stages & VK_SHADER_STAGE_FRAGMENT_BIT)) {
+            // a buffer of its own: the draws after it keep theirs
+            float in[3];
+            VkDeviceSize so;
+            support_in(ex, in);
+            uint8_t tmp[WATER_SUPPORT_END] = {0};
+            support_fill(tmp, in[0], in[1], in[2]);
+            memcpy(tmp + WATER_SUPPORT_OFFSET, water_in, WATER_FLOATS * sizeof *water_in);
+            memcpy(scratch(ex, sizeof tmp, &o->buffer.buffer, &so), tmp, sizeof tmp);
+            o->buffer.offset = so, o->buffer.range = WATER_SUPPORT_END;
+        } else if (b->kind == VK_PIPE_SUPPORT) {
             float in[3];
             support_in(ex, in);
             if (!B.sup_valid || memcmp(in, B.sup_in, sizeof in)) {   // support_fill reads only these
@@ -1784,6 +1797,7 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
                     VkImage im = VK_NULL_HANDLE;
                     tex_info(ex, r, h, img, r->separate, &o[k].image, &im);
                     if (vk_ao_swap_image && im == vk_ao_swap_image && !img) vk_ao_swap(&o[k].image);   // Strong (vk_ao.c)
+                    if (slot == GFX_SLOT_WATER_HIST) vk_water_hist_swap(&o[k].image);
                     o[k].w[2] = (uint32_t)o[k].image.imageLayout;   // zero the tail padding
                 }
                 vk_texture_unlock();
@@ -2141,8 +2155,8 @@ int vk_exec_guest_hash(const prog_t *p, int nvn_stage, uint64_t *h, uint32_t *le
 //   that adds it to the scene).
 // The one rule for whether the Effects rows apply on this game build: only the 2.0.0 update was checked, and a build
 // with any of its world-detail sites is taken for it. The menu grays the rows by it; the draws above also need their
-// programs' hashes, which another build would not match, but the depth of field finds its draws by their targets, so
-// vk_bokeh.c read_setting asks this too.
+// programs' hashes, which another build would not match, but the depth of field finds its draws by their targets and the
+// water reflections by the shaders' structure, so vk_bokeh.c read_setting and vk_water_hist.c vk_water_on ask this too.
 int rt_effects_available(void) { return rt_grass_available() || rt_crowd_available() || rt_objlod_available(); }
 
 #define FX_AO_VS 0xabbcb083bd1f3d5full        // the full-screen vertex shader of the occlusion and its blurs
@@ -2354,6 +2368,27 @@ static int light_copy(VkExec *ex, float scale, VkDescriptorBufferInfo *out) {
     return 1;
 }
 
+// The pipeline of state s when it is built already: from the memo tables, else asked for without waiting.
+static int pipe_ready(const VkPipeState *s) {
+    if (pipe_memo_on()) {
+        if (PM.valid && !memcmp(&PM.s, s, sizeof *s)) return 1;
+        const uint32_t i = pmt_idx(s);
+        if (PMT[i].valid && !memcmp(&PMT[i].s, s, sizeof *s)) return 1;
+    }
+    const VkPipeInfo *info = NULL;
+    return vk_pipeline_graphics_async(s, &info, NULL, 0) && info;
+}
+
+// Water reflections (water.c): the fields of a draw whose shader has the version with reflections. 0: no camera.
+static int water_draw_fields(const VkExec *ex, float o[WATER_FLOATS]) {
+    const p_bind_buf *b = &ex->ubo[0][0];   // the vertex camera block (c3), read as vk_bokeh.c vk_bokeh_draw does
+    if (!b->addr || b->size != 0x300) return 0;
+    const float *f = (const float *)vk_usnap_bytes(b->addr, 0x300);
+    VkMemSpan ms;
+    if (!f && vk_mem_resolve(b->addr, 0x300, &ms)) f = (const float *)(uintptr_t)b->addr;
+    return f && vk_water_fields(f, o);
+}
+
 // Pass, shaders, pipeline, fixed state and resources for a draw. 0: the draw is skipped.
 // inst and ind only go to the frame dump: the draw's instance count (direct draws), and an indirect draw's argument
 // address (0 for a direct draw).
@@ -2446,6 +2481,15 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart, uint32
     s.depth_minus_w = (uint8_t)(nvn_depth_minus_w() != 0);
     s.y_flip = 1;
     s.prim_restart = (uint8_t)(restart != 0);
+    // Reflecting water, while the row has its kind on: the rewritten shader, once its pipeline is built; the game's until then.
+    float water[WATER_FLOATS];
+    const int refl = has_fs ? vk_water_on() : 0;
+    const GfxShader *wfs = refl ? gfx_shader_water(fs, refl > 1) : NULL;
+    if (wfs && !water_draw_fields(ex, water)) wfs = NULL;
+    if (wfs) {
+        s.fs = wfs;
+        if (!pipe_ready(&s)) s.fs = fs, wfs = NULL;
+    }
     const VkPipeInfo *info = NULL;
     int pending;
     // A draw of at most 6 vertices over half the render area or more (a full-screen triangle or quad, a tile) waits for
@@ -2536,7 +2580,9 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart, uint32
         mo_ovr[NVN_STAGE_FS][3] = fx_info;
         mo_ovr_on = 1, B.res_valid = 0;
     }
+    if (wfs) water_in = water, B.res_valid = 0;   // its fields and picture change every frame: always built in full
     bind_resources(ex, info);
+    water_in = NULL;
     if (fx_ovr) mo_ovr_on = 0, B.res_valid = 0;   // off again: the entries are unused until the next override sets them
     if ((fbl & ex->fb_dirty) || fb_war) feedback_barrier(ex);
     feedback_written(ex, &s, fb_reads);
@@ -3111,15 +3157,14 @@ static void mo_emit(VkCommandBuffer cb, const MoDraw *list, int count) {
     }
 }
 
-static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSize ib_off, uint64_t t0);
+static int mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSize ib_off, uint64_t t0);
 static void mvobj_draw(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSize ib_off) {
     if (MO.failed || !vk_mvprev_on() || !B.st_valid) return;
     static int timed = -1;
     if (timed < 0) timed = rt_knob("MVOBJ_TIMES", "0");   // XCX_MVOBJ_TIMES=1: the summary's times (the clock reads cost)
-    if (!timed) return mvobj_draw_(ex, d, ib, ib_off, 0);
+    if (!timed) { mvobj_draw_(ex, d, ib, ib_off, 0); return; }
     uint64_t t0 = kern_now_ns();
-    mvobj_draw_(ex, d, ib, ib_off, t0);
-    MO.ns_check += kern_now_ns() - t0;
+    if (!mvobj_draw_(ex, d, ib, ib_off, t0)) MO.ns_check += kern_now_ns() - t0;
 }
 
 // XCX_MVOBJ_BANKS=1 (test): for scene draws, the words of each other uniform bank (c3, c6, c8-c16) that changed
@@ -3242,18 +3287,18 @@ static int mo_prev_cached(int index, const p_bind_buf *u, VkDescriptorBufferInfo
     return r;
 }
 
-static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSize ib_off, uint64_t t0) {
+static int mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSize ib_off, uint64_t t0) {
     mvobj_banks(ex);
     const VkExecTarget *z = &ex->depth;
-    if (!vk_upscale_scene_draw(ex) || B.st.samples > 1 || B.st.raster_discard) return;
+    if (!vk_upscale_scene_draw(ex) || B.st.samples > 1 || B.st.raster_discard) return 0;
     // solid geometry only, which tests and writes the scene depth: effects, particles and screen quads write none, and
     // drawn again they would put their motion on the surfaces behind them (DLSS takes those from the surface)
-    if (!B.st.ds.dt || !B.st.ds.dw) return;
+    if (!B.st.ds.dt || !B.st.ds.dw) return 0;
     // a vertex shader that reads a user bank besides the camera's (c4) may move on its own
     const GfxShaderRes *ur;
     int nu = gfx_shader_resources(B.st.vs, GFX_RES_UBO, &ur), reads = 0;
     for (int i = 0; i < nu; i++) reads |= ur[i].slot >= 3 && ur[i].slot <= 16 && ur[i].slot != 4;
-    if (!reads) return;
+    if (!reads) return 0;
     MO.cand++;
     uint64_t tp = t0 ? kern_now_ns() : 0;
     if (t0) MO.ns_part[0] += tp - t0, MO.n_part[0]++;
@@ -3272,7 +3317,7 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
         sf_mvprev = 0;
         if (!v || pending) {
             MO.building++;
-            return;
+            return 0;
         }
         GfxShaderIo io[32];
         uint32_t extra = gfx_shader_outputs(v, io) & ~gfx_shader_outputs(B.st.vs, io);
@@ -3284,7 +3329,7 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
     uint32_t banks = vmemo[vi].banks;
     if (!banks || !(banks & ~(1u << MO_CAM))) {
         MO.no_out++;
-        return;
+        return 0;
     }
     // a position without the scene camera (c4) has a view of its own (c8 c9 c10 [c13]: its c8 is at a new address every
     // frame, last frame's is never found): drawn again it would get this frame's view and no camera motion
@@ -3293,7 +3338,7 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
     if (noc4 < 0) noc4 = rt_knob("MVOBJ_NOC4", "0");   // XCX_MVOBJ_NOC4=1 (test): drawn again all the same
     if (!(banks >> MO_CAM & 1) && !noc4) {
         MO.no_out++;
-        return;
+        return 0;
     }
     // only positions that read an object's own blocks: bones (c5), place (c7) or c6. The rest (terrain and grass: c14
     // c15 c16, with or without c9) measured no better than the camera's motion (XCX_MV_CHECK, turning, those draws
@@ -3315,12 +3360,12 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
         }
         if (inst) {
             MO.no_out++;
-            return;
+            return 0;
         }
     }
     if (!all && !(banks & (MO_OBJ | MO_SB))) {
         MO.no_out++;
-        return;
+        return 0;
     }
     // XCX_MVOBJ_ONLY=<hex bank mask> (test): only draws whose position reads no bank outside the mask (bit n: cn)
     static long only = -2;
@@ -3328,20 +3373,20 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
         const char *e = cfg_get("XCX_MVOBJ_ONLY");
         only = e && *e ? strtol(e, NULL, 16) : -1;
     }
-    if (only >= 0 && banks & ~(uint32_t)only & ~(1u << MO_CAM)) return;
+    if (only >= 0 && banks & ~(uint32_t)only & ~(1u << MO_CAM)) return 0;
     static long exact = -2;   // XCX_MVOBJ_EXACT=<hex bank mask> (test): only draws with exactly these position banks
     if (exact == -2) {
         const char *e = cfg_get("XCX_MVOBJ_EXACT");
         exact = e && *e ? strtol(e, NULL, 16) : -1;
     }
-    if (exact >= 0 && banks != (uint32_t)exact) return;
+    if (exact >= 0 && banks != (uint32_t)exact) return 0;
     mo_mask_note(banks, B.st.vs);
     // last frame's camera and blocks; held still when none of the position's blocks changed (most of the scenery)
     VkDescriptorBufferInfo cam, prevb[17];
     float jit[2];
     if (!vk_upscale_prev_camera(&cam, jit)) {
         MO.nodata++, MO.why[0]++;
-        return;
+        return 0;
     }
     static struct { uint64_t frame, key; int moving; VkDescriptorBufferInfo b[17]; uint32_t have; } memo[8192];
     uint64_t key = banks;
@@ -3352,7 +3397,8 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
     if (memo[mi].frame == frame && memo[mi].key == key) {
         if (!memo[mi].moving) {
             if (t0) MO.ns_still += kern_now_ns() - tp;
-            return (void)MO.still++;
+            MO.still++;
+            return 0;
         }
         memcpy(prevb, memo[mi].b, sizeof prevb), have = memo[mi].have;
     } else {
@@ -3370,7 +3416,8 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
         memcpy(memo[mi].b, prevb, sizeof prevb), memo[mi].have = have;
         if (!moving) {
             if (t0) MO.ns_still += kern_now_ns() - tp;
-            return (void)MO.still++;
+            MO.still++;
+            return 0;
         }
     }
     if (t0) MO.ns_part[1] += kern_now_ns() - tp, MO.n_part[1]++, tp = kern_now_ns();
@@ -3379,12 +3426,12 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
     const GfxShaderRes *r;
     if (gfx_shader_resources(vs, GFX_RES_IMG, &r)) {
         MO.storage++;
-        return;
+        return 0;
     }
     const GfxShader *fs = mo_fs(31 - __builtin_clz(extra));
     if (!fs) {
         MO.no_fs++;
-        return;
+        return 0;
     }
     VkPipeState ms = B.st;
     ms.vs = vs, ms.fs = fs, ms.feedback = 0;
@@ -3426,19 +3473,21 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
     if (pmemo[pi].used && !memcmp(&pmemo[pi].st, &ms, sizeof ms)) {
         info = pmemo[pi].info;
         pipe = __atomic_load_n(&info->pipeline, __ATOMIC_ACQUIRE);   // its optimised build once swapped in
-        if (!pipe) return;
+        if (!pipe) return 0;
     } else {
         pipe = vk_pipeline_graphics_async(&ms, &info, &pending, 0);
         if (pending || !pipe || !info) {
             MO.building += pending != 0;
-            return;
+            return 0;
         }
         pmemo[pi].st = ms, pmemo[pi].p = pipe, pmemo[pi].info = info, pmemo[pi].used = 1;
     }
     plast = (int)pi;
-    uint64_t t1 = kern_now_ns();
-    if (t0) MO.ns_part[2] += t1 - tp, MO.n_part[2]++;
-    if (t0) MO.ns_check -= t1 - t0;   // counted as recording below
+    uint64_t t1 = t0 ? kern_now_ns() : 0;
+    if (t0) {
+        MO.ns_part[2] += t1 - tp, MO.n_part[2]++;
+        MO.ns_check += t1 - t0;
+    }
     // into the frame's list, past the primary's binding caches (mo_desc); mo_emit records it
     MQ.d = mo_grow(MQ.d, &MQ.cap, MQ.n + 1, sizeof *MQ.d);
     MoDraw *q = &MQ.d[MQ.n];
@@ -3457,13 +3506,17 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
         mo_ovr[NVN_STAGE_VS][bk + 15] = bk == MO_CAM ? (camcur ? ubo_info(ex, NVN_STAGE_VS, bk) : cam)
                                       : have >> bk & 1 ? prevb[bk] : ubo_info(ex, NVN_STAGE_VS, bk);
     mo_ovr[NVN_STAGE_FS][3] = MQ.par;
-    if (banks & MO_SB && !sl_reader(ex)) return;   // without the model's palettes: the camera's motion
+    if (banks & MO_SB && !sl_reader(ex)) {   // without the model's palettes: the camera's motion
+        if (t0) MO.ns_check += kern_now_ns() - t1;
+        return 1;
+    }
     mo_ovr_on = 1, slo.on = (banks & MO_SB) != 0;
     int bound = mo_desc(ex, info, q);
     mo_ovr_on = 0, slo.on = 0;
     if (!bound) {
         MO.storage++;
-        return;
+        if (t0) MO.ns_check += kern_now_ns() - t1;
+        return 1;
     }
     q->pipe = pipe, q->info = info;
     if (!MQ.nst || memcmp(&MQ.st[MQ.nst - 1], &ms, sizeof ms)) {
@@ -3487,6 +3540,7 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
             break;
         }
     if (t0) MO.ns_rec += kern_now_ns() - t1, MO.n_rec++;
+    return 1;
 }
 
 int vk_mvobj_execute(VkExec *ex, uint64_t cam, VkImageView mv, VkImageView depth, VkFormat depth_fmt, uint32_t w,

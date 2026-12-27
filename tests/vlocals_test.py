@@ -10,6 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'recomp'))
+import avatar_hair  # noqa: E402
 import vlocals  # noqa: E402
 
 HEAD = 'void f_7000001000(Cpu *c_) { Cpu *const c = rt_cpu_rebase(c_);'
@@ -106,6 +107,13 @@ class Rewrite(unittest.TestCase):
         out, stats = rw('\n    c->v[1] = c->v[2];\n    some_hook(c->x[0], c->x[1]);\n    return;')
         self.assertEqual(stats['v_hook_functions'], 0)
         self.assertEqual(mask(out), (1 << 1) | (1 << 2))
+
+    def test_the_per_bone_hair_hook_keeps_the_loop_in_locals(self):
+        # it runs for every bone of every skinned model, mod or not: passing the Cpu there would slow every scene
+        out, stats = rw(f'\n    c->v[1] = c->v[2];\n    {avatar_hair.AFTER[avatar_hair.IBIND]}\n    return;')
+        self.assertEqual(stats['v_hook_functions'], 0)
+        self.assertEqual(mask(out), sum(1 << n for n in (1, 2, 3, 4, 6)))
+        self.assertNotIn('c->v[', out.split('avatar_hair_binds', 1)[1])
 
     def test_inline_asm_keeps_registers_in_cpu(self):
         # recomp/lifter.py emit_asm_batch loads and stores the V registers it names in c->v itself (the first form);

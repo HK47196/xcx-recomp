@@ -311,6 +311,14 @@ int main(void) {
         CHECK(ask(edge[i].ctl) == edge[i].answer, "a holder %s: answered %d", edge[i].what, ask(edge[i].ctl));
     }
 
+    // the equipment screen's preview: an answer of its own, not counted as the player's
+    now_ns += 2000 * MS;
+    uint64_t preview = BASE + 41 * MIB + 0x810;
+    holder(BASE + 41 * MIB + 0x9000, preview, request("uiavatar11831592960", VTBL));
+    int kept_players = (int)player_model_counts().players, answer = ask(preview);
+    CHECK(answer == PLAYER_MODEL_PREVIEW, "the equipment screen's preview: answered %d", answer);
+    CHECK((int)player_model_counts().players == kept_players, "the equipment screen's preview was counted as the player's");
+
     printf("%s player_model: %d failures\n", failures ? "FAIL" : "ok", failures);
     return failures != 0;
 }

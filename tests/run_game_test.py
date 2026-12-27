@@ -391,5 +391,48 @@ class EmptyRunFolder(unittest.TestCase):
         self.assertEqual((self.out / 'xcx.log').read_text(encoding='utf-8'), 'log')
 
 
+class RunSound(unittest.TestCase):
+    """The volume the game is started with: main() up to the start of the game, which is refused here."""
+
+    def volume(self, *args):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            exe_dir = fake_exe_dir(base)
+            (base / 'plan.txt').write_text('wait 1\n', encoding='utf-8')
+            (base / 'profile').mkdir()
+            argv = ['run_game.py', str(exe_dir), '--plan', str(base / 'plan.txt'), '--out', str(base / 'out'),
+                    '--profile', str(base / 'profile'), *args]
+            held = []   # the locks, closed before the temporary folder goes (Windows can't remove an open file)
+
+            def keep(take):
+                def taken(*a):
+                    held.append(take(*a))
+                    return held[-1]
+                return taken
+
+            environ = {k: v for k, v in os.environ.items() if k != 'XCX_VOLUME'}
+            try:
+                with mock.patch.object(rg, 'SLOTS', base / 'slots'), mock.patch.object(sys, 'argv', argv), \
+                        mock.patch.object(rg, 'take_run_lock', keep(rg.take_run_lock)), \
+                        mock.patch.object(rg, 'take_slot', keep(rg.take_slot)), \
+                        mock.patch.object(rg, 'others', lambda: ''), mock.patch.dict(os.environ, environ, clear=True), \
+                        mock.patch.object(rg.subprocess, 'Popen', side_effect=OSError('no game here')) as start:
+                    with self.assertRaisesRegex(OSError, 'no game here'):
+                        rg.main()
+            finally:
+                for f in held:
+                    f.close()
+            return start.call_args.kwargs['env'].get('XCX_VOLUME')
+
+    def test_a_background_run_is_muted(self):
+        self.assertEqual(self.volume(), '0')
+
+    def test_env_gives_a_background_run_sound(self):
+        self.assertEqual(self.volume('--env', 'XCX_VOLUME=40'), '40')
+
+    def test_show_keeps_the_settings_volume(self):
+        self.assertIsNone(self.volume('--show'))
+
+
 if __name__ == '__main__':
     unittest.main()

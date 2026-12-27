@@ -2,6 +2,23 @@
 
 The release notes of each version, newest first. Built by `tools/gather_changelog.py`.
 
+## 0.2.1 (2026-12-23)
+
+**Crashes**
+- Random crashes during extended play or fast travel above 1080p caused by the render-target pool running out of memory; 7680x2160 and 8K are no longer offered in F1 > Display and existing configs using them fall back to the largest fitting size of the same aspect ratio (#720, #602, #717, by HK47196)
+
+**Graphics**
+- The fix for grass flickering black is now on by default on every AMD card, not only RX 9000 (RDNA 4) (#579, #220, #251, #310, by TechnoOerba)
+
+**Game and menus**
+- Setup now builds cheats that keep their code cave in the game's data, so they no longer stop the game with a "no function" error (#699, #681, by TechnoOerba)
+- Setup names the address when a cheat branches to code it can't build, instead of building a cheat that stops the game (#699, #681, by TechnoOerba)
+- Simulated online: mission objects no longer vanish while in a squad, such as the Skell wreckage of Data Miner (#703, #700, by TechnoOerba)
+- Simulated online: being in a squad no longer counts as being in a co-op room, the shared cause behind the Data Miner and Barracks problems, so any other part of the game that checks for a room gets the right answer too (#724, #707, by TechnoOerba and HK47196)
+
+**Setup and install**
+- Linux Setup now opens even when a Python package named installer is installed in your user site (#652, by ShannoonRuaaa)
+
 ## 0.2.0 (2026-12-16)
 
 **Crashes**

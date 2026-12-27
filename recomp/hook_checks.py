@@ -33,9 +33,7 @@ def refusal(offsets):
     """Why gen.py would refuse patches at these offsets of the 2.0.0 main, or None.
 
     mod_menu is asked always, although gen.py asks it only with --mod-menu-hook: Setup passes that flag for every
-    2.0.0 build (installer/steps.py, tools/dev_build.py). avatar_hair and avatar_beard are asked always too, although gen.py
-    asks them only with --avatar-hair-hook: a cheat on one of their sites is then left out of every build, so it cannot
-    turn into a refusal in the builds that carry the hooks.
+    2.0.0 build (installer/steps.py, tools/dev_build.py).
     """
     table = SimpleNamespace(sites={'main': dict.fromkeys(offsets)})
     for hooks in MODULES:

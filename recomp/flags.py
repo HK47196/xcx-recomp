@@ -52,6 +52,9 @@ class FlagError(Exception):
 
 def effect(code):
     """(reads flags, kind of the flags written or None) of one instruction's C."""
+    # Every pattern below holds one of these; most instructions have none, and gen.py asks for each several times.
+    if '(c, ' not in code and 'c->nzcv' not in code and 'COND_' not in code:
+        return False, None
     reads = bool(COND.search(code) or CARRY_USE.search(code) or CARRY_DEF.search(code) or NZ_USE in code)
     if NZ_DEF in code or CARRY_DEF.search(code):
         return reads, 'nz'

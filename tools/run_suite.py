@@ -18,6 +18,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -39,7 +40,7 @@ NEW_GAME_SCRIPT = TOOLS / 'input' / 'new_game.txt'
 TIERS = ('smoke', 'core', 'matrix')
 NAME = re.compile(r'[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?')   # suite, unit and state names: parts of a run tag
 FIELDS = {'name', 'plan', 'start', 'makes', 'tier', 'tags', 'expect', 'reject', 'env', 'stop_at', 'timeout', 'script',
-          'mods', 'ini', 'about'}
+          'mods', 'ini', 'about', 'prepare', 'inputs'}
 # code that every unit depends on: a change there runs each picked suite's smoke units
 SHARED = re.compile(r'^(runtime|recomp|tools/run_game\.py|tools/run_suite\.py|tools/input/)')
 FAST_TITLE_SCRIPT = TOOLS / 'input' / 'load_save_fast.txt'
@@ -52,6 +53,10 @@ def good_name(name):
 
 class SuiteError(Exception):
     pass
+
+
+class Skip(Exception):
+    """Raised by a unit's prepare function: the unit can't run here (the message says why); it is skipped."""
 
 
 # --- suites -----------------------------------------------------------------------------------------------------
@@ -109,6 +114,36 @@ class Unit:
         self.ini = d.get('ini')   # a settings file under the repository; default: none (every setting at its default)
         if self.ini and not (ROOT / self.ini).is_file():
             raise SuiteError(f'{self.id}: ini {self.ini} not found')
+        # prepare(folder, exe_dir): run just before the game starts, it writes files the unit needs into its own empty
+        # folder, which env values name as {prepared}; it raises Skip when the unit can't run here
+        self.prepare = d.get('prepare')
+        if self.prepare is not None and not callable(self.prepare):
+            raise SuiteError(f'{self.id}: prepare must be a function')
+        if self.prepare is None and any('{prepared}' in str(v) for v in self.env.values()):
+            raise SuiteError(f'{self.id}: env names {{prepared}} but the unit has no prepare')
+        # files or folders under the repository the unit's result depends on besides its plan, script and ini (what
+        # prepare runs): they go into the unit's hash, so a change there makes the state again and reruns the unit
+        inputs = d.get('inputs', [])
+        if not isinstance(inputs, (list, tuple)) or not all(isinstance(f, str) and f for f in inputs):
+            raise SuiteError(f'{self.id}: inputs must be a list of paths')
+        self.inputs = [(ROOT / f).resolve() for f in inputs]
+        for name, f in zip(inputs, self.inputs):
+            if not f.is_relative_to(ROOT.resolve()):
+                raise SuiteError(f'{self.id}: input {name} is outside the repository')
+            if not f.exists():
+                raise SuiteError(f'{self.id}: input {name} not found')
+
+
+def input_files(paths):
+    """The files of a unit's inputs, folders expanded (without __pycache__), in a fixed order."""
+    out = []
+    for p in paths:
+        if p.is_dir():
+            out += sorted((f for f in p.rglob('*') if f.is_file() and '__pycache__' not in f.parts),
+                          key=lambda f: f.as_posix())
+        else:
+            out.append(p)
+    return out
 
 
 def script_of(unit):
@@ -147,6 +182,11 @@ class Suite:
             for f in (u.plan_file, script_of(u), ROOT / u.ini if u.ini else None):
                 if f:
                     h.update(f.read_bytes())
+            for f in input_files(u.inputs):
+                try:
+                    h.update(f.relative_to(ROOT.resolve()).as_posix().encode() + b'\0' + f.read_bytes())
+                except OSError as e:
+                    raise SuiteError(f'{u.id}: input {f.name}: {e.strerror}') from None
             u.hash = h.hexdigest()[:12]
 
 
@@ -191,6 +231,11 @@ def load_suites(folder=SUITES):
                     errors.append(f'{u.id}: makes {u.makes!r}, which {other.id} makes too')
                     continue
                 makers[u.makes] = folded[u.makes.lower()] = u
+    tags = {}
+    for u in (u for s in suites for u in s.units):   # a tag names the unit's folders: a-b/c and a/b-c would share them
+        other = tags.setdefault(u.tag.lower(), u)
+        if other is not u:
+            errors.append(f'{u.id}: its run folder {u.tag} is also {other.id}\'s')
     chain_hashes(suites, makers)
     for state, m in makers.items():   # a maker that, through the states it starts from, needs its own state
         seen, u = [state], m
@@ -396,8 +441,14 @@ def run_args(unit, exe_dir, out, profile, python=sys.executable):
     for p in unit.reject:
         a += ['--reject', p.pattern]
     for k, v in unit.env.items():
-        a += ['--env', f'{k}={str(v).replace("{run}", str(run))}']
+        v = str(v).replace('{run}', str(run)).replace('{prepared}', str(prepared_dir(out, unit)))
+        a += ['--env', f'{k}={v}']
     return a, run
+
+
+def prepared_dir(out, unit):
+    """The folder a unit's prepare function writes into (beside the run folder: run_game.py empties that one)."""
+    return out / 'prepared' / unit.tag
 
 
 def git_commit():
@@ -454,11 +505,20 @@ class Runner:
                     continue
                 pending.remove(u)
                 if not ok:
-                    why = (f'its start state {u.start} was not made ({made_by[u.start].id} failed)'
-                           if u.start in made_by else f'no start state {u.start} in {self.saves}')
+                    maker = made_by.get(u.start)
+                    did = self.results.get(maker.id, {}).get('result') if maker else None
+                    why = (f'its start state {u.start} was not made ({maker.id} {"was skipped" if did == "skip" else "failed"})'
+                           if maker else f'no start state {u.start} in {self.saves}')
                     self.finish(u, 'skip', 0.0, why, None)
                     progress(f'skip {u.id}: {why}')
                     continue
+                if u.prepare:
+                    why = self.prepare(u)
+                    if why:
+                        result, note = why
+                        self.finish(u, result, 0.0, note, None)
+                        progress(f'{result} {u.id}: {note}' if result == 'skip' else f'FAIL {u.id}: {note}')
+                        continue
                 args, run = run_args(u, self.exe_dir, self.out, self.profile)
                 progress(f'start {u.id}' + (f' (from {u.start})' if u.start else ''))
                 running[u.id] = (u, self.launch(args, self.out / f'{u.tag}.runner.txt'), time.time(), run)
@@ -482,6 +542,20 @@ class Runner:
             if running or pending:
                 time.sleep(0.5)
         return self.results
+
+    def prepare(self, unit):
+        """Run a unit's prepare function in a new empty folder: None when it went well, else (result, note)."""
+        folder = prepared_dir(self.out, unit)
+        try:
+            if folder.exists():
+                shutil.rmtree(folder)
+            folder.mkdir(parents=True)
+            unit.prepare(folder, self.exe_dir)
+        except Skip as e:
+            return 'skip', str(e)
+        except (Exception, SystemExit) as e:   # a broken or refusing prepare fails its unit, not the whole run
+            return 'fail', f'prepare: {type(e).__name__}: {e}' if not isinstance(e, SystemExit) else f'prepare: {e}'
+        return None
 
     def finish(self, unit, result, secs, note, run):
         self.results[unit.id] = {'unit': unit, 'result': result, 'seconds': secs, 'note': note, 'run': run}
@@ -683,7 +757,7 @@ def main(argv=None):
     ap.add_argument('--fresh', action='store_true', help='make the start states again even when they are there')
     ap.add_argument('--jobs', type=int, default=1,
                     help='units at once (default 1; run_game.py caps it at XCX_MAX_RUNS, default 3)')
-    ap.add_argument('--profile', type=Path, help='the profile run_game.py copies (default build/profile)')
+    ap.add_argument('--profile', type=Path, help='the profile run_game.py copies (default build/profile-upd)')
     ap.add_argument('--out', type=Path, help='the results folder (default build/test-runs/suites/<time>)')
     a = ap.parse_intermixed_args(argv)   # options may sit between the build directory and the names
 
@@ -750,4 +824,5 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
+    sys.modules['run_suite'] = sys.modules['__main__']   # so a suite's Skip is the one caught here
     sys.exit(main())

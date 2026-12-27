@@ -51,14 +51,14 @@ xcx --windowed --set window_size=1280x800 --profile "/run/media/deck/sd/xcx save
 `XCX-Setup.exe` (Windows), `XCX-Setup-<version>-linux.AppImage` or `xcx-setup` in the unpacked Linux tarball:
 
 ```
-XCX-Setup [--dest DIR] [--play] [--lang en|ru] [GAME ARGUMENTS...] [-- GAME ARGUMENTS...]
+XCX-Setup [--dest DIR] [--play] [GAME ARGUMENTS...] [-- GAME ARGUMENTS...]
 ```
 
 | Option | What it does |
 | --- | --- |
 | `--dest DIR` | The install folder to show or play. Without it Setup looks for one (below). |
 | `--play` | Start the game, without a window, when the folder holds a finished build of this Setup's release; otherwise open the window on that folder and start the game when the setup has finished. |
-| `--lang en\|ru` | The window's language. |
+| `--lang LANG` | Accepted for older shortcuts and ignored: the window is in English. |
 | anything else | Goes to the game when Setup starts it, as do all arguments after a lone `--`. |
 
 When Setup starts the game (Play, `--play`) it waits for it and ends with its exit code, so a launcher that tracks

@@ -45,6 +45,7 @@ class FrameRateTimers(unittest.TestCase):
             ['off'],
             ['restart_only'],
             ['no_page'],
+            ['clocks'],
         ]
         for opt in ('-O0', '-O2'):
             subprocess.run([cc, opt, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-bitwise-instead-of-logical',

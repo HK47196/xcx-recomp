@@ -97,7 +97,7 @@ int mod_strict_refused(const char *folder, char *why, size_t cap, int *later) {
     return 0;
 }
 // nor any mod all or nothing (runtime/mod_whole.c)
-const char *mod_whole_game_version(void) { return "1.4.3"; }
+const char *mod_whole_game_version(void) { return "2.0.0"; }
 int mod_whole_reason(int unmet, const char *why, char *out, size_t cap) {
     (void)unmet, (void)why, (void)out, (void)cap;
     return 0;

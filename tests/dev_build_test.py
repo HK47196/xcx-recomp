@@ -65,11 +65,11 @@ class DevBuildTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def lift(self, tools, force=False, game=True, avatar_hair=False):
+    def lift(self, tools, force=False, game=True):
         with mock.patch.object(dev_build, 'run', tools), mock.patch.object(dev_build, 'has_emit_cache', lambda *a: True), \
                 mock.patch.object(dev_build, 'lifter_versions', lambda python: self.versions), redirect_stdout(StringIO()) as out:
             t = dev_build.lift(sys.executable, self.game if game else self.game / 'exefs', self.gen, self.logs, force,
-                               self.game if game else None, avatar_hair)
+                               self.game if game else None)
         return t, out.getvalue()
 
     def test_skip_when_inputs_and_output_unchanged(self):
@@ -168,27 +168,12 @@ class DevBuildTest(unittest.TestCase):
         self.assertEqual(tools.scripts(), ['gen.py'])
         self.assertNotIn('--mod-menu-hook', tools.calls[0][1])
 
-    def test_avatar_hair_hook_only_when_asked(self):
-        for game in (True, False):
-            with self.subTest(game=game):
-                shutil.rmtree(self.gen, ignore_errors=True)
-                tools = FakeTools()
-                self.lift(tools, game=game)
-                self.assertNotIn('--avatar-hair-hook', tools.calls[-1][1], 'not asked: the default lift')
-                self.assertIsNotNone(self.lift(tools, game=game, avatar_hair=True)[0], 'asked: the lift key changes')
-                gen_args = tools.calls[-1][1]
-                self.assertIn('--avatar-hair-hook', gen_args)
-                self.assertEqual('--mod-menu-hook' in gen_args, game, 'the game folder keeps the installer hook')
-                self.assertIsNone(self.lift(tools, game=game, avatar_hair=True)[0])
-                self.assertIsNotNone(self.lift(tools, game=game)[0], 'dropped again: lifted without it')
-                self.assertNotIn('--avatar-hair-hook', tools.calls[-1][1])
-
-    def test_avatar_hair_hook_option(self):
-        source = (ROOT / 'tools' / 'dev_build.py').read_text(encoding='utf-8')
-        self.assertIn("'--avatar-hair-hook', action='store_true'", source)
-        self.assertIn('args.avatar_hair_hook)', source, 'main passes the option to lift')
-        self.assertNotIn('avatar-hair-hook', (ROOT / 'installer' / 'steps.py').read_text(encoding='utf-8'),
-                         'release builds leave the hooks out')
+    def test_avatar_hair_hook_is_still_accepted(self):
+        for tool in ('tools/dev_build.py', 'recomp/gen.py'):   # older commands pass it; every lift has the hooks
+            with self.subTest(tool=tool):
+                source = (ROOT / tool).read_text(encoding='utf-8')
+                self.assertIn("'--avatar-hair-hook', action='store_true'", source)
+                self.assertNotIn('avatar_hair_hook', source, 'the option changes nothing')
 
     def test_install(self):
         build = self.tmp / 'build'

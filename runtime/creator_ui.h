@@ -1,5 +1,5 @@
 // The character creator's UI object, for the creator hooks (docs/character-creator.md; the sites are in
-// recomp/avatar_hair.py). Built in every build; only builds lifted with gen.py --avatar-hair-hook call it.
+// recomp/avatar_hair.py). Built in every build; only builds of the 2.0.0 main call it.
 #pragma once
 #include <stdint.h>
 #include "cpu.h"

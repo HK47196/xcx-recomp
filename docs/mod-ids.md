@@ -404,7 +404,7 @@ In a file patch ([file-patches.md](file-patches.md), "Numbers of the mod's own f
   zone with labels of its own is not looked at (the location's row in `FLD_Location` is), nor is a spare row of the
   game's given another key or label in a whole copy. A set's item list is told by its spelled name (`Litemlist20005`),
   not by its hash as a file name.
-- XCX Setup's Mods window doesn't make this check: it shows a mod left out for its numbers or keys as on.
+- XCX Setup's Mods tab doesn't make this check: it shows a mod left out for its numbers or keys as on.
 - A flag or row number in a column the check doesn't list is not noticed ("Only names for what a mod adds").
 - A mod without a `mod.json` may still number its region sets (`FLD_RegionSet<id>`, a `gimmick/<number>/` folder,
   [regions.md](regions.md)): such a set is never moved, and two such mods that pick the same number share it. What the

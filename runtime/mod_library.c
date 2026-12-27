@@ -5,6 +5,8 @@
 //   mods/<id>/mod.ini ...    a Lua mod (runtime/mod_package.c), listed in catalog.txt, on when in enabled.txt
 //   mods/<id>/mod.json       ... naming a "script" (and no mod.ini): a Lua mod too, whose data and rules are a game-file
 //                            mod's, so turning it on or off writes enabled.txt and romfs-enabled.txt (script_mod)
+//   mods/<id>/mod.json       ... naming no script, without mod.ini and romfs/: a mod of data or rules alone, on when
+//                            listed in romfs-enabled.txt as a game-file mod is (data_only)
 //   mods/<id>/library.ini    name, author, version and kind of a mod either manager installed
 //   mods/<id>/mod.json       cheats/, minimap/, mapscreen/, collectopedia/: what the game reads from a mod's own folder
 //                            (MOD_ROOT, mod_zip.h), from beside the romfs folder of a zip, or of a mod unpacked by hand
@@ -615,7 +617,7 @@ static int has_cheats(const char *top) {
 }
 
 // Whether a folder is a Lua mod described by its mod.json (mod_package.c, json_manifest): no mod.ini, and a mod.json
-// whose top-level "script" names a .lua file (mod_json.h, the Lua host's own reader). Only that member is looked for; the
+// whose top-level "script" names a .lua or .wasm file (mod_json.h, the Lua host's own reader). Only that member is looked for; the
 // Lua host checks the rest when it starts. installer/mods.py, script_mod, is the same.
 static int script_mod(const char *top) {
     char path[4400];
@@ -629,6 +631,24 @@ static int script_mod(const char *top) {
     const int yes = text && size <= 65536 && memchr(text, 0, size) == NULL && json_names_script(text, (size_t)size);
     free(text);
     return yes;
+}
+
+// Whether a folder is a mod without files of the game's, such as one of rules alone (docs/mod-logic.md): a mod.json that
+// names no script, no mod.ini, and no romfs folder below it (one normalise could not use: its note says why).
+// installer/mods.py, data_only, is the same.
+static int data_only(const char *top) {
+    char path[4400];
+    snprintf(path, sizeof path, "%s/mod.ini", top);
+    if (plat_fs_kind(path) == PLAT_FS_FILE) return 0;
+    snprintf(path, sizeof path, "%s/mod.json", top);
+    if (plat_fs_kind(path) != PLAT_FS_FILE || script_mod(top)) return 0;
+    snprintf(path, sizeof path, "%s/romfs", top);
+    if (plat_fs_kind(path) == PLAT_FS_LINK) return 0;   // files the game won't read, not a mod without any
+    Find f = {.best = SEARCH_DEPTH + 1};
+    snprintf(f.path, sizeof f.path, "%s", top);
+    f.base = strlen(top);
+    find_in(&f);
+    return !f.count;
 }
 
 // The name in a folder of one MOD_ROOT entry: the exact spelling if it is there, else the first (sorted) in any case.
@@ -704,7 +724,13 @@ static void normalise_one(const char *name, int kind) {
                             "letters, digits, '.', '_' and '-'.%s", name, NULL);
                 return;
             }
-            note(1,"\"%s\" in the mods folder is not read: it has no romfs folder or mod.ini.%s", name, NULL);
+            if (data_only(top)) {          // a mod of data or rules alone: the same
+                if (!valid_id(name))
+                    note(1, "\"%s\" in the mods folder is not read: a mod's folder name may have only lowercase "
+                            "letters, digits, '.', '_' and '-'.%s", name, NULL);
+                return;
+            }
+            note(1,"\"%s\" in the mods folder is not read: it has no romfs folder, mod.json or mod.ini.%s", name, NULL);
             return;
         }
         if (f.count > 1) {
@@ -811,6 +837,7 @@ static int scan_entry(const char *name, int kind, uint64_t size, void *ctx) {
     snprintf(path, sizeof path, "%s/mod.ini", dir);
     if (!r.kind[0] && plat_fs_kind(path) == PLAT_FS_FILE) strcpy(r.kind, "lua");
     if (!r.kind[0] && script_mod(dir)) strcpy(r.kind, "lua");
+    if (!r.kind[0] && data_only(dir)) strcpy(r.kind, "romfs");
     if (!r.kind[0]) return 1;
     if (s->n >= s->cap) {   // counted, so the tab can say some are not listed
         s->over++;
@@ -829,7 +856,6 @@ static int scan_entry(const char *name, int kind, uint64_t size, void *ctx) {
         if (!valid_id(r.group)) r.group[0] = 0;
         // A mod's own description (a built-in's, or one installed by hand), for when the library has none.
         ini_value(ini, "description", r.description, sizeof r.description);
-        ini_value(ini, "description.ru", r.description_ru, sizeof r.description_ru);
         ini_value(ini, "description.zh-Hans", r.description_zh_hans, sizeof r.description_zh_hans);
         free(ini);
     }
@@ -866,7 +892,6 @@ static void rescan(void) {
                 r.update = strcmp(have[k].version, r.version) != 0;
                 r.builtin = have[k].builtin;
                 if (!r.description[0]) memcpy(r.description, have[k].description, sizeof r.description);
-                memcpy(r.description_ru, have[k].description_ru, sizeof r.description_ru);
                 memcpy(r.description_zh_hans, have[k].description_zh_hans, sizeof r.description_zh_hans);
                 have[k].id[0] = 0;   // joined
             }
@@ -980,6 +1005,10 @@ static const char *install_job(const Entry *e, const char *staged) {
             uint8_t *zip = plat_file_read(path, &size);
             err = !zip ? "the download could not be read back" : mod_zip_unpack_romfs(zip, (size_t)size, staged);
             free(zip);
+            char romfs[4300];
+            join(romfs, sizeof romfs, staged, "romfs");
+            if (!err && plat_fs_kind(romfs) != PLAT_FS_DIR && !data_only(staged))   // scripts come from the library itself
+                err = "the zip has a script and no game files";
         }
         plat_fs_unlink(path);
         return err;

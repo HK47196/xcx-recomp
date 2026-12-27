@@ -1,8 +1,8 @@
 // NVN format -> VkFormat for the textures of the graphics layer.
 // Ported from the format table of LAS Recomp runtime/nvn/vulkan/textures.c @ da35b83a (MIT, Copyright (c) 2026 Peiikai).
-// Differences from LAS: the table is indexed by the NVNformat values of nvn.h and covers all of them, ASTC decodes to
-// RGBA8 unless the device samples it (vk_astc.c, XCX_ASTC), D24S8 is always D32S8 (no probing: the RX 9070 lacks
-// it), 3-component formats expand to 4 components, and formats with no Vulkan equivalent are reported with a reason.
+// Differences from LAS: the table is indexed by the NVNformat values of nvn.h and covers all of them, D24S8 is always
+// D32S8 (no probing: the RX 9070 lacks it), 3-component formats expand to 4 components, and formats with no Vulkan
+// mapping (including ASTC) are reported with a reason.
 #include <string.h>
 #include "tex.h"
 
@@ -76,31 +76,13 @@ static const Row rows[0x9D] = {
     X(0x70, VK_FORMAT_R8G8B8A8_SINT), X(0x71, VK_FORMAT_R16G16B16A16_SFLOAT), X(0x72, VK_FORMAT_R16G16B16A16_UNORM),
     X(0x73, VK_FORMAT_R16G16B16A16_SNORM), X(0x74, VK_FORMAT_R16G16B16A16_UINT), X(0x75, VK_FORMAT_R16G16B16A16_SINT),
     X(0x76, VK_FORMAT_R32G32B32A32_SFLOAT), X(0x77, VK_FORMAT_R32G32B32A32_UINT), X(0x78, VK_FORMAT_R32G32B32A32_SINT),
-    // 0x79-0x94 ASTC: handled in tex_vk_format.
+    // 0x79-0x94 ASTC: unmapped, see the reason in tex_vk_format.
     P(0x95, VK_FORMAT_R5G6B5_UNORM_PACK16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
     P(0x96, VK_FORMAT_A1R5G5B5_UNORM_PACK16, F_X, 0, 0, 0, 0, 0, 0, 0, 0, 0),
     P(0x97, VK_FORMAT_A1R5G5B5_UNORM_PACK16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
     P(0x98, VK_FORMAT_R5G5B5A1_UNORM_PACK16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
     R(0x99, VK_FORMAT_B8G8R8A8_UNORM), R(0x9A, VK_FORMAT_B8G8R8A8_UNORM),
     R(0x9B, VK_FORMAT_B8G8R8A8_SRGB), R(0x9C, VK_FORMAT_B8G8R8A8_SRGB),
-};
-
-// ASTC block sizes in the order of NVN 0x79..0x86 (linear) and 0x87..0x94 (sRGB), with the Vulkan formats they stand for.
-static const struct { uint8_t bw, bh; VkFormat unorm, srgb; } astc[14] = {
-    {4, 4, VK_FORMAT_ASTC_4x4_UNORM_BLOCK, VK_FORMAT_ASTC_4x4_SRGB_BLOCK},
-    {5, 4, VK_FORMAT_ASTC_5x4_UNORM_BLOCK, VK_FORMAT_ASTC_5x4_SRGB_BLOCK},
-    {5, 5, VK_FORMAT_ASTC_5x5_UNORM_BLOCK, VK_FORMAT_ASTC_5x5_SRGB_BLOCK},
-    {6, 5, VK_FORMAT_ASTC_6x5_UNORM_BLOCK, VK_FORMAT_ASTC_6x5_SRGB_BLOCK},
-    {6, 6, VK_FORMAT_ASTC_6x6_UNORM_BLOCK, VK_FORMAT_ASTC_6x6_SRGB_BLOCK},
-    {8, 5, VK_FORMAT_ASTC_8x5_UNORM_BLOCK, VK_FORMAT_ASTC_8x5_SRGB_BLOCK},
-    {8, 6, VK_FORMAT_ASTC_8x6_UNORM_BLOCK, VK_FORMAT_ASTC_8x6_SRGB_BLOCK},
-    {8, 8, VK_FORMAT_ASTC_8x8_UNORM_BLOCK, VK_FORMAT_ASTC_8x8_SRGB_BLOCK},
-    {10, 5, VK_FORMAT_ASTC_10x5_UNORM_BLOCK, VK_FORMAT_ASTC_10x5_SRGB_BLOCK},
-    {10, 6, VK_FORMAT_ASTC_10x6_UNORM_BLOCK, VK_FORMAT_ASTC_10x6_SRGB_BLOCK},
-    {10, 8, VK_FORMAT_ASTC_10x8_UNORM_BLOCK, VK_FORMAT_ASTC_10x8_SRGB_BLOCK},
-    {10, 10, VK_FORMAT_ASTC_10x10_UNORM_BLOCK, VK_FORMAT_ASTC_10x10_SRGB_BLOCK},
-    {12, 10, VK_FORMAT_ASTC_12x10_UNORM_BLOCK, VK_FORMAT_ASTC_12x10_SRGB_BLOCK},
-    {12, 12, VK_FORMAT_ASTC_12x12_UNORM_BLOCK, VK_FORMAT_ASTC_12x12_SRGB_BLOCK},
 };
 
 int tex_vk_format(int nvn_format, TexVkFormat *o) {
@@ -112,21 +94,9 @@ int tex_vk_format(int nvn_format, TexVkFormat *o) {
     }
     unsigned f = (unsigned)nvn_format;
     o->need = S | TX;
-    if (f >= 0x79 && f <= 0x94) {
-        unsigned i = (f - 0x79) % 14;
-        int srgb = f >= 0x87;
-        o->ideal = srgb ? astc[i].srgb : astc[i].unorm;
-        if (vk_astc_native(o->ideal)) {   // XCX_ASTC auto / native on a device that samples ASTC: raw blocks, like BC
-            o->vk = o->ideal;
-            o->note = "native ASTC";
-            return 1;
-        }
-        o->vk = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
-        o->astc_bw = astc[i].bw;
-        o->astc_bh = astc[i].bh;
-        o->astc_srgb = (uint8_t)srgb;
-        o->note = "no native ASTC: decoded to RGBA8 (vk_astc.c compute decoder, or tex_astc.c with XCX_ASTC=cpu)";
-        return 1;
+    if (f >= NVN_FORMAT_RGBA_ASTC_4x4 && f <= NVN_FORMAT_RGBA_ASTC_12x12_SRGB) {
+        o->reason = "ASTC texture formats are unsupported by this renderer";
+        return 0;
     }
     if ((f >= 0x51 && f <= 0x68) || f == 0x6B || f == 0x6C) {
         o->reason = "integer storage sampled as float (UI2F/I2F): Vulkan has no such format, needs a shader-side conversion";

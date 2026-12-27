@@ -25,7 +25,7 @@ pops the frame itself. `tests/sim_online_hooks_test.py` checks that our sites an
 
 | Set | Switch | On when |
 |---|---|---|
-| `sim_online` | `XCX_SIM_ONLINE` | any Online option is ours (Online mode Simulated or Hybrid) |
+| `sim_online` | `XCX_SIM_ONLINE` | any Online option is ours (Online mode Simulated or Hybrid, and Co-op unless the add-on serves every option simulated online answers: Connect to Server, Quick Assignment, the Player List, squad tasks) |
 | `squad_local` | `XCX_SQUAD_TASKS_PATCH` | in a simulated squad while squad tasks are ours (turned on at the join, off at the leave) |
 
 ## The session test (not a patch set)
@@ -33,6 +33,16 @@ pops the frame itself. `tests/sim_online_hooks_test.py` checks that our sites an
 The game's session test, main+0x45e710 ("is a play session up?"), has an entry hook owned by the host runtime
 (`recomp/session_test.py`, `runtime/session_answers.c`), not a patch. It answers only while a co-op add-on's session is
 on, from the rows its owners register. See [coop.md](coop.md), "The answer table for the game's online checks".
+
+## "Connected?" (not a patch set)
+
+The online manager's "connected?", main+0x4dd310, has an entry hook in the same module (`recomp/session_test.py`,
+`rt_sim_connected` in `runtime/sim_online.c`). The game asks it of two of the manager's objects: the squad
+(`+0xce0`) and the co-op room (`+0xcf0`). While the `sim_online` set is on, the squad hears yes while in a squad, ours or
+an add-on's. The room hears the game's own answer (no, with no room open), except while an add-on's session is on or
+held, or in Online mode Co-op: there it hears what the squad hears. The callers in `room_no_callers` always hear no: the
+barracks' room check (returning to 0x1197c8) and the Mode condition of the game's condition sets (returning to
+0xc8e40). While the set is off the hook returns at once. See [coop.md](coop.md#the-session-who-holds-the-squad).
 
 ## The co-op session (not a patch set)
 
@@ -46,7 +56,7 @@ The built-in co-op add-on's sites are hooks of the generator (`recomp/coop_hooks
 | 0xc8880 | "is the online manager up?" (the online page waits on it): its call to the manager | yes when there is a manager (inline, in place of the call) |
 | 0x4e3ae8 | "logged in?" (network, client library, a game session) | yes while ours (`sim_logged_in`, second instruction) |
 | 0x4de270 | Quick Assignment's matchmaking request | join our squad (`sim_quick_assignment`) |
-| 0x4dd310, 0x4dd3b8 | "connected?", "connected as the same user?" | yes while in a squad, ours or an add-on's (`sim_connected`, `sim_user_ok`, [coop.md](coop.md#the-session-who-holds-the-squad)); two callers of 0x4dd310 always hear no: the barracks' room check (returning to 0x1197c8) and the Mode condition of the game's condition sets (returning to 0xc8e40) |
+| 0x4dd3b8 | "connected as the same user?" | yes while in a squad, ours or an add-on's (`sim_user_ok`, [coop.md](coop.md#the-session-who-holds-the-squad)); "connected?" itself (0x4dd310) has an entry hook, see above |
 | 0x4dee90 | Accept and Recruit's recruiting request from server matchmaking data | branch to the function's own "not connected" path (no server data to read) |
 | 0x4ef090, 0x4f69d4, 0x4f7210 | open a named session; its ready check; its per-frame update | a stand-in session; not ready; nothing to do |
 | 0x4dd3f8 | the squad session's seconds left (drives disband warnings) | a week while in a squad, ours or an add-on's, so it never disbands while you play |

@@ -69,8 +69,8 @@ class ModWhole(unittest.TestCase):
             p.write_bytes(data if isinstance(data, bytes) else (data if isinstance(data, str) else json.dumps(data)).encode())
         return d.name
 
-    def run_check(self, *args, mounted=True):
-        env = dict(os.environ, XCX_MOD_DIR=str(self.mods))
+    def run_check(self, *args, mounted=True, **more):
+        env = dict(os.environ, XCX_MOD_DIR=str(self.mods), **more)
         env.pop('XCX_TEST_GAME', None)
         if mounted:
             env['XCX_TEST_GAME'] = str(self.game)
@@ -88,6 +88,14 @@ class ModWhole(unittest.TestCase):
 
     def tables(self):
         return [x for x in self.out if x.startswith('table ')]
+
+    # ---- capabilities (what a "requires" of them does: tests/mod_state_test.py)
+
+    def test_check_mods_registers_the_creator_hairstyles_as_the_build_has_them(self):
+        """on in a build with the character creator's hooks, off in one without (docs/character-creator.md)"""
+        self.assertIn('log mods: capability creator-hairstyles on', self.run_check('check-all'))
+        self.assertIn('log mods: capability creator-hairstyles off',
+                      self.run_check('check-all', XCX_TEST_NO_CREATOR_HOOKS='1'))
 
     # ---- game_versions
 

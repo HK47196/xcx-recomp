@@ -77,8 +77,10 @@ the note in place when you do: it is how the check knows that the comment was lo
   the pull request only; they never go in the repository. Pictures of the running port are fine; game files and
   extracted assets still are not (the hard rule above). Crop out anything personal, such as your character's name, file
   paths or overlays. A change with nothing to see needs no pictures.
-- Add `changelog/<pull request number>.md` with an area and one or two lines for the release notes
-  ([changelog/README.md](changelog/README.md)); a change players should notice can propose itself as a highlight there.
+- Add `changelog/<pull request number>.md` with an area and one or two lines for the release notes. Each line
+  ends with the pull request's own number, then who built it: `(#722, by ulvvi)`. A report, request or discussion it
+  answers may come between the two, a design issue never. [changelog/README.md](changelog/README.md) has the format,
+  and how a change players should notice proposes itself as a highlight.
 - A new setting has a credit line under its row, and a new contributor a line in `runtime/credits.inc`
   ([runtime/cfg_rows/README.md](runtime/cfg_rows/README.md), "Credits").
 - A change to the lifter (`recomp/`) or the CPU headers passes the differential tests in [docs/building.md](docs/building.md), "Checks".

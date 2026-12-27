@@ -466,7 +466,7 @@ static int read_text(V *v, int node, const ModView *page) {
         for (size_t i = 0; ok && i < ln; i++)
             ok = (lang[i] >= 'a' && lang[i] <= 'z') || (lang[i] >= 'A' && lang[i] <= 'Z') || lang[i] == '-';
         at_path(v, "text.%.20s", lang);
-        if (!ok) return refuse(v, "not a language code (en, ru, zh-Hans, ...)");
+        if (!ok) return refuse(v, "not a language code (en, fr, zh-Hans, ...)");
         if (!strcmp(lang, "en")) return refuse(v, "English is the page's own text, not a translation");
         for (int o = d->n[node].first; o != l; o = d->n[o].next)
             if (!strcmp(key_of(d, o), lang)) return refuse(v, "given twice");

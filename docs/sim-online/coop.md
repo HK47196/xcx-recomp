@@ -95,33 +95,45 @@ Both can be on at once (Co-op or Hybrid: Quick Assignment, then the add-on's squ
 simulated one: `SESSION_SIM`. So an add-on asks `online_ext_on()` for "is my session on" (1 from
 `online_ext_session(1)` to `online_ext_session(0)`), and doesn't test for `SESSION_EXT`.
 
-Three of the game's answers read `online_session()` (`sim_connected`, `sim_user_ok`, `sim_squad_seconds_left` in
+Three of the game's answers read `online_session()` (`rt_sim_connected`, `sim_user_ok`, `sim_squad_seconds_left` in
 `runtime/sim_online.c`): the online manager's "connected" and "same user" queries and the squad's time left. They say
 yes for either side's squad, so in Co-op and Hybrid the game sees "in a squad" whichever side holds it, and doesn't post "squad
 will be disbanded" notices to an add-on's squad.
 
-Two callers of "connected" hear no from `sim_connected` in every squad, an add-on's too. One is the barracks' room
+The game asks "connected" (`main+0x4dd310`) of two objects of its online manager (`mgr = *(*(main+0x1e0cc48) + 0x78)`):
+the squad (`*(mgr+0xce0)`) and the co-op room (`*(mgr+0xcf0)`, the 4-player play session). Being in a squad doesn't
+open a room, so `rt_sim_connected` answers yes for the squad (and, logged once, for any object that is neither).
+The room hears the game's own answer, which is no while no room is open. While an add-on's session is on or held
+(`session_answers_on`), or in Online mode Co-op, the room hears what the squad hears (yes while in a squad). In a
+two-game run in Online mode Co-op (jmars125/xcx-recomp#707) only the two callers below asked about the room; what
+its other callers (`main+0x45ea58`, `main+0x167a78`) need there is not traced yet. The log names each object, caller and
+answer once: `sim online: connected? the room from main+0x45ea6c: the game's answer`.
+
+The callers in `room_no_callers` (`runtime/sim_online.c`) hear no in every squad, an add-on's too, whatever room is open. One is the barracks' room
 check, the per-frame update at `main+0x1197ac` of a global state object (its call returns to `main+0x1197c8`). A yes
 there sets the object's online bits, and with them set the BLADE Barracks shows the room's defaults instead of the
 player's own room, and changes made at the Customization Center's console don't show. The other is the Mode condition
 of the game's condition sets (`FLD_GameCondition` type 12, checked in `main+0xc89f0`; its call returns to
 `main+0xc8e40`). A yes there hides the mission objects that ask for "not connected", such as the Skell wreckage of the
-normal mission Data Miner. `sim_connected` matches both callers by their return address; "same user" and the time left
-have no such exceptions. While the patch set is off (Off, or Co-op with an add-on serving all four of simulated online's
-options) the game's own code answers these callers like any other.
+normal mission Data Miner. With a real room open, the game's own answer to both callers is yes, on the host and on the
+joiner (measured in the same run; the barracks and the mission objects themselves were not looked at), so both keep the
+no in Co-op mode too. Any other caller that turns out to need a no there gets its own row in `room_no_callers`.
+`rt_sim_connected` matches both callers by their return address; "same user" and the time left have no such exceptions.
+While the patch set is off (Off, or Co-op with an add-on serving all four of simulated online's options) the game's own
+code answers these callers like any other, so with a room open they are expected to hear yes (not measured).
 
 **The add-on's side of the contract.** Call `online_ext_session(1)` when your session starts (once players can see each
 other, after a pending `join`) and `online_ext_session(0)` when it ends, whichever way it ends. `online_ext_on()` then
 says whether your session is on, whatever `online_session()` reports (it reports a simulated squad first, which in
 Co-op and Hybrid can last until the title). Gate your own hooks on `online_ext_on()`, not on `online_session() == SESSION_EXT`.
 
-While simulated online's patch set is on (Simulated, Hybrid, and Co-op unless the add-on serves all four of its
-options), it answers two of the game's online questions in place of the
+While simulated online's patch set is on (Simulated, Hybrid, and Co-op unless the add-on serves all four options
+it answers: Connect to Server, Quick Assignment, the Player List, squad tasks), it answers two of the game's online questions in place of the
 game's own code, so a provider of yours is not asked them:
 
 | Question | Where | Our answer while your session is on |
 |---|---|---|
-| "Connected?" | `main+0x4dd310` (`sim_connected`) | yes, except to the barracks' room check (the caller returning to `main+0x1197c8`) and the Mode condition (returning to `main+0xc8e40`), which always hear no ("The session: who holds the squad" above). The function also feeds `main+0x45ea58` (through the one-line wrapper `main+0x4dfacc`), "connected, and the online object's 64-bit field at `+0x92b0` is non-zero", which five places ask (`main+0x1576e0`, `0x1579f8`, `0x163360`, `0x395ad8`, `0x92906c`). That field is not ours: your session has to make it non-zero. |
+| "Connected?" | `main+0x4dd310` (`rt_sim_connected`, an entry hook) | yes, except to the barracks' room check (the caller returning to `main+0x1197c8`) and the Mode condition (returning to `main+0xc8e40`), which always hear no ("The session: who holds the squad" above). The function also feeds `main+0x45ea58` (through the one-line wrapper `main+0x4dfacc`), "connected, and the online object's 64-bit field at `+0x92b0` is non-zero", which five places ask (`main+0x1576e0`, `0x1579f8`, `0x163360`, `0x395ad8`, `0x92906c`). That field is not ours: your session has to make it non-zero. |
 | "Logged in?" | `main+0x4e3ae4`, our patch on its second instruction `main+0x4e3ae8` (`sim_logged_in`) | yes, with or without your session, while Connect to Server is simulated online's (the routing table above). |
 
 While the patch set is off the game's own code asks your provider.

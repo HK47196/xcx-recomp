@@ -98,6 +98,10 @@ static int key_of_sc(SDL_Scancode sc) {
     return sc > 0 && sc < SDL_SCANCODE_COUNT ? map[sc] : 0;
 }
 
+int input_key_of_scancode(int scancode) {
+    return scancode > 0 && scancode < SDL_SCANCODE_COUNT ? key_of_sc((SDL_Scancode)scancode) : KEY_NONE;
+}
+
 static int mouse_key(uint8_t button) {
     switch (button) {
     case SDL_BUTTON_LEFT: return KEY_MOUSE_L;
@@ -150,6 +154,8 @@ void input_cursor_suspend(int on) {
 }
 
 int input_cursor_released(void) { return (cur_rel & CUR_REL) != 0; }
+
+void ikb_cursor_claim(void) { plat_xchg32(&cur_rel, 0); }
 
 void ikb_menu_closed(void) {
     int32_t o = cur_rel;

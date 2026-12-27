@@ -12,11 +12,11 @@ cached in toolchain/release-dl/ and checked against the sha256 in PINS; a mismat
                the installer is never run)
     llvm/      llvm-mingw, x86_64 only, the files clang and lld need to compile and link xcx.exe
     runtime/   libxcxrt.a and libxcxrt-v2.a (build_game.py --make-runtime-lib with llvm/, --cpu x86-64-v3 and -v2), the
-               runtime headers, romfs.c, patches.c, ov_zstd.c and mod_menu_adapter.c (compiled per install),
+               runtime headers, romfs.c, patches.c and mod_menu_adapter.c (compiled per install),
                deps/ (headers and import libraries of SDL3, Opus, libvpx, Vulkan and VMA)
     bin/       xcx_xlate.exe (+ .id), hactool.exe, xcx-unpack.exe (tools/build_unpack.py), SDL3.dll (upstream),
                libopus-0.dll, ninja.exe
-    recomp/, tools/, data/, installer/, licenses/, THIRD_PARTY_NOTICES.md, xcx.ini.example, docs/mods/, public API references and examples/mods/hello/
+    recomp/, tools/, data/, installer/, licenses/, THIRD_PARTY_NOTICES.md, xcx.ini.example, docs/mods/, public API references and examples/mods/
     VERSION    the repository's VERSION plus the commit, 0.1.0+973c626 (VERSION alone outside a git checkout); the
                installer's release string
     XCX-Setup.exe  installer/launcher/launcher.c built with llvm/ (-mwindows): starts python/pythonw.exe -m installer.gui
@@ -89,7 +89,7 @@ PINS = {
                       '065076fe13d39ab97eea4740596426d5ae741b5044e48e1c9495d04835c92dbe'),
     'vma': (MSYS2 + 'mingw-w64-ucrt-x86_64-vulkan-memory-allocator-3.4.0-1-any.pkg.tar.zst',
             '44c81162337915afecda3185f66fd98268a54454580b2717080c9dfef57fe781'),
-    'zstd': (MSYS2 + 'mingw-w64-ucrt-x86_64-zstd-1.5.7-2-any.pkg.tar.zst',   # static libzstd.a (runtime/resolution.c)
+    'zstd': (MSYS2 + 'mingw-w64-ucrt-x86_64-zstd-1.5.7-2-any.pkg.tar.zst',   # static libzstd.a (rom_archive.c, bdat_merge_serve.c, map_overlay.c, glyph_art.c)
              'dbdb8427280046a2b41697780aa4c52983b708082b0da4755951dc3bea96ca89'),
 }
 # The component MSI inside the python.org installer that carries Tcl/Tk and tkinter (Burn names its payloads a0..a27).
@@ -113,7 +113,8 @@ TOOLS_DIRS = ['vendor/macnativegames', 'data']   # data/: expected hashes
 RUNTIME_LAYOUT = ROOT / 'tools' / 'runtime-layout'   # build_game.py --gen of libxcxrt.a
 # The runtime libraries a release ships, by build_game.py --cpu: the installer picks by the host's x86-64 level
 RUNTIME_LIBS = (('x86-64-v3', 'libxcxrt.a'), ('x86-64-v2', 'libxcxrt-v2.a'))
-RUNTIME_SUFFIXES = {'.h', '.inc', '.ico'}   # .ico: the installer window icon
+RUNTIME_SUFFIXES = {'.h', '.inc', '.ico', '.ttf'}   # .ico, .ttf: the installer window's icon and font
+FONT_LICENSE = 'ui/fonts/LICENSE-Roboto.txt'   # in runtime/, ships next to the font
 
 VERSION_TAG = 'upd'   # installer/layout.py version_tag: the generated/ and build/extracted/ name of 2.0.0
 EXPECTED = 'expected-xcx-2.0.0.json'
@@ -333,6 +334,7 @@ def build_bin(out):
     for f in ('xcx_xlate.exe', 'xcx_xlate.id'):
         shutil.copy2(MAIN_ROOT / 'build' / 'xlate' / f, b / f)
     shutil.copy2(MAIN_ROOT / 'toolchain' / 'hactool' / 'hactool.exe', b / 'hactool.exe')
+    copy_builder(out, 'xcx-builder.exe')
     dll = unpack('sdl3-dll') / 'SDL3.dll'
     if sha256_file(dll) != SDL3_DLL_SHA256:
         sys.exit(f'{dll}: not the pinned SDL3.dll')
@@ -361,6 +363,23 @@ def build_deps(out):
     for name in ('zstd.h', 'zstd_errors.h'):
         shutil.copy2(zstd / 'include' / name, d / 'include')
     shutil.copy2(zstd / 'lib' / 'libzstd.a', d / 'lib')
+
+
+def copy_builder(out, exe):
+    """bin/xcx-builder and the licences of its crates, as tools/build_builder.py left them, from this checkout or the main
+    one; only when they were built from this tree's sources."""
+    import build_builder
+    for root in dict.fromkeys((ROOT, MAIN_ROOT)):
+        built = root / 'toolchain' / 'builder'
+        stamp = built / 'identity.txt'
+        if stamp.is_file() and stamp.read_text(encoding='utf-8').strip() == build_builder.identity() \
+                and (built / exe).is_file() and (built / 'LICENSES.txt').is_file():
+            shutil.copy2(built / exe, out / 'bin' / exe)
+            (out / 'bin' / exe).chmod(0o755)
+            (out / 'licenses').mkdir(exist_ok=True)
+            shutil.copy2(built / 'LICENSES.txt', out / 'licenses' / 'xcx-builder-LICENSES.txt')
+            return
+    sys.exit(f'{exe} is missing or older than tools/xcx_builder: run python tools/build_builder.py first')
 
 
 def collect_licenses(out):
@@ -429,8 +448,12 @@ def runtime_lib(out, llvm):
     """Build libxcxrt.a, and libxcxrt-v2.a for CPUs without AVX2, with the folder's llvm/ and copy them, the headers and
     the install-side sources into runtime/. The runtime compiles with the update's execution profile when there is one:
     the training build instrumented it as well."""
+    import build_wasm2c
     import mbedtls_units
-    mbedtls_units.copy_license(out / 'licenses')   # the library holds Mbed TLS's code
+    import xz_units
+    mbedtls_units.copy_license(out / 'licenses')   # the library holds Mbed TLS's code, liblzma's
+    xz_units.copy_license(out / 'licenses')
+    build_wasm2c.copy_license(out / 'licenses')    # and WABT's runtime files (runtime/wasm_kit.c)
     rt = out / 'runtime'
     pgo = profile()
     for cpu, name in RUNTIME_LIBS:
@@ -444,6 +467,7 @@ def runtime_lib(out, llvm):
         if p.suffix in RUNTIME_SUFFIXES and p.is_file():
             (rt / p.relative_to(ROOT / 'runtime')).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(p, rt / p.relative_to(ROOT / 'runtime'))
+    shutil.copy2(ROOT / 'runtime' / FONT_LICENSE, rt / FONT_LICENSE)
     from build_game import INSTALL_SIDE
     for name in sorted(INSTALL_SIDE):
         shutil.copy2(ROOT / 'runtime' / name, rt / name)
@@ -518,12 +542,11 @@ def c_wide(text):
 
 
 def launcher_header(path):
-    """launcher_text.h: the launcher's two messages in English and Russian, taken from the installer's catalog."""
-    lines = ['/* generated by tools/make_release.py from installer/text/{en,ru}.json */']
-    for lang in ('en', 'ru'):
-        texts = json.loads((ROOT / 'installer' / 'text' / f'{lang}.json').read_text(encoding='utf-8'))
-        for key in ('title', 'python_missing'):
-            lines.append(f'#define LAUNCHER_{key.upper()}_{lang.upper()} {c_wide(texts["launcher." + key])}')
+    """launcher_text.h: the launcher's two messages in English, taken from the installer's catalog."""
+    lines = ['/* generated by tools/make_release.py from installer/text/en.json */']
+    texts = json.loads((ROOT / 'installer' / 'text' / 'en.json').read_text(encoding='utf-8'))
+    for key in ('title', 'python_missing'):
+        lines.append(f'#define LAUNCHER_{key.upper()}_EN {c_wide(texts["launcher." + key])}')
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('\n'.join(lines) + '\n', encoding='ascii')
 
@@ -581,7 +604,7 @@ def check_bundle(out):
     r = subprocess.run([py, '-m', 'installer.gui', '--selftest'], cwd=out, env=env, capture_output=True, text=True, timeout=300)
     if r.returncode:
         sys.exit(f'bundle check: window selftest exit {r.returncode}\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}')
-    print('bundle check: the window built every screen in both languages and closed')
+    print('bundle check: the window built every screen and closed')
 
 
 def sizes(out):
@@ -680,6 +703,7 @@ def main():
     out.mkdir(parents=True)
     if args.src:
         llvm = take_prebuilt(out, args.src.resolve())
+        copy_builder(out, 'xcx-builder.exe')   # an earlier release may have none, or an older one
     else:
         build_python(out)
         llvm = build_llvm(out)

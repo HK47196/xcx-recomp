@@ -162,6 +162,7 @@ static void debug_configure(void **ctx) {
     if (r != FX_OK) ffx_log("the library refused the debug settings%s (%u)", ctx ? " of a context" : "", r);
 }
 
+static int lib_absent;   // the library file could not be loaded
 static int lib_load(int which) {
     char path[PLAT_PATH_MAX];
     const char *over = cfg_get("XCX_FFX_LIB");
@@ -175,6 +176,7 @@ static int lib_load(int which) {
         snprintf(cut + 1, sizeof path - (size_t)(cut + 1 - path), "%s", k_lib[which]);
     }
     X.lib = plat_lib_open(path);
+    lib_absent = !X.lib;
     if (!X.lib) {
         ffx_log("cannot load %s (%s belongs next to the game)", path, k_lib[which]);
         return 0;
@@ -302,6 +304,8 @@ static void ffx_init_fsr4(void) { ffx_init(4); }
 static void ffx_init_fsr3(void) { ffx_init(3); }
 
 static int ffx_available(void) { return X.available; }
+
+static UiTextId ffx_why_off(void) { return lib_absent ? UI_MENU_UPSCALER_OFF_LIBRARY : UI_MENU_UPSCALER_OFF_LOG; }
 
 // AMD's mode names and per-dimension ratios (1.0 Native AA, 1.5 Quality, 1.7 Balanced, 2.0 Performance, 3.0 Ultra
 // Performance), with the same cut-offs vk_dlss.c's perf_quality uses for the menu's render scales (100, 67, 58, 50).
@@ -609,6 +613,7 @@ const VkUpscaler vk_upscaler_fsr4 = {
     .device_features = ffx_device_features,
     .init = ffx_init_fsr4,
     .available = ffx_available,
+    .why_off = ffx_why_off,
     .create = ffx_create,
     .release = ffx_release,
     .evaluate = ffx_evaluate,
@@ -624,6 +629,7 @@ const VkUpscaler vk_upscaler_fsr3 = {
     .device_features = NULL,
     .init = ffx_init_fsr3,
     .available = ffx_available,
+    .why_off = ffx_why_off,
     .create = ffx_create,
     .release = ffx_release,
     .evaluate = ffx_evaluate,

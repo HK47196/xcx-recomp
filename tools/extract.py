@@ -3,11 +3,11 @@
 Steps, each skipped when its verified output already exists:
 
 1. ExeFS (code modules) of the base game and of the update.
-2. Base RomFS, verified through all six IVFC levels.
+2. Base RomFS, when the base manifest carries a RomFS hash (XCX 1.0.0 checks ExeFS only).
 3. Update RomFS: hactool merges the base Program NCA with the update's BKTR section.
 
 Steps 1 and 3 run for every file in `input.updates`. Each update's version is identified by the SHA-256 of its `main`,
-not by its file name. Output: build/extracted/v0/{exefs,romfs} and build/extracted/v<version>/{exefs,romfs}.
+not by its file name. Output: build/extracted/v0/{exefs} and build/extracted/upd/{exefs,romfs}.
 
 --base, --update, --keys and --work name the files and the output directory instead of the config (the installer
 imports the functions instead). Runs under .venv-py314. Key values are read by the tools from the keys file and never
@@ -49,8 +49,11 @@ HACTOOL_HASH_FAIL = re.compile(r'^\s*(?:Level \d|Superblock Hash|Hash Table) \(F
 # Errors of the vendored extractors (tools/vendor/macnativegames) that mean a game file's data does not match its own
 # hashes or ends early: the file is damaged or was not copied completely. DAMAGE finds them in a script's log.
 DAMAGE_TEXT = re.compile(r'hash mismatch|hash-table mismatch|FS header hash|IVFC level \d+ block \d+ failed|Truncated|'
-                         r'out of bounds|Section bounds')
+                         r'out of bounds|out of order|Section bounds')
 DAMAGE = re.compile(rf'^\w*Error: (.*(?:{DAMAGE_TEXT.pattern}).*)$', re.M)
+
+# The last line of a failed xcx-builder merge (tools/xcx_builder/src/bktr.rs MergeError): the game file and the check
+BUILDER_ERROR = re.compile(r'^xcx-builder error: (base|update|base or update) file: (.*)$')
 
 
 class DamagedFile(ValueError):
@@ -76,16 +79,25 @@ def sha256(path):
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
+UPDATE_DIRS = {'2.0.0': 'upd'}
+
+
 def load_expected():
     versions = {}
-    for path in sorted(DATA.glob('expected-v*.json')):
-        data = json.loads(path.read_text())
-        versions[data['display_version']] = data
+    for path in sorted(DATA.glob('expected-xcx-*.json')):
+        data = json.loads(path.read_text(encoding='utf-8'))
+        key = '1.0.0' if data['version'] == 0 else str(data['version'])
+        versions[key] = data
     return versions
 
 
 def version_dir(expected):
-    return 'v0' if expected['version'] == 0 else 'v' + expected['display_version'].replace('.', '')
+    if expected['version'] == 0:
+        return 'v0'
+    version = str(expected['version'])
+    if version not in UPDATE_DIRS:
+        raise ValueError(f'Unsupported update version: {version}')
+    return UPDATE_DIRS[version]
 
 
 # The embeddable Python (a ._pth file) does not put a script's directory on sys.path, so a vendored script that imports
@@ -204,7 +216,8 @@ def merge_space(base, update, keys_path):
     return inputs[0][1]['size'] + inputs[1][1]['size']
 
 
-MERGE_PHASES = {'copy': '  copying the base and update Program NCAs', 'merge': '  merging with hactool',
+MERGE_PHASES = {'builder': '  merging with xcx-builder',
+                'copy': '  copying the base and update Program NCAs', 'merge': '  merging with hactool',
                 'diagnose': '  a hash check failed: checking the base Program NCA alone',
                 'index': '  hashing and indexing the merged image'}
 
@@ -213,6 +226,12 @@ def run_hactool(command, environment):
     """(exit code, stdout and stderr with long hex strings removed). hactool prints UTF-8 (its manifest)."""
     completed = subprocess.run(command, env=environment, capture_output=True, encoding='utf-8', errors='replace')
     return completed.returncode, LONG_HEX.sub('<hex removed>', completed.stdout + completed.stderr)
+
+
+def either_damaged(base, update, log_path):
+    """The error for a failed hash check that does not tell which of the two files is damaged."""
+    return ValueError(f'the game data fails the hash check: the base game file {base} or the update file {update} is '
+                      f'damaged or incomplete. Copy them again from their source and retry; see {shown(log_path)}')
 
 
 def damaged_merge_input(hactool, hactool_keys, environment, base, update, base_nca, log_path):
@@ -228,18 +247,90 @@ def damaged_merge_input(hactool, hactool_keys, environment, base, update, base_n
         return DamagedFile(base, f'its game data fails the hash check; see {shown(log_path)}')
     if all(re.search(rf'Level {i} \(GOOD\)', log) for i in range(6)):
         return DamagedFile(update, f'its game data fails the hash check; see {shown(log_path)}')
-    return ValueError(f'the game data fails the hash check: the base game file {base} or the update file {update} is '
-                      f'damaged or incomplete. Copy them again from their source and retry; see {shown(log_path)}')
+    return either_damaged(base, update, log_path)
 
 
-def merge_update_romfs(base, update, keys_path, hactool, output, logs, phase=lambda name: say(MERGE_PHASES[name])):
-    """extract_update_romfs.merge() without its Darwin-only bounded view of the base: the base Program NCA is copied out.
+def find_builder(hactool=None):
+    """Return the path to the Rust xcx-builder binary if built/bundled, else None."""
+    exe = 'xcx-builder.exe' if os.name == 'nt' else 'xcx-builder'
+    candidates = []
+    if hactool:
+        candidates.append(Path(hactool).parent / exe)
+    candidates.append(ROOT / 'toolchain' / 'builder' / exe)
+    candidates.append(ROOT / 'tools' / 'xcx_builder' / 'target' / 'release' / exe)
+    for c in candidates:
+        if c.is_file():
+            return c
+    return None
 
-    Needs room for both Program NCAs (about 17 GB together) and the merged image (about 17 GB). phase(name) is called
-    as each part of MERGE_PHASES starts.
+
+class BuilderNotStarted(Exception):
+    """xcx-builder is there but does not run here: the system refuses it, or ends it before it says what is wrong (a DLL
+    it needs is missing)."""
+
+
+def _run_builder_merge(builder, base, update, keys_path, output, log_path, phase, progress=None):
+    """Run Rust xcx-builder merge-romfs in place (no 14.5 GB base NCA copy, parallel IVFC + SHA-256). Raises
+    BuilderNotStarted when the program does not start, or ends without a line of its own about the error."""
+    cmd = [str(builder), 'merge-romfs', '--base', str(base), '--update', str(update),
+           '--keys', str(keys_path), '--output', str(output), '--progress']
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8',
+                                errors='replace')
+    except OSError as e:
+        raise BuilderNotStarted(str(e)) from None
+    err_lines = []
+    try:
+        phase('builder')
+        for line in proc.stderr:
+            s = line.strip()
+            if s.startswith('{') and '"event":"progress"' in s:
+                if progress:
+                    try:
+                        ev = json.loads(s)
+                        progress(int(ev['done']), int(ev['total']))
+                    except (ValueError, KeyError):
+                        pass
+            elif s:
+                err_lines.append(s)
+        out_text = proc.stdout.read()
+        code = proc.wait()
+    finally:   # a canceled run: the builder is stopped, and its part of the image (up to 17 GB) goes at once
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        shutil.rmtree(output.parent / f'update-merge-builder-{proc.pid}', ignore_errors=True)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text('\n'.join(err_lines + [out_text]).strip() + '\n', encoding='utf-8')
+    if code != 0:
+        detail = next((line for line in reversed(err_lines) if line.startswith('xcx-builder error:')), None)
+        if detail is None:
+            raise BuilderNotStarted(f'exit {code:#x}' if code > 255 else f'exit {code}')
+        found = BUILDER_ERROR.match(detail)
+        if found and DAMAGE_TEXT.search(found[2]):
+            if found[1] == 'base or update':
+                raise either_damaged(base, update, log_path)
+            raise DamagedFile(base if found[1] == 'base' else update, found[2])
+        raise ValueError(f'xcx-builder merge failed ({detail}); see {shown(log_path)}')
+
+
+def merge_update_romfs(base, update, keys_path, hactool, output, logs, phase=lambda name: say(MERGE_PHASES[name]),
+                       progress=None):
+    """Merge base + update RomFS into output/romfs.bin and output/index.json.
+
+    Uses the parallel Rust xcx-builder in place when available (no 14.5 GB base NCA copy and single-pass
+    IVFC + SHA-256 verification), falling back to hactool when xcx-builder is absent or does not start.
     """
     if output.exists():
         shutil.rmtree(output)
+    log_path = logs / f'merge_romfs-{output.parent.name}.log'
+    builder = find_builder(hactool)
+    if builder is not None:
+        try:
+            _run_builder_merge(builder, base, update, keys_path, output, log_path, phase, progress=progress)
+            return
+        except BuilderNotStarted as e:   # blocked by an antivirus program, or on a disk that runs no programs
+            say(f'  {builder.name} does not run here ({e}); merging with hactool')
     tickets, inputs = program_ncas(base, update, keys_path)
     sections = [i for i in range(4) if inputs[1][2][0x400 + i * 512 + 4] == 4]
     require(len(sections) == 1, 'Expected one BKTR section')
@@ -319,10 +410,11 @@ def main():
     require(not problems, f'Base game is not XCX 1.0.0: {", ".join(problems)} differ')
     say('  ExeFS 1.0.0: main, sdk, subsdk0, rtld match')
     report_npdm(base_out / 'exefs', v0)
-    if not romfs_verified(base_out / 'romfs', v0):
-        say('  extracting RomFS (17 GB)')
-        extract_base_romfs(base_out, keys, logs, base)
-    check_romfs(base_out / 'romfs', v0)
+    if 'romfs' in v0:
+        if not romfs_verified(base_out / 'romfs', v0):
+            say('  extracting RomFS (17 GB)')
+            extract_base_romfs(base_out, keys, logs, base)
+        check_romfs(base_out / 'romfs', v0)
 
     for update in updates:
         extract_update(base, Path(update), keys, args.hactool, extracted, logs, versions)
@@ -331,9 +423,16 @@ def main():
 def extract_update(base, update, keys, hactool, extracted, logs, versions):
     say(f'Update {update.name}')
     staging = extracted / 'update-staging'
-    known = [d for d in extracted.glob('v*') if d.name != 'v0' and (d / 'extraction-manifest.json').is_file()]
-    current = next((d for d in known if json.loads((d / 'extraction-manifest.json').read_text())['source']
-                    == str(update.resolve())), None)
+    update_dirs = []
+    for expected in versions.values():
+        if expected['version']:
+            d = extracted / version_dir(expected)
+            if (d / 'extraction-manifest.json').is_file():
+                update_dirs.append(d)
+    resolved = str(update.resolve())
+    current = next((d for d in update_dirs
+                    if json.loads((d / 'extraction-manifest.json').read_text(encoding='utf-8'))['source'] == resolved),
+                   None)
     if current is None or not any(not exefs_problems(current / 'exefs', e) for e in versions.values() if e['version']):
         say('  extracting ExeFS')
         exefs = extract_exefs(update, keys, staging, logs, update=True)

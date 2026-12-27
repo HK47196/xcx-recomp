@@ -181,6 +181,7 @@ int session_answer_for(Cpu *c, uint32_t check, uint32_t site, const char **who) 
 static int held;
 void session_answers_hold(int on) { __atomic_store_n(&held, !!on, __ATOMIC_RELEASE); }
 static int answering(void) { return online_ext_on() || __atomic_load_n(&held, __ATOMIC_ACQUIRE); }
+int session_answers_on(void) { return answering(); }
 
 int session_answer_call(Cpu *c, uint32_t check) {
     if (!answering()) return SESSION_KEEP;

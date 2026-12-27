@@ -34,8 +34,11 @@
 //   feature <name>           "feature <found> <owner>" (mod_state_feature)
 //   cap <name> <0|1>         registers or switches a capability: "cap <name> <on>" (mod_capability_set)
 //   needs <folder>           "needs <unmet> <what it lacks, or ->" (mod_requires_unmet)
+//   ready                    "ready <mod_capabilities_ready()>"
 //   publish                  writes mods/capabilities.txt (mod_capabilities_publish): "publish"
 //   loads                    "loads <mod_state_loads()> <mod_state_current()>"
+//   play                     "play <mod_state_current()> <mod_state_same_play()>"
+//   loadscreen <0|1>         the in-game menu's Load screen opens or ends (mod_state_load_screen)
 //   option <feature> <key>   "option <count> <numbers...>" (mod_state_option: -1 not given, 0 null)
 //   pageset <folder> <field> <v>  the Mods tab sets a field of a mod.json settings page (with XCX_TEST_MOD_SETTINGS)
 // Answered and heard flags (mod_state.h): every hook the commands register prints "heard ..." when it hears a set.
@@ -90,6 +93,7 @@ static uint64_t fake_ns = 1000000000ull, step_ns = 16666667ull;
 uint64_t test_now_ns(void) { return fake_ns; }
 #include "../runtime/mod_state.c"
 #include "../runtime/mod_ids.c"
+#include "../runtime/ui_text.h"
 #undef realloc
 #undef plat_now_ns
 
@@ -106,6 +110,7 @@ void *mem_kernel_alloc(uint64_t size, uint64_t align) {   // the runtime's guest
     return calloc(1, size);
 }
 static int busy;
+const char *menu_text(UiTextId id) { (void)id; return ""; }   // mod_data_pages.c, notes about stored settings: then in English
 static char committed[1100], working[1100];
 // runtime/map_overlay.c's answer for a spot past the game's own land: "land <0|1>" (1: the map has it)
 static int map_land, map_asked, game_asked = 1;
@@ -507,6 +512,8 @@ int main(int argc, char **argv) {
         } else if (!strcmp(cmd, "cap") && sscanf(line, "%*s %127s %lu", a, &u1) == 2) {
             mod_capability_set(a, (int)u1);
             printf("cap %s %d\n", a, mod_capability_on(a));
+        } else if (!strcmp(cmd, "ready")) {
+            printf("ready %d\n", mod_capabilities_ready());
         } else if (!strcmp(cmd, "publish")) {
             mod_capabilities_publish();
             printf("publish\n");
@@ -653,6 +660,10 @@ int main(int argc, char **argv) {
             box_print("block", BOX_BLOCK, 300);
         } else if (!strcmp(cmd, "loads")) {
             printf("loads %u %d\n", mod_state_loads(), mod_state_current());
+        } else if (!strcmp(cmd, "play")) {
+            printf("play %d %d\n", mod_state_current(), mod_state_same_play());
+        } else if (!strcmp(cmd, "loadscreen") && sscanf(line, "%*s %lu", &u1) == 1) {
+            mod_state_load_screen((int)u1);
         } else if (!strcmp(cmd, "pos")) {
             float v[4][3];
             for (int p = 0; p < 4; p++) memcpy(v[p], gamedata + GD_POSITION + 16 * p, sizeof v[p]);

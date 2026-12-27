@@ -8,6 +8,8 @@
 #include <execinfo.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <link.h>
+#include <poll.h>
 #include <locale.h>
 #include <pwd.h>
 #include <linux/falloc.h>
@@ -1708,13 +1710,13 @@ void plat_reexec(void) {
     _exit(70);
 }
 
-// Whether environment entry e ("NAME=value") is named name.
+// Whether environment entry e ("NAME=value") is named name, up to name's end or its own '='.
 static int env_named(const char *e, const char *name) {
-    size_t n = strlen(name);
+    size_t n = strcspn(name, "=");
     return !strncmp(e, name, n) && e[n] == '=';
 }
 
-int plat_start_copy(const char *set, const char *const *drop) {
+int plat_start_copy(const char *const *set, const char *const *drop) {
     static char args[16384];
     char *argv[256];
     int argc = 0;
@@ -1725,21 +1727,20 @@ int plat_start_copy(const char *set, const char *const *drop) {
     for (size_t i = 0; i < n && argc < 255; i += strlen(args + i) + 1) argv[argc++] = args + i;
     argv[argc] = NULL;
     if (!argc) return 0;
-    // the copy's environment: this process's, less drop and set's name, plus set; this process's own isn't touched
-    char setname[256] = "";
-    const char *eq = set ? strchr(set, '=') : NULL;
-    if (eq && (size_t)(eq - set) < sizeof setname) memcpy(setname, set, (size_t)(eq - set));
+    // the copy's environment: this process's, less drop and set's names, plus set; this process's own isn't touched
     size_t count = 0;
+    for (const char *const *s = set; s && *s; s++) count++;
     for (char **e = environ; e && *e; e++) count++;
     char **envp = malloc((count + 2) * sizeof *envp);
     if (!envp) return 0;
     size_t k = 0;
     for (char **e = environ; e && *e; e++) {
-        int skip = setname[0] && env_named(*e, setname);
+        int skip = 0;
+        for (const char *const *s = set; s && *s && !skip; s++) skip = env_named(*e, *s);
         for (const char *const *d = drop; d && *d && !skip; d++) skip = env_named(*e, *d);
         if (!skip) envp[k++] = *e;
     }
-    if (set) envp[k++] = (char *)set;
+    for (const char *const *s = set; s && *s; s++) envp[k++] = (char *)*s;
     envp[k] = NULL;
     // no descriptor of this process goes to the copy, whether or not it was opened with O_CLOEXEC
     posix_spawn_file_actions_t fa;
@@ -2382,6 +2383,11 @@ int plat_open_url(const char *url) { return strncmp(url, "https://", 8) ? 0 : xd
 void *plat_lib_open(const char *name) { return dlopen(name, RTLD_NOW | RTLD_LOCAL); }
 void *plat_lib_sym(void *lib, const char *name) { return lib ? dlsym(lib, name) : NULL; }
 void plat_lib_close(void *lib) { if (lib) dlclose(lib); }
+int plat_lib_path(void *lib, char *out, size_t cap) {
+    struct link_map *m = NULL;
+    if (!lib || dlinfo(lib, RTLD_DI_LINKMAP, &m) || !m || !m->l_name || !*m->l_name) return 0;
+    return (size_t)snprintf(out, cap, "%s", m->l_name) < cap;
+}
 
 // ---- machine load: /proc/stat and /proc/self/stat for the CPU, hwmon for the temperature, the amdgpu sysfs files of
 // the render device for the GPU.
@@ -2587,6 +2593,8 @@ void plat_child_stop(PlatChild *c) {
     free(c);
 }
 
+void plat_child_kill(PlatChild *c) { kill(c->pid, SIGKILL); }   // it stays a zombie, its id its own, until stop or finish
+
 // Raising a process's nice value needs no privilege; lowering it again would, so this is for good.
 void plat_child_lower(PlatChild *c) {
     if (c && c->pid > 0) setpriority(PRIO_PROCESS, (id_t)c->pid, nice_of(PLAT_PRIO_LOWEST));
@@ -2594,14 +2602,70 @@ void plat_child_lower(PlatChild *c) {
 
 int plat_child_lowers(void) { return 1; }
 
-// A child that died makes the write fail with EPIPE; SIGPIPE is ignored for the process (main.c), as Windows has none.
-int plat_child_write(PlatChild *c, const void *data, size_t n) { return write_all(c->in, data, n); }
+int plat_child_finish(PlatChild *c, uint32_t ms) {
+    if (!c) return -1;
+    close(c->in);
+    int st = 0, code = -1;
+    for (uint32_t waited = 0;; waited += 20) {
+        pid_t r = waitpid(c->pid, &st, WNOHANG);
+        if (r == c->pid) {
+            code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+            break;
+        }
+        if (r < 0 && errno != EINTR) break;
+        if (waited >= ms) {
+            kill(c->pid, SIGKILL);
+            waitpid(c->pid, NULL, 0);
+            break;
+        }
+        plat_sleep_ms(20);
+    }
+    if (c->out >= 0) close(c->out);
+    free(c);
+    return code;
+}
+
+// A child that died makes the write fail with EPIPE. The SIGPIPE that comes with it would end the game: it is held back on
+// this thread and taken away, unless one was waiting before.
+int plat_child_write(PlatChild *c, const void *data, size_t n) {
+    sigset_t set, old, waiting;
+    sigemptyset(&set);
+    sigaddset(&set, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &set, &old);
+    sigpending(&waiting);
+    int ok = write_all(c->in, data, n);
+    if (!ok && !sigismember(&waiting, SIGPIPE)) {
+        const struct timespec now = {0, 0};
+        while (sigtimedwait(&set, NULL, &now) < 0 && errno == EINTR) {}
+    }
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    return ok;
+}
 
 long plat_child_read(PlatChild *c, void *buf, size_t cap) {
     ssize_t k;
     do k = read(c->out, buf, cap);
     while (k < 0 && errno == EINTR);
     return (long)k;
+}
+
+long plat_child_read_for(PlatChild *c, void *buf, size_t cap, uint32_t ms) {
+    const uint64_t end = plat_now_ms() + ms;
+    for (;;) {
+        const uint64_t now = plat_now_ms();
+        struct pollfd p = {.fd = c->out, .events = POLLIN};
+        int n = poll(&p, 1, now < end ? (int)(end - now) : 0);
+        if (n > 0) return plat_child_read(c, buf, cap);
+        if (n < 0 && errno != EINTR) return -1;
+        if (!n && plat_now_ms() >= end) return PLAT_CHILD_QUIET;
+    }
+}
+
+// RLIMIT_DATA counts what the process writes to (its data, the heap, private mappings), not the program's file.
+int plat_helper_process(uint64_t memory_bytes) {
+    const struct rlimit mem = {(rlim_t)memory_bytes, (rlim_t)memory_bytes};
+    prctl(PR_SET_DUMPABLE, 0);   // no dump at all: RLIMIT_CORE does not stop one that goes to a program (systemd-coredump)
+    return !setrlimit(RLIMIT_DATA, &mem);
 }
 
 // ---- local channel (platform.h plat_ipc_*): a Unix stream socket the other program listens on

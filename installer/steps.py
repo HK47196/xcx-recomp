@@ -1,4 +1,4 @@
-"""The nine setup steps of docs/installer.md: check, extract, dlc, lift, compile, prepare, dlss, ffx, cleanup.
+"""The ten setup steps of docs/installer.md: check, extract, dlc, lift, compile, prepare, dlss, ffx, fsr3, cleanup.
 
 Extraction runs in this process through tools/extract.py (the package's sibling tools/, which ships with it) and the
 bundled hactool; lift and compile run the bundled Python on recomp/gen.py and tools/build_game.py, whose output goes to
@@ -6,8 +6,8 @@ bundled hactool; lift and compile run the bundled Python on recomp/gen.py and to
 with the bundled clang (hostcheck.c).
 
 Install folder: exefs/, romfs/ (romfs.bin, index.json), aoc/<index>/ (the add-on content's RomFS), profile/, xcx.exe
-and its DLLs, nvngx_dlss.dll (with --dlss), the FidelityFX library (with --fsr4) and licenses/, romfs-index.bin,
-xcx_xlate.exe, xcx.ini, xcx-install.json.
+and its DLLs, nvngx_dlss.dll (with --dlss), the FidelityFX library (with --fsr4) and licenses/, on Linux
+libffx_fsr3_vk.so, romfs-index.bin, xcx_xlate.exe, xcx.ini, xcx-install.json.
 Temp folder (<temp>/<dest name>-<hash>): check/ (ExeFS of both inputs, the host check), gen/ (C), build/ (objects),
 logs/ (kept by the cleanup).
 """
@@ -26,7 +26,7 @@ import urllib.request
 from pathlib import Path
 
 from . import extracted, ini, nsz, nup, whats_new
-from .layout import APP_ID, BASE, EXE, GAME_EXE, SUPPORTED, version_tag
+from .layout import APP_ID, BASE, EXE, FFX_LICENSE_FILE, GAME_EXE, SUPPORTED, ffx_windows, version_tag
 from .shaders import (CHOICES, CLEAR_MARK, PREPARED, SEED_FILES, clear_cache, prepared_intact,  # noqa: F401
                       prepared_missing, shader_cache)
 from .runner import InstallError, Step
@@ -43,6 +43,9 @@ DEST_EXTRA = 4 * GiB      # beside the RomFS: shader and pipeline caches (about 
 TEMP_NEED = 3 * GiB       # generated C (about 0.9 GB) and objects
 HOSTCHECK = Path(__file__).resolve().parent / 'hostcheck.c'
 STAMP = '.install-key'
+# What a launcher's buttons (recomplauncher.json, "folders") or the player may put into the install folder before the
+# first install: Check lets these through, and no step deletes or replaces what is in them.
+EARLY_FOLDERS = ('mods', 'logs', 'profile')
 PATCHES = 'patches-upd.txt'   # recomp/: code patch sets of 2.0.0 (recomp/patches.py)
 XLATE = 'xcx_xlate' + EXE   # the translator's name beside xcx.exe; runtime/gfx_shader.c starts it by this name
 
@@ -140,6 +143,17 @@ def remove(path):
         shutil.rmtree(path)
     elif path.exists() or path.is_symlink():
         path.unlink()
+
+
+def rename(src, dst):
+    """os.rename, tried again for a moment: on Windows a virus scanner may hold a file just written."""
+    for wait in (0.1, 0.3, 1, 2, None):
+        try:
+            return os.rename(src, dst)
+        except PermissionError:
+            if wait is None:
+                raise
+            time.sleep(wait)
 
 
 def download(rep, step, url, size, sha256, part):
@@ -448,9 +462,7 @@ class Check(Step):
             raise InstallError('check.release_incomplete', paths=missing[:5])
         if dest.exists() and not dest.is_dir():
             raise InstallError('check.dest_not_folder', path=str(dest))
-        own = (ctx.temp, *ctx.temp.parents)   # a temp folder inside the install folder (installer/cli.py) is ours
-        if ctx.mode == 'install' and dest.is_dir() and any(p not in own for p in dest.iterdir()):
-            raise InstallError('check.dest_not_empty', path=str(dest))
+        self.dest_ready(ctx)
         lang = ctx.options.lang or ctx.state.get('lang')
         if not lang:
             raise InstallError('check.lang_missing')
@@ -476,6 +488,17 @@ class Check(Step):
             self.versions(ctx)
         self.game_closed(ctx)   # again on the final plan: verify_kept and versions may plan a step again
         return {}
+
+    @staticmethod
+    def dest_ready(ctx):
+        """Refuse a first install into a folder that holds anything but EARLY_FOLDERS (folders only, a file of such a
+        name is refused) and our own temp folder, which may be inside it (installer/cli.py)."""
+        if ctx.mode != 'install' or not ctx.dest.is_dir():
+            return
+        own = (ctx.temp, *ctx.temp.parents)
+        early = [ctx.dest / name for name in EARLY_FOLDERS]   # compared as paths: in any case on Windows
+        if any(p not in own and not (p in early and p.is_dir()) for p in ctx.dest.iterdir()):
+            raise InstallError('check.dest_not_empty', path=str(ctx.dest))
 
     @staticmethod
     def game_closed(ctx):
@@ -543,7 +566,9 @@ class Check(Step):
         ctx.host = host
 
     def inputs(self, ctx):
-        """Open both files with the keys as the extraction will. Returns the bytes of both Program NCAs."""
+        """Open both files with the keys as the extraction will. Returns the bytes the extraction copies beside the
+        RomFS: both Program NCAs for hactool, none for xcx-builder. When xcx-builder turns out not to run, the merge
+        checks the space for hactool itself (tools/extract.py merge_update_romfs)."""
         o = ctx.options
         if getattr(o, 'extracted', None):
             return self.extracted_inputs(ctx)
@@ -570,7 +595,7 @@ class Check(Step):
             with path.open('rb') as f:
                 dlc_record(f, path, keys)
         del keys
-        return total
+        return 0 if extract.find_builder(ctx.layout.hactool) else total
 
     @staticmethod
     def open_input(f, path, keys, name, is_update):
@@ -838,11 +863,16 @@ class Extract(Step):
 
     def merge(self, ctx, base, update, keys, romfs, expected):
         dest, logs = ctx.dest, ctx.temp / 'logs'
-        ncas = extract.merge_space(base, update, keys)
         watch = Watch(ctx.reporter, 'extract')
 
         def phase(name):
+            if name == 'builder':   # it reports its own progress
+                ctx.reporter.progress('extract', 'merge', force=True)
+                return
+            if not watch.is_alive():
+                watch.start()
             if name == 'copy':
+                ncas = extract.merge_space(base, update, keys)
                 watch.set('copy', lambda: size_of(dest.glob('update-merge-*/*.nca')), ncas)
             elif name == 'merge':
                 watch.set('merge', lambda: size_of(dest.glob('update-merge-*/result/romfs.bin')),
@@ -850,9 +880,10 @@ class Extract(Step):
             else:
                 watch.set(name)
 
-        watch.start()
         try:
-            extract.merge_update_romfs(base, update, keys, ctx.layout.hactool, romfs, logs, phase=phase)
+            on_prog = lambda d, t: ctx.reporter.progress('extract', 'merge', d, t, 'bytes')
+            extract.merge_update_romfs(base, update, keys, ctx.layout.hactool, romfs, logs,
+                                       phase=phase, progress=on_prog)
         except extract.DamagedFile as e:
             raise InstallError('check.input_damaged', input='base' if e.path == base else 'update', path=str(e.path),
                                detail=e.detail) from None
@@ -903,8 +934,13 @@ def dlc_record(f, path, keys):
 class Dlc(Step):
     """Extracts the RomFS of each add-on content file into aoc/<index>/, where xcx.exe mounts it (runtime/fs_host.c
     mount_aoc), and that of each add-on content in a .nup (installer/nup.py) as it is. Without --dlc or a .nup that
-    holds some it keeps what an earlier run extracted."""
+    holds some it keeps what an earlier run extracted. All of it is written to aoc.part/<index>/ first and swapped in
+    once every file came out whole: the game mounts any aoc/<index>/ there is, so a failed run must not leave one half
+    written, or lose a good one."""
     id = 'dlc'
+
+    def idle(self, ctx, record):
+        return '' if record.get('indices') else 'not_needed'   # no add-on content was given, now or before
 
     def key(self, ctx):
         files, aoc = dlc_inputs(ctx), nup_aoc(ctx)
@@ -920,22 +956,49 @@ class Dlc(Step):
         return all((ctx.dest / 'aoc' / str(i)).is_dir() for i in record.get('indices', []))
 
     def run(self, ctx):
-        indices = self.run_nup(ctx)
-        return {'indices': sorted(set(indices + self.run_files(ctx)))}
+        aoc = ctx.dest / 'aoc'
+        real = aoc.resolve()   # aoc may be a link: on the real folder's disk, a rename moves it
+        part = real / 'aoc.part' if os.path.ismount(real) else real.with_name('aoc.part')
+        self.put_back(part, aoc)   # a killed run's
+        remove(part)
+        if not dlc_inputs(ctx) and not nup_aoc(ctx):   # nothing chosen: what is there stays recorded
+            earlier = ctx.state.get('steps', {}).get('dlc', {}).get('indices', [])
+            return {'indices': [i for i in earlier if (aoc / str(i)).is_dir()]}
+        try:
+            indices = sorted(set(self.run_nup(ctx, part) + self.run_files(ctx, part)))
+            for index in indices:
+                aoc.mkdir(exist_ok=True)
+                if os.path.lexists(aoc / str(index)):
+                    rename(aoc / str(index), part / f'{index}.old')
+                rename(part / str(index), aoc / str(index))
+        finally:
+            try:
+                self.put_back(part, aoc)
+            except OSError as e:   # the only good copy is in there: kept for the next run to put back
+                ctx.reporter.log(f'dlc: {part} is kept: {e}')
+            else:
+                shutil.rmtree(part, ignore_errors=True)
+        return {'indices': indices}
 
     @staticmethod
-    def run_nup(ctx):
-        """Write the RomFS of each add-on content of this game in the .nup to aoc/<index>/, as hactool does for an
-        NSP."""
+    def put_back(part, aoc):
+        """Undo a swap that stopped between its two renames: the earlier copy goes back to aoc/<index>/."""
+        for old in part.glob('*.old'):
+            if not os.path.lexists(aoc / old.stem):
+                rename(old, aoc / old.stem)
+
+    @staticmethod
+    def run_nup(ctx, part):
+        """Write the RomFS of each add-on content of this game in the .nup to part/<index>/, as hactool does for
+        an NSP."""
         rep, indices = ctx.reporter, []
         for title_id, files in sorted(nup_aoc(ctx).items()):
             index = aoc_index(title_id)
             if index is None:
                 continue
-            out = ctx.dest / 'aoc' / str(index)
-            remove(out)
+            (part / str(index)).mkdir(parents=True)   # an empty RomFS has no file to make it
             try:
-                nup.write_tree(files, out, lambda d, t: rep.progress('dlc', 'extract', d, t, 'bytes'))
+                nup.write_tree(files, part / str(index), lambda d, t: rep.progress('dlc', 'extract', d, t, 'bytes'))
             except nup.NupError as e:
                 raise InstallError('check.input_damaged', input='game', path=str(ctx.options.extracted['nup']),
                                    detail=str(e)) from None
@@ -943,8 +1006,9 @@ class Dlc(Step):
             indices.append(index)
         return indices
 
-    def run_files(self, ctx):
-        files, dest, rep = dlc_inputs(ctx), ctx.dest, ctx.reporter
+    def run_files(self, ctx, part):
+        """Extract the RomFS of each add-on content file to part/<index>/."""
+        files, rep = dlc_inputs(ctx), ctx.reporter
         if not files:
             return []
         keys_path = Path(ctx.options.keys)
@@ -962,7 +1026,7 @@ class Dlc(Step):
                 with plain.open('rb') as f:
                     title_id, record = dlc_record(f, plain, keys)
                 index = aoc_index(title_id)
-                nca, out = work / f'{index}.nca', dest / 'aoc' / str(index)
+                nca, out = work / f'{index}.nca', part / str(index)
                 copy_range(plain, record['nca_offset'], record['size'], nca)
                 remove(out)
                 out.parent.mkdir(parents=True, exist_ok=True)
@@ -972,6 +1036,9 @@ class Dlc(Step):
                 (ctx.temp / 'logs' / f'dlc-{index}.log').write_text(log, encoding='utf-8')
                 if code or not out.is_dir():
                     raise InstallError('dlc.extract_failed', path=str(path), log=str(ctx.temp / 'logs' / f'dlc-{index}.log'))
+                if extract.HACTOOL_HASH_FAIL.search(log):   # hactool writes the files and exits 0 all the same
+                    raise InstallError('check.input_damaged', input='dlc', path=str(path), detail='its data fails the '
+                                       f"hash check; see {ctx.temp / 'logs' / f'dlc-{index}.log'}")
                 rep.log(f'dlc: {path.name} is add-on content {index} ({title_id})')
                 indices.append(index)
         finally:
@@ -1210,6 +1277,11 @@ class Prepare(Step):
     --prepare-again deletes the shader cache and the list on purpose, to prepare everything afresh."""
     id = 'prepare'
 
+    def idle(self, ctx, record):
+        if self.mode(ctx) == 'off':
+            return 'off'
+        return 'failed' if not record.get('seed_sha256') or record.get('prepared') is False else ''
+
     def key(self, ctx):
         layout = ctx.layout
         # dlc: the census reads the add-on content too, so adding some writes the seed again
@@ -1414,6 +1486,10 @@ class Dlss(Step):
 
     id = 'dlss'
 
+    def idle(self, ctx, record):
+        on = getattr(ctx.options, 'dlss', False) or getattr(ctx.options, 'dlss_file', None)
+        return super().idle(ctx, record) if on else 'off'
+
     def key(self, ctx):
         given = getattr(ctx.options, 'dlss_file', None)
         if given:
@@ -1465,7 +1541,7 @@ class Dlss(Step):
         return {'installed': DLSS_VERSION}
 
 
-# ---- 7. FidelityFX libraries (upscaler = fsr4)
+# ---- 7. FidelityFX libraries (upscaler = fsr4, and fsr3 on Windows)
 
 FFX_VERSION = '2.4.0'   # AMD FidelityFX SDK: FSR 4.1.2 and FSR 3.1
 # The SDK's files at the commit of its tag v2.4.0, the one THIRD_PARTY_NOTICES.md names: the URL says what the pins say
@@ -1481,7 +1557,7 @@ FFX_PINS = {
     FFX_UPSCALER: (f'{FFX_SDK}/signedbin/{FFX_UPSCALER}', 36135696,
                    '4a7e895af6e0b615d40a84d59eb8c2b1054ad91cdd0c739567940270d51bdab7'),
 }
-FFX_LICENSE = ('AMD-FidelityFX-SDK-license.md', f'{FFX_SDK}/docs/license.md', 65770,
+FFX_LICENSE = (FFX_LICENSE_FILE, f'{FFX_SDK}/docs/license.md', 65770,
                '32357259b965d6a8001e9e508ba60eda6034027c5923a7d226ffbaff813c2bfb')
 
 
@@ -1492,17 +1568,12 @@ def amd_gpu(host):
     """An AMD GPU the game would run on among the host check's Vulkan devices: by name ("AMD Radeon RX 9070 XT", RADV's
     "AMD Radeon RX 7900 XTX (RADV NAVI31)"), and integrated ones only on a PC without a discrete GPU, since the game
     takes the first discrete one when there is one (an NVIDIA card beside a Ryzen's "AMD Radeon(TM) Graphics"). Which
-    AMD GPUs FSR 4 does run on, the game learns from the library's version list."""
+    AMD GPUs FSR 4 does run on, the game learns from the library's version list. Asked for the Linux library only, which
+    holds nothing but FSR 4."""
     devices = (host or {}).get('devices', [])
     discrete = any(d.get('type') == VK_DISCRETE for d in devices)
     return any(('AMD' in d['name'].upper() or 'RADEON' in d['name'].upper())
                and (d.get('type') == VK_DISCRETE or not discrete) for d in devices)
-
-
-def ffx_windows():
-    """Which library the Ffx step installs: AMD's DLLs (Windows) or fsr4up-vk built here (Linux). A function, so the
-    tests take both paths on either system."""
-    return os.name == 'nt'
 
 
 def fsr4up():
@@ -1513,13 +1584,13 @@ def fsr4up():
 
 
 class Ffx(Step):
-    """With --fsr4 and an AMD GPU (or --fsr4-any-gpu): the FidelityFX library the game loads for upscaler = fsr4,
-    beside it, and its licences in licenses/. Windows: AMD's signed loader and upscaler DLLs from the FidelityFX SDK
-    repository, pinned. Linux: AMD publishes no Linux library, so fsr4up-vk (installer/fsr4up.py) is built here from
-    AMD's pinned upscaler DLL and fsr4up-vk's source in the release with the bundled toolchain. Each file is handled
-    on its own: one that is neither the pinned one nor the one the last run installed is the player's and is kept, and
-    the other DLL is still fetched. A failure warns and is tried again on the next run; the game runs on FXAA without
-    the library."""
+    """With --fsr4: AMD's upscaler library beside the game and its licences in licenses/. Windows, on every GPU: AMD's
+    signed loader and upscaler DLLs from the FidelityFX SDK repository, pinned; they hold FSR 4, which needs an AMD
+    GPU, and FSR 3.1 (upscaler = fsr3), which does not. Linux, with an AMD GPU or --fsr4-any-gpu: AMD publishes no
+    Linux library, so fsr4up-vk (installer/fsr4up.py), which holds FSR 4 alone, is built here from AMD's pinned
+    upscaler DLL and fsr4up-vk's source in the release with the bundled toolchain. Each file is handled on its own: one
+    that is neither the pinned one nor the one the last run installed is the player's and is kept, and the other DLL is
+    still fetched. A failure warns and is tried again on the next run; the game runs without the library."""
 
     id = 'ffx'
 
@@ -1529,17 +1600,19 @@ class Ffx(Step):
             return list(FFX_PINS)
         return [fsr4up().FSR4UP_SO]
 
+    def idle(self, ctx, record):
+        on = getattr(ctx.options, 'fsr4', False) or getattr(ctx.options, 'fsr4_any_gpu', False)
+        return super().idle(ctx, record) if on else 'off'
+
     def key(self, ctx):   # ffx-2: the record changed ('kept' was True, now the names), so an older one runs again
         o = ctx.options
         if not getattr(o, 'fsr4', False) and not getattr(o, 'fsr4_any_gpu', False):
             return fingerprint('ffx-2', 'off')
-        pins = [FFX_VERSION, *(sha for _, _, sha in FFX_PINS.values()), FFX_LICENSE[3]]
-        if not ffx_windows():
-            m = fsr4up()
-            pins = [FFX_PINS[FFX_UPSCALER][2], FFX_LICENSE[3],
-                    m.FSR4UP_COMMIT, m.FSR4UP_TREE_SHA256]
-        gate = 'any-gpu' if getattr(o, 'fsr4_any_gpu', False) else 'amd'
-        return fingerprint('ffx-2', 'windows' if ffx_windows() else 'linux', gate, *pins)
+        if ffx_windows():
+            return fingerprint('ffx-2', 'windows', FFX_VERSION, *(sha for _, _, sha in FFX_PINS.values()), FFX_LICENSE[3])
+        m = fsr4up()
+        return fingerprint('ffx-2', 'linux', 'any-gpu' if getattr(o, 'fsr4_any_gpu', False) else 'amd',
+                           FFX_PINS[FFX_UPSCALER][2], FFX_LICENSE[3], m.FSR4UP_COMMIT, m.FSR4UP_TREE_SHA256)
 
     def current(self, ctx, record):
         # A run skipped for want of an AMD GPU is current, as Dlss's: Check plans it again once the host probe finds
@@ -1560,9 +1633,9 @@ class Ffx(Step):
         forced = getattr(o, 'fsr4_any_gpu', False)
         if not getattr(o, 'fsr4', False) and not forced:
             return {'files': files}
-        if not forced and not amd_gpu(getattr(ctx, 'host', None)):
+        if not ffx_windows() and not forced and not amd_gpu(getattr(ctx, 'host', None)):
             # The box is ticked by default, so most players without an AMD GPU never chose it: a log line, no warning
-            rep.log('ffx: no AMD GPU among the Vulkan devices, nothing downloaded')
+            rep.log('ffx: no AMD GPU among the Vulkan devices, so no FSR 4 library: nothing downloaded')
             return {'skipped': 'no_amd', 'files': files}
         try:   # each file in the folder is ours (the hash recorded, or the pin) or else the player's
             found = {n: file_sha256(ctx.dest / n) for n in self.files() if (ctx.dest / n).is_file()}
@@ -1582,11 +1655,15 @@ class Ffx(Step):
             return {'kept': kept, 'files': files}
         work = ctx.temp / 'ffx'
         try:
-            # The licence first: a site that fails there has not cost a download of the libraries or a build
-            lic = download(rep, 'ffx', *FFX_LICENSE[1:], work / (FFX_LICENSE[0] + '.part'))
+            # The licence first: a site that fails there has not cost a download of the libraries or a build. Not when
+            # the pinned one is there: a run with every library in place then needs no network.
+            lic, lic_there = None, ctx.dest / 'licenses' / FFX_LICENSE[0]
+            if not lic_there.is_file() or file_sha256(lic_there) != FFX_LICENSE[3]:
+                lic = download(rep, 'ffx', *FFX_LICENSE[1:], work / (FFX_LICENSE[0] + '.part'))
             built = self.fetch_windows(ctx, work, wanted, files) if ffx_windows() else self.build_linux(ctx, work)
-            (ctx.dest / 'licenses').mkdir(parents=True, exist_ok=True)
-            replace_file(lic, ctx.dest / 'licenses' / FFX_LICENSE[0])
+            if lic:
+                lic_there.parent.mkdir(parents=True, exist_ok=True)
+                replace_file(lic, lic_there)
             for name, path in built.items():   # last: a failure above leaves the old ones in place
                 replace_file(path, ctx.dest / name)
                 files[name] = file_sha256(path)
@@ -1637,7 +1714,50 @@ class Ffx(Step):
         return {m.FSR4UP_SO: so}
 
 
-# ---- 8. clean up
+# ---- 8. FSR 3.1 library (Linux, upscaler = fsr3)
+
+class Fsr3(Step):
+    """The Linux release's FSR 3.1 library (installer/layout.py FSR3_SO) beside the game, with AMD's licence in
+    licenses/, on every GPU: upscaler = fsr3 loads it. A step of its own, apart from Ffx: it needs no network, so a
+    failed download there does not cost the player FSR 3.1, and a release with another build of it repeats neither that
+    download nor fsr4up-vk's build. Not part of Compile, whose key must not change for a file the game only loads at
+    run time. Windows has no such step (all_steps): AMD's DLLs hold FSR 3.1 there (Ffx). A dev layout has no library to
+    copy. A library in the install folder that is neither the release's nor the one the last run copied is the player's
+    and is kept."""
+
+    id = 'fsr3'
+
+    def key(self, ctx):
+        lay = ctx.layout
+        return fingerprint('fsr3-1', lay.fsr3_lib, lay.ffx_license) if lay.fsr3_lib else fingerprint('fsr3-1', 'none')
+
+    def current(self, ctx, record):
+        lib = ctx.layout.fsr3_lib
+        return not lib or not record.get('failed') and (ctx.dest / lib.name).is_file()
+
+    def run(self, ctx):
+        rep, lib, lic = ctx.reporter, ctx.layout.fsr3_lib, ctx.layout.ffx_license
+        last = (ctx.record(self.id) or {}).get('sha256')   # our copy's hash; every record carries it on, as Ffx's do
+        ours = {'sha256': last} if last else {}
+        if not lib:
+            return ours
+        target = ctx.dest / lib.name
+        rep.progress('fsr3', 'copy', force=True)
+        try:
+            sha = file_sha256(lib)
+            if target.is_file() and file_sha256(target) not in (sha, last):
+                rep.warning('warn.ffx_kept', path=str(target))
+                return {'kept': True, **ours}
+            (ctx.dest / 'licenses').mkdir(parents=True, exist_ok=True)
+            replace_file(lic, ctx.dest / 'licenses' / lic.name)
+            replace_file(lib, target)
+        except OSError as e:   # a full disk, a file or folder the setup may not read or write
+            rep.warning('warn.fsr3_failed', detail=str(e)[:300])
+            return {'failed': True, **ours}
+        return {'sha256': sha}
+
+
+# ---- 9. clean up
 
 class Cleanup(Step):
     id = 'cleanup'
@@ -1665,4 +1785,5 @@ class Cleanup(Step):
 
 
 def all_steps():
-    return [Check(), Extract(), Dlc(), Lift(), Compile(), Prepare(), Dlss(), Ffx(), Cleanup()]
+    fsr3 = [] if ffx_windows() else [Fsr3()]   # nothing to copy on Windows, so no row for it in the window
+    return [Check(), Extract(), Dlc(), Lift(), Compile(), Prepare(), Dlss(), Ffx(), *fsr3, Cleanup()]

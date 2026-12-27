@@ -39,12 +39,12 @@ CASES = {
     'drift-walk': dict(
         what='a left stick that drifts walks Cross; calibrating it stops him',
         plan=['pad 8000 0 -20 15', *pair('drift'), 'cal', *pair('calibrated')],
-        cal=[cal('calibrated', '8000,0', 'none', 'shown')], moves=['drift'], still=['calibrated'],
+        cal=[cal('calibrated', '8000,0', 'none', 'usable')], moves=['drift'], still=['calibrated'],
         final=('8000,0', 'none')),
     'drift-camera': dict(
         what='a right stick that drifts turns the camera; calibrating it stops the turn',
         plan=['pad 30 -12 14000 0', *pair('drift'), 'cal', *pair('calibrated')],
-        cal=[cal('calibrated', 'none', '14000,0', 'shown')], moves=['drift'], still=['calibrated'],
+        cal=[cal('calibrated', 'none', '14000,0', 'usable')], moves=['drift'], still=['calibrated'],
         final=('none', '14000,0')),
     'drift-deadzone': dict(
         what='a 30 % deadzone hides the drift; the default one does not',
@@ -79,51 +79,51 @@ CASES = {
         plan=['pad 3000 0 3000 0', 'probe before', 'set stick_deadzone_l=40', 'probe after'],
         probe={'before': ['lx>0', 'rx>0'], 'after': ['lx=0', 'rx>0']}),
     'edge-2500': dict(
-        what='an offset of 2500 is rest, not drift: nothing kept, no Clear row',
-        plan=['pad 2500 0 -20 15', 'cal'], cal=[cal('calibrated', 'none', 'none', 'hidden')]),
+        what='an offset of 2500 is rest, not drift: nothing kept, the Clear row stays gray',
+        plan=['pad 2500 0 -20 15', 'cal'], cal=[cal('calibrated', 'none', 'none', 'grayed')]),
     'edge-2501': dict(
         what='an offset of 2501 is drift: kept',
-        plan=['pad 2501 0 -20 15', 'cal'], cal=[cal('calibrated', '2501,0', 'none', 'shown')],
+        plan=['pad 2501 0 -20 15', 'cal'], cal=[cal('calibrated', '2501,0', 'none', 'usable')],
         final=('2501,0', 'none')),
     'edge-spread4000': dict(
         what='a stick that wobbles by 4000 while measured still counts as resting',
-        plan=[REST, 'wobble 0 2000', 'cal'], cal=[cal('calibrated', 'none', 'none', 'hidden')]),
+        plan=[REST, 'wobble 0 2000', 'cal'], cal=[cal('calibrated', 'none', 'none', 'grayed')]),
     'edge-spread4002': dict(
         what='a wobble past 4000 means the stick moved: calibration gives up',
-        plan=[REST, 'wobble 0 2001', 'cal'], cal=[cal('moved', clear='hidden')]),
+        plan=[REST, 'wobble 0 2001', 'cal'], cal=[cal('moved', clear='grayed')]),
     'edge-dead3': dict(
         what='with a 3 % deadzone, an offset inside it is not kept and clears the old one',
         ini={'stick_deadzone_l': '3'},
         plan=['pad 1000 0 -20 15', 'cal', 'pad 900 0 -20 15', 'cal'],
-        cal=[cal('calibrated', '1000,0', 'none', 'shown'), cal('calibrated', 'none', None, 'hidden')]),
+        cal=[cal('calibrated', '1000,0', 'none', 'usable'), cal('calibrated', 'none', None, 'grayed')]),
     'edge-both': dict(
         what='both sticks drifting: both centers kept',
-        plan=['pad 4000 0 -3000 5000', 'cal'], cal=[cal('calibrated', '4000,0', '-3000,5000', 'shown')],
+        plan=['pad 4000 0 -3000 5000', 'cal'], cal=[cal('calibrated', '4000,0', '-3000,5000', 'usable')],
         final=('4000,0', '-3000,5000')),
     'edge-negative': dict(
         what='a drift to the left and up is kept with its signs',
-        plan=['pad -4000 3000 -20 15', 'cal'], cal=[cal('calibrated', '-4000,3000', 'none', 'shown')]),
+        plan=['pad -4000 3000 -20 15', 'cal'], cal=[cal('calibrated', '-4000,3000', 'none', 'usable')]),
     'edge-extreme': dict(
         what='a large center still lets the stick reach both ends',
         plan=['pad 16000 0 -20 15', 'cal', 'probe rest', 'pad 32767 0 -20 15', 'probe right',
               'pad -32768 0 -20 15', 'probe left'],
-        cal=[cal('calibrated', '16000,0', 'none', 'shown')],
+        cal=[cal('calibrated', '16000,0', 'none', 'usable')],
         probe={'rest': ['lx=0'], 'right': ['lx>=32700'], 'left': ['lx<=-32700']}),
     'edge-cap': dict(
         what='a center past half the range is capped at it',
         plan=['pad 20000 -30000 -20 15', 'cal', 'pad 16384 -16384 -20 15', 'probe at-cap'],
-        cal=[cal('calibrated', '16384,-16384', 'none', 'shown')], probe={'at-cap': ['lx=0', 'ly=0']},
+        cal=[cal('calibrated', '16384,-16384', 'none', 'usable')], probe={'at-cap': ['lx=0', 'ly=0']},
         final=('16384,-16384', 'none')),
     'edge-unplug': dict(
         what='a pad unplugged while it is measured: calibration stops, the pad comes back',
         # calibration waits 0.4 s, then samples for 1 s (runtime/ui/menu.cpp CAL_WAIT_NS, CAL_RUN_NS): 30 frames
         # lands inside the sampling at 30, 40 or 60 frames a second
         plan=[REST, 'cal nowait', 'wait 30', 'unplug', 'calwait', 'plug', 'wait 150', 'probe back'],
-        cal=[cal('no pad', clear='hidden')], probe={'back': ['pad=1']}),
+        cal=[cal('no pad', clear='grayed')], probe={'back': ['pad=1']}),
     'edge-nopad': dict(
         what='calibrating with no pad: nothing happens, the pad comes back',
         plan=['unplug', 'wait 30', 'cal', 'plug', 'wait 150', 'probe back'],
-        cal=[cal('no pad', clear='hidden')], probe={'back': ['pad=1']}),
+        cal=[cal('no pad', clear='grayed')], probe={'back': ['pad=1']}),
     'menu-clear': dict(
         what='Clear stick calibration removes both centers',
         ini={'stick_center_l': '4000,0', 'stick_center_r': '-3000,5000'},

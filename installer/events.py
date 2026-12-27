@@ -3,7 +3,8 @@
 Every event has "type" and "t" (seconds since the start). Types:
 
     start     release, mode (install, resume, update), dest, log, steps (the step ids in order)
-    step      step, state: started | done (seconds) | skipped (reason: current, not_needed)
+    step      step, state: started | done (seconds) | skipped (reason: current, not_needed, off,
+              failed, no_rtx, no_amd, not_windows); a step that ran and found nothing to do is started, then skipped
     progress  step, phase, and done/total/unit (bytes, chunks, objects, shaders) when the amount is known
     space     dest, need, free (bytes on the install disk; with the temp folder on the same disk need includes it),
               temp, temp_need, temp_free, same_disk
@@ -22,12 +23,19 @@ import threading
 import time
 from pathlib import Path
 
+from .layout import ffx_windows
+
 CATALOG = Path(__file__).resolve().parent / 'text' / 'en.json'
 PROGRESS_EVERY = 0.5   # seconds between two progress events of one phase
 
 
 def load_catalog(path=CATALOG):
-    return json.loads(path.read_text(encoding='utf-8'))
+    """The texts of a catalog file. Where an install gets the Linux FidelityFX libraries, a text whose id ends in
+    '.linux' stands in for the id without it: the step that gets FSR 4 and FSR 3 on Windows gets FSR 4 alone there."""
+    texts = json.loads(path.read_text(encoding='utf-8'))
+    if not ffx_windows():
+        texts.update({k.removesuffix('.linux'): v for k, v in texts.items() if k.endswith('.linux')})
+    return texts
 
 
 GAME_EXE = 'xcx.exe' if os.name == 'nt' else 'xcx'   # {game_exe} in the catalogs

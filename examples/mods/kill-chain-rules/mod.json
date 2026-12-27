@@ -1,0 +1,31 @@
+{
+  "id": "kill-chain-rules",
+  "name": "Kill Chain",
+  "version": "1.0.0",
+  "requires": ["mod-rules", "answer-chest-bonus"],
+  "logic": {
+    "values": {
+      "kind": {},
+      "chain": {"max": 999}
+    },
+    "tables": {
+      "levels": [[0, 0], [5, 5], [10, 10], [20, 15], [35, 20]]
+    },
+    "answers": {
+      "chest-bonus": {"from": "chain", "through": "levels"}
+    },
+    "texts": {
+      "level": {"en": "Kill Chain {n}: better chest odds", "fr": "Kill Chain {n} : plus de chances de meilleurs coffres"}
+    },
+    "rules": [
+      {"on": "enemy.defeated", "if": ["chain > 0", "kind == event.kind"],
+       "do": ["add chain 1"],
+       "else": ["set kind event.kind", "set chain 1"]},
+      {"on": "enemy.defeated", "if": ["chain == 5"], "do": ["toast level chain"]},
+      {"on": "enemy.defeated", "if": ["chain == 10"], "do": ["toast level chain"]},
+      {"on": "enemy.defeated", "if": ["chain == 20"], "do": ["toast level chain"]},
+      {"on": "enemy.defeated", "if": ["chain == 35"], "do": ["toast level chain"]},
+      {"on": ["party.wiped", "fast.traveled", "zone.moved", "city.entered"], "do": ["set chain 0"]}
+    ]
+  }
+}

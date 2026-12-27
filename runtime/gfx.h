@@ -105,6 +105,10 @@ typedef struct {
 typedef struct { uint8_t type, comps, packed; } GfxShaderIo;   // GFX_TYPE_*, components, 1 with a Component decoration
 int gfx_shader_stage(const GfxShader *s);                   // GFX_STAGE_VS, GFX_STAGE_FS or GFX_STAGE_CS
 int gfx_shader_resources(const GfxShader *s, int kind, const GfxShaderRes **res);   // count of GFX_RES_* kind; array in *res
+#define GFX_SLOT_WATER_HIST (-2)   // GfxShaderRes.slot of the texture vk_water_hist.c supplies
+// The version of a fragment shader with water reflections (water.c), made on the first call; NULL when it draws no water, or
+// the open sea and sea is 0. Render thread only. It has no input id, so no recorded pipeline key names it.
+const GfxShader *gfx_shader_water(const GfxShader *s, int sea);
 uint32_t gfx_shader_slot_mask(const GfxShader *s);                    // texture/image slots whose type its translation read
 uint32_t gfx_shader_inputs(const GfxShader *s, GfxShaderIo io[32]);    // Input Locations (VS attributes, FS varyings) as a mask
 uint32_t gfx_shader_outputs(const GfxShader *s, GfxShaderIo io[32]);
@@ -149,3 +153,14 @@ typedef struct { uint64_t frames, nvn_calls, nvn_distinct, unimplemented, valida
 GfxStats gfx_stats(void);
 void rt_frame_presented(const tex_t *t, uint64_t n);       // boot.c: --frames N ends the run after the Nth present
                                                            // (saves --shot first through read_texels)
+
+// The window as the top or bottom half of a monitor, without a frame, from the start to the end: two games on one
+// screen (coop_couch.h says which half).
+int gfx_window_can_split(void);   // 1 when this window system can do it
+int gfx_window_monitor_at(int *x, int *y);   // the middle of the monitor the window is on; 0 when unknown
+// The keyboard goes to the window in front, so that is the keyboard player's half. give: this window, when it is in
+// front and the other player has the keyboard, puts the other half there. ask: the other half puts this one in front.
+// Both return at once; any thread.
+void gfx_window_give_focus(void);
+void gfx_window_ask_focus(void);
+int gfx_window_other_half(void);   // the other half's window: 0 there is none, 1 there is, 2 it is in front

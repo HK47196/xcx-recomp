@@ -7,11 +7,13 @@
 #include <stdint.h>
 
 // Actions are the bit numbers of libnx HidNpadButton (input.h); 16..23 are the stick directions, which keys drive as
-// stick deflection.
+// stick deflection. B_SCREENSHOT is ours, not the game's: input_shot_key and input_shot_pressed (input.h) read it and
+// the game never sees it.
 enum {
     B_A = 0, B_B, B_X, B_Y, B_STICK_L, B_STICK_R, B_L, B_R, B_ZL, B_ZR, B_PLUS, B_MINUS, B_LEFT, B_UP, B_RIGHT, B_DOWN,
     B_SL_LEFT = 16, B_SL_UP, B_SL_RIGHT, B_SL_DOWN, B_SR_LEFT, B_SR_UP, B_SR_RIGHT, B_SR_DOWN,
-    ACTION_COUNT = 24
+    B_SCREENSHOT = 24,
+    ACTION_COUNT = 25
 };
 
 // Keys and mouse buttons. F1, F10, F11 and Esc belong to the menu and the window, F8 to the flight recorder: no ids.
@@ -34,11 +36,13 @@ enum {
 };
 
 // Gamepad inputs by position (Nintendo layout, as SDL names them), platform-neutral like the key ids. ZL and ZR are the
-// analog triggers; input_win.c translates SDL buttons and axes to these (one place).
+// analog triggers; input.c translates SDL buttons and axes to these (one place). The ones after ZR are on some gamepads
+// only (Share is Capture on a Switch pad; paddle 1 is the upper one of its side) and have no default.
 enum {
     PAD_NONE = 0,
     PAD_SOUTH, PAD_EAST, PAD_WEST, PAD_NORTH, PAD_LSTICK, PAD_RSTICK, PAD_L, PAD_R, PAD_START, PAD_BACK,
     PAD_DPAD_LEFT, PAD_DPAD_UP, PAD_DPAD_RIGHT, PAD_DPAD_DOWN, PAD_ZL, PAD_ZR,
+    PAD_SHARE, PAD_PADDLE_R1, PAD_PADDLE_L1, PAD_PADDLE_R2, PAD_PADDLE_L2, PAD_TOUCHPAD,
     PAD_COUNT
 };
 
@@ -64,17 +68,20 @@ extern InputMap input_map;
 void input_map_reset(void);
 // The script and xcx.ini names, any case when parsed; NULL for an id without one. Actions: A B X Y LCLICK RCLICK L R ZL
 // ZR PLUS MINUS LEFT UP RIGHT DOWN, then LSTICK_LEFT LSTICK_UP LSTICK_RIGHT LSTICK_DOWN and the same for RSTICK (the
-// stick directions the keys drive). Keys: a-z 0-9 space tab lshift ... (key_names in input_map.c). Pads: south east ...
+// stick directions the keys drive), then SCREENSHOT. Keys: a-z 0-9 space tab lshift ... (key_names in input_map.c). Pads: south east ...
 const char *input_action_name(int action);
 const char *input_key_name(int key);
 const char *input_pad_name(int pad);
+// 1 for an action a gamepad button can press: all but the stick directions, which take keys only.
+int input_action_takes_pad(int action);
 // Replaces every binding of the action `button` (an action name) with `list`: comma separated "pad:<name>" and
 // "key:<name>" entries, "key:default" / "pad:default" for that part's defaults, or "none" for no input. A part the list
 // names neither way is left unbound. Pad names are physical buttons, so pad entries go into the gamepad table of every
 // layout; pad:default keeps each layout's own button. Stick directions take keys only. Invalid entries are logged and
 // skipped; when none is valid the action keeps its bindings. 1 when applied.
 int input_map_bind(const char *button, const char *list);
-// Applies the XCX_BIND_<action> settings (cfg_get) over the defaults: at start, and again when one of them changes.
+// Applies the XCX_BIND_<action> settings (cfg_get) over the defaults: at start, and again when one of them changes. The
+// screenshot's default key goes to a button that a line binds to it, unless SCREENSHOT has a line of its own.
 void input_map_configure(void);
 
 // The layout for a XCX_PAD_LAYOUT value: "nintendo" or "xbox" (any case); anything else ("auto", NULL) picks Nintendo
@@ -117,10 +124,16 @@ int input_map_pads_of(const InputMap *m, int action, int layout, uint8_t *out, i
 // action, -1 when none lost it.
 int input_map_set_key(InputMap *m, int action, int slot, int key);
 // action's gamepad button in layout becomes pad; PAD_NONE clears it. The action that had pad takes action's old button
-// (a swap): returns it, -1 when none. A remapped button is physical, so the face buttons (A B X Y) and the changed actions
-// get the result in every layout: the layout setting no longer moves them. A change that puts every button of layout
-// back at its default restores the defaults of every layout instead.
+// (a swap; it is left without one when there was none, but the screenshot does not take the last button of A, B, Plus or
+// Minus, which our menu needs: nothing changes and INPUT_PAD_NEEDED comes back): returns it, -1 when none. A remapped
+// button is physical, so the face buttons (A B X Y) and the changed actions get the result in every layout: the layout
+// setting no longer moves them. The screenshot's button leaves the face buttons alone unless it takes one. A change that
+// puts every button of layout back at its default restores the defaults of every layout instead.
+enum { INPUT_PAD_NEEDED = -2 };
 int input_map_set_pad(InputMap *m, int action, int layout, int pad);
+// Every key, or every gamepad button in every layout, back at its default; the other device's bindings stay.
+void input_map_reset_keys(InputMap *m);
+void input_map_reset_pads(InputMap *m);
 // The bind_ value that gives action its bindings of m: "" when they are the defaults (no line needed), else the entries,
 // with key:default / pad:default for a part at its defaults, or "none".
 void input_map_line(const InputMap *m, int action, char *out, size_t n);

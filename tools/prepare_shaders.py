@@ -22,7 +22,7 @@ Game-derived output stays in the build directory (ignored). The list is read at 
 bundles it; it stays out of the repository), else from refs/ through git with the rows its history dropped
 (tools/shader_list.py); nothing of it is copied into the repository. Needs Python 3.14 (compression.zstd), so run it in .venv-py314 or the embeddable 3.14:
 
-    .venv-py314\\Scripts\\python tools\\prepare_shaders.py build\\v121 [--version v121] [--list <tsv>] [--no-run]
+    .venv-py314\\Scripts\\python tools\\prepare_shaders.py build\\upd [--version upd] [--list <tsv>] [--no-run]
                                                      [--romfs DIR --exefs DIR]   # instead of build\\extracted\\<version>
 """
 import argparse
@@ -130,8 +130,8 @@ def code_hash(stage, control, code, length, c1):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument('build', type=Path, help='build directory holding xcx.exe (build\\v121)')
-    ap.add_argument('--version', default='v121', help='build/extracted/<version>')
+    ap.add_argument('build', type=Path, help='build directory holding xcx.exe (build\\upd)')
+    ap.add_argument('--version', default='upd', help='build/extracted/<version>')
     ap.add_argument('--romfs', type=Path, help='RomFS directory (default build/extracted/<version>/romfs)')
     ap.add_argument('--exefs', type=Path, help='ExeFS directory (default build/extracted/<version>/exefs)')
     ap.add_argument('--list', help='a shader_list.tsv instead of tools/data/shader_list.tsv or refs/MacNativeGames')

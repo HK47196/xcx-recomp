@@ -28,8 +28,8 @@ For a build of your own from source:
 
 1. Follow [building.md](building.md): the toolchain, then build steps 1-6 (Python environments, `config.local.toml`
    with your own paths, extraction, the shader translator, lifting and linking, shader preparation). The result is
-   `build\<ver>\xcx.exe`, with `<ver>` the game version you built (`v143` or `v121`).
-2. Check the build without the game: `build\<ver>\xcx.exe --selftest` must print a pass.
+   `build\upd\xcx.exe` (or `build\<ver>\xcx.exe` if you passed `--version`).
+2. Check the build without the game: `build\upd\xcx.exe --selftest` must print a pass.
 3. To run the build on another of your machines, package a portable folder ([building.md](building.md), "Portable
    folder"). The folder holds game code: for your own machines only.
 4. The installer ([installer.md](installer.md)) is the other route to a machine without the toolchain: it builds the
@@ -45,7 +45,7 @@ From `cmd.exe` in the repository root, with the validation layer on:
 
 ```bat
 set XCX_VK_VALIDATION=1
-build\<ver>\xcx.exe
+build\upd\xcx.exe
 ```
 
 `XCX_VK_VALIDATION=1` turns on the Vulkan validation layer (it comes with the Vulkan SDK). It makes the game slower;

@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "cfg.h"
+#include "coop_couch.h"
 #include "host.h"
 #include "mod_fetch.h"
 #include "platform/platform.h"
@@ -247,20 +248,35 @@ static void copy_str(char *dst, size_t cap, const char *src) {
 static bool test_feed_on(void);   // XCX_UPDATE_FEED is set (feed_override)
 static void rel_free(UpdRelease *r) { free(r->notes); free(r->assets); memset(r, 0, sizeof *r); }
 
-// The body holds <!-- xcx: critical --> (spaces inside the comment are free).
-static bool has_critical_marker(const char *body) {
+// Where the body holds <!-- xcx: <word> --> (spaces around "xcx:" and the word are free), or NULL.
+static const char *find_marker(const char *body, const char *word) {
+    const size_t n = strlen(word);
     for (const char *p = body; p && (p = strstr(p, "<!--")); p += 4) {
         const char *q = p + 4;
         while (*q == ' ' || *q == '\t') q++;
         if (strncmp(q, "xcx:", 4)) continue;
         q += 4;
         while (*q == ' ' || *q == '\t') q++;
-        if (strncmp(q, "critical", 8)) continue;
-        q += 8;
+        if (strncmp(q, word, n)) continue;
+        q += n;
         while (*q == ' ' || *q == '\t') q++;
-        if (!strncmp(q, "-->", 3)) return true;
+        if (!strncmp(q, "-->", 3)) return p;
     }
-    return false;
+    return NULL;
+}
+static bool has_critical_marker(const char *body) { return find_marker(body, "critical") != NULL; }
+
+// A copy of the part of a release's notes the window shows: up to <!-- xcx: window end -->, below which the release page
+// has its long lists (tools/gather_changelog.py writes it), without the blank lines above the marker. All of it without
+// a marker. NULL when nothing is left or without memory.
+static char *window_notes(const char *body) {
+    if (!body) return NULL;
+    const char *end = find_marker(body, "window end");
+    size_t n = end ? (size_t)(end - body) : strlen(body);
+    while (end && n && isspace((unsigned char)body[n - 1])) n--;
+    char *out = n ? malloc(n + 1) : NULL;
+    if (out) { memcpy(out, body, n); out[n] = 0; }
+    return out;
 }
 
 static void digest_hex(const char *digest, char out[65]) {
@@ -372,7 +388,9 @@ static int64_t now_s(void) { return upd_clock ? upd_clock() : (int64_t)(plat_uni
 static void gen_bump(void) { __atomic_fetch_add(&g_gen, 1, __ATOMIC_RELEASE); }
 
 static int g_launcher = -1;           // RECOMPLAUNCHER, read once (atomic: two threads may both ask first)
+// Also the second player's game (coop_couch.h): the first one does the updating, in the same folder.
 static bool launcher(void) {
+    if (coop_couch_guest()) return true;
     int v = __atomic_load_n(&g_launcher, __ATOMIC_ACQUIRE);
     if (v < 0) {
         const char *e = getenv("RECOMPLAUNCHER");
@@ -907,7 +925,7 @@ UpdStatus upd_status(void) {
                 const UpdRelease *s = &g_rel.v[i];
                 UpdRelease *d = &t_snap.v[i];
                 *d = *s;
-                d->notes = s->notes ? strdup(s->notes) : NULL;
+                d->notes = window_notes(s->notes);   // the list and the state file keep the whole body
                 d->assets = s->asset_count ? malloc((size_t)s->asset_count * sizeof *d->assets) : NULL;
                 if (d->assets) memcpy(d->assets, s->assets, (size_t)s->asset_count * sizeof *d->assets);
                 else d->asset_count = 0;

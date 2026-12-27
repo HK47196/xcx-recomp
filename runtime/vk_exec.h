@@ -140,6 +140,14 @@ uint8_t *vk_exec_scratch(VkExec *ex, uint64_t size, VkBuffer *buf, VkDeviceSize 
 extern int vk_lines_on;
 void vk_lines_draw(VkExec *ex);
 void vk_lines_frame(VkImage presented);
+// vk_water_hist.c (XCX_WATER_REFLECTIONS): the row's value (1 lakes and rivers, 2 the open sea too); the water draws'
+// fields from their vertex camera block (0: draw the game's shader) and their added texture; last frame's finished
+// scene, taken as the post passes begin; per present.
+int vk_water_on(void);
+int vk_water_fields(const float *c3, float *o);
+void vk_water_hist_swap(VkDescriptorImageInfo *d);
+void vk_water_hist_pass(VkExec *ex);
+void vk_water_hist_frame(void);
 // vk_bokeh.c (XCX_BOKEH): far bokeh as the game's scaling pass begins, the projection from the scene draws, per present.
 void vk_bokeh_pass(VkExec *ex);
 void vk_bokeh_draw(VkExec *ex);

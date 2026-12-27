@@ -5,6 +5,8 @@
 // MOD_LIMIT, the Lua mods that run at once, is in mod_settings.h: the Mods tab's views are sized by it too.
 #define MOD_REQUIRES_MAX 16          // packages one mod.ini may require
 #define MOD_SOURCE_LIMIT 65536
+#define MOD_WASM_LIMIT (1u << 20)    // a .wasm script: what the builder takes (runtime/wasm_check.c, FILE_MAX)
+#define MOD_WASM_MEMORY (1u << 20)   // and the largest memory it may declare (PAGES there)
 #define MOD_LIST_BYTES 32768         // enabled.txt and catalog.txt: room for 256 ids of 64 characters, ample past MOD_LIMIT
 #define MOD_MEMORY_LIMIT (1024u * 1024u)   // one Lua state
 // All Lua states together: past it a mod is refused memory as past its own limit. 64 mods at their usual 30-40 KiB
@@ -24,6 +26,7 @@ typedef struct {
     char requires[MOD_REQUIRES_MAX][65];
     int require_count, rejected, enabled, api, json;   // api: 1, or 2 for game events and actions (mod_game.h); json: described by mod.json (no mod.ini)
     int local;   // "coop": "local" (coop=local): its effects stay in this game, so co-op partners need not have it (docs/lua-mods.md)
+    int wasm;    // its script is a WebAssembly module (mod_wasm.h); source is the file's bytes
     ModSet dependencies;
     char *source;
     size_t source_size;
@@ -40,7 +43,7 @@ int mod_runtime_action(ModRuntime *runtime,const ModAction *action);
 void mod_runtime_stop(ModRuntime *runtime);
 // Author mode (the MOD_AUTHOR_MODE setting; docs/lua-mods.md, "Author mode"): before mod_runtime_start, a seed other
 // than 0 turns it on for that runtime. It does what the rules leave open, on purpose: the order between mods shuffled
-// at each event, events held back a while, each Lua state started again at each save load, only the floor of steps per
+// at each event, events held back a while, each script started again at each save load, only the floor of steps per
 // listener, and gaps in e.seq. 0 turns it off.
 void mod_runtime_author(unsigned seed);
 int mod_runtime_author_on(void);   // the mode the running runtime started with (the Mods tab's line)

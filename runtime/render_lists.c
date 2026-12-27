@@ -26,11 +26,34 @@
 // core up (kern_core_away): the worker may need a core to finish its job. When the job runs on the render thread itself
 // (the game's mode without the worker, main+0x271ff4), it ends before that thread can flip.
 //
-// Cost: an atomic add and a few loads per job and per flip, plus their rt_call; the open and close hooks test two
-// globals; the map objects' frame step, one load per frame. The flip waits only in the first seconds, for at most
-// tens of milliseconds in our runs. A flip that has waited WAIT_LIMIT_MS goes ahead with the job running and turns
-// the waits off for the rest of the run (logged), so a job that waits for the render thread costs one stall, never a
-// hang.
+// Cost: an atomic add and a few loads per job and per flip, plus their rt_call; a short lock at each list open and
+// close, so at most ten a frame, and one more for each batch of waiting frees; a free costs three short calls and a
+// lock, the job's own neither and the graphics thread's no lock; the map objects' frame step, one load per frame. The
+// flip waits only in the first seconds, for at most tens of milliseconds in our runs. A flip that has waited
+// WAIT_LIMIT_MS goes ahead with the job running and turns the waits off for the rest of the run (logged), so a job
+// that waits for the render thread costs one stall, never a hang.
+//
+// A second thread in an open list. The recorders (one function per state command, main+0x2a0830 to main+0x2a27e0)
+// write at the slot's write pointer, without a lock, when the caller is not the graphics thread and a list is open.
+// The job is meant to be the only one, but main+0x2a1520, which frees a graphics resource, is also called by the
+// game's main thread, for each buffer of a character's model that it drops (main+0x284e40). The game's online
+// controller drops the models of other players' characters that way in the middle of play. Both threads then write at
+// the same place: the replay meets a record of size 0 and never ends, or takes something else for a record and
+// crashes; or main+0x2a2670, which clears a pointer in the list, takes it back and calls through it unless it is null,
+// finds a free's header there and crashes the job. The hook on main+0x2a1520 leaves the graphics thread and the job
+// alone. For any other thread it queues the free while a list is open, and the job records the queue at the end of
+// that list, when it closes it. With no list open the hook calls the game's direct path (main+0x2a3dd0), as the
+// recorder does. No lock is held while game code runs, so a thread that gives its core up never holds one.
+//
+// x0 is the address of the field that holds the resource, in the model's own memory; the free reads and clears the
+// field. For a recorded free that happens when the list is replayed, after the flip, so the field has to last until
+// then. The hook changes nothing about that: the frees that wait are in effect those that the game would have recorded
+// in the same list, and the others are made at once, as in the game. (The hooks run just before the game sets and
+// clears its own open byte. A free in between is only made a little later or earlier than in the game; it never writes
+// to the list from the second thread.)
+//
+// This is the only recorder that another thread called in runs with a check on all of them. By the code,
+// main+0x285250, for a dropped model's instances, can also reach main+0x2a1ab0; that one is not covered.
 //
 // Test keys (runtime/cfg_rows/test_render_lists.inc; environment only, not in builds made with --no-test-hooks):
 //   XCX_RENDER_LIST_WATCH=1        the flip does not wait; the first LOGGED flips that meet a running job are logged.
@@ -51,6 +74,11 @@
 #define SLOT (MAIN + 0x26d48b0)       // int: the slot lists are recorded into
 #define F_JOB (MAIN + 0x272004)
 #define F_FLIP (MAIN + 0x2a3050)
+#define F_FREE (MAIN + 0x2a1520)
+#define F_FREE_NOW (MAIN + 0x2a3dd0)
+#define F_THREAD (MAIN + 0x13d5c60)            // the current thread
+#define F_GRAPHICS_KIND (MAIN + 0x13d6154)     // which kind of thread does the graphics, then
+#define F_THREAD_OF_KIND (MAIN + 0x13d5c90)    // the thread of that kind: the recorders' own test
 #define WAIT_LIMIT_MS 2000u
 #define SPIN_NS 1000000u              // a waiting flip yields this long, then sleeps 1 ms a pass
 #define DELAYED_CLOSES 5
@@ -63,6 +91,10 @@ static int setup_state;               // 0 not yet, 1 being read, 2 done
 static int sync_on = 1, watch, delay_ms;
 static int flip_waits, job_at_flip, moved_closes, delayed;
 static uint32_t flips;
+static PlatMutex frees_lock;          // the four below
+static uint64_t *frees;               // the frees' x0, from other threads while a list is open
+static uint32_t n_frees, cap_frees;
+static int list_open;                 // the job has a list open
 static _Thread_local int in_job, in_flip, is_flip_thread, slot_at_open = -1;
 
 static void setup(void) {
@@ -113,6 +145,53 @@ int rt_map_objects_frame(Cpu *c) {
     return 1;
 }
 
+static int on_graphics_thread(const Cpu *c) {
+    Cpu k = *c;
+    uint64_t me = rt_call(&k, F_THREAD, 0), kind = rt_call(&k, F_GRAPHICS_KIND, 0);
+    return rt_call(&k, F_THREAD_OF_KIND, 1, kind) == me;
+}
+
+int rt_render_list_free(Cpu *c) {
+    if (in_job || on_graphics_thread(c)) return 0;
+    plat_mutex_lock(&frees_lock);
+    int queue = list_open;
+    if (queue) {
+        if (n_frees == cap_frees) {
+            cap_frees = cap_frees ? 2 * cap_frees : 64;
+            frees = realloc(frees, cap_frees * sizeof *frees);
+            if (!frees) rt_fatal("render lists: no memory for %u waiting frees", cap_frees);
+        }
+        frees[n_frees++] = c->x[0];
+    }
+    plat_mutex_unlock(&frees_lock);
+    if (!queue) rt_call(c, F_FREE_NOW, 0);
+    return 1;
+}
+
+static void frees_wait(void) {
+    plat_mutex_lock(&frees_lock);
+    list_open = 1;
+    plat_mutex_unlock(&frees_lock);
+}
+
+// On the job's thread, its list still open: records the waiting frees in it. Once none waits, frees are made at once.
+static void frees_record(const Cpu *c) {
+    for (;;) {
+        plat_mutex_lock(&frees_lock);
+        uint64_t *q = frees;
+        uint32_t n = n_frees;
+        frees = NULL, n_frees = cap_frees = 0;
+        if (!n) list_open = 0;
+        plat_mutex_unlock(&frees_lock);
+        if (!n) return;
+        for (uint32_t i = 0; i < n; i++) {
+            Cpu k = *c;
+            rt_call(&k, F_FREE, 1, q[i]);
+        }
+        free(q);
+    }
+}
+
 // Runs the job itself (the hook returns 1 so the generated body is skipped), counted, with no flip under way.
 int rt_render_job(Cpu *c) {
     if (in_job) return 0;   // the call below, back in the generated function: run its body
@@ -134,15 +213,16 @@ int rt_render_job(Cpu *c) {
     return 1;
 }
 
-// The open and close hooks serve the test keys only.
+// The rest of the open and close hooks serves the test keys only.
 void rt_render_list_open(Cpu *c) {
     (void)c;
+    if (in_job) frees_wait();
     setup();
     if (watch || delay_ms) slot_at_open = (int)LD32(SLOT);
 }
 
 void rt_render_list_close(Cpu *c) {
-    (void)c;
+    if (in_job) frees_record(c);
     setup();
     if (!watch && !delay_ms) return;
     if (delay_ms > 0 && !is_flip_thread && __atomic_load_n(&flips, __ATOMIC_RELAXED) > 0 &&

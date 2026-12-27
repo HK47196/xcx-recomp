@@ -10,9 +10,10 @@ joining), the service's configuration (main+0x4df2a0) and "is the network there"
 messages go through the messaging service's three functions on a topic: its allocator (main+0x1017e50), subscribe
 (main+0x1017ce0) and publish (main+0xbef940).
 
-Six more are for the players (runtime/coop_players.c, docs/sim-online/players.md): the step after a player's object was
-read (main+0x43ebbc), where another game's player is given its party entry here; the queue of records for the other
-games (main+0x4568d0), which an online mission's own state does not enter; the action pool's discard (main+0x4579b0),
+Seven more are for the players (runtime/coop_players.c, docs/sim-online/players.md): the step after a player's object was
+read (main+0x43ebbc), where another game's player is given its party entry here, and the same step of a Skell's object
+(main+0x438580), where another game's player's Skell is given that entry; the
+queue of records for the other games (main+0x4568d0), which an online mission's own state does not enter; the action pool's discard (main+0x4579b0),
 which hands the batches to the pool's publisher instead, as a mission does; a behaviour task's movement input for an
 actor (main+0x1ee8ec), which a companion's copy on a joined game does without; the function that builds a party
 member again after a change of gear (main+0x12bae0), which only takes note that this game's player looks different; and
@@ -35,7 +36,10 @@ Active Members press handler (main+0x89d2bc), where an entry another game's play
 And two for battles: the append to an enemy's list of who fights it
 (main+0x52050), where the owner's player joins a fight another game's player takes up (the call at main+0x4cd0c); and an
 actor's battle counter (main+0x1f0a30), where a joined game leaves out a record's release of a row that counted on a
-character of its player's that was built again (the call at main+0x441550).
+character of its player's that was built again (the call at main+0x441550). And two for the owner's companions' Skells
+(step 11f): an actor's local event queue (main+0x1fdbfc), where an event the AI posts there alone for one of them is also
+published, and the set-target call of a behaviour request's receiver (main+0x1ef3fc from main+0x441c20), left out on a
+joined game for a companion's Skell whose copy already has that target.
 Each hook is at the function's entry, answers only for a session of the add-on's, and otherwise leaves the function as
 it is.
 
@@ -43,7 +47,8 @@ When a station leaves, the game takes the number of its player for a party entry
 Skell that stand there (main+0x44661c), which is right in a mission only. The two calls that look them up
 (main+0x44663c, main+0x446664) get a number without an entry instead. When a session is over, the game
 tells a part of the world (the call at main+0x446e78), which is gone once the player is back at the title: the call is
-left out then. Another build gets no hook.
+left out then. When the event receiver has looked up an event record's actor (the call at main+0x4413fc), the
+records of a received Skell that does not stand yet are kept for it. Another build gets no hook.
 """
 
 BUILD = 'ec4ed46bbc4a9ebbe7ce0af7a4a8ebbc09e5724a'
@@ -53,7 +58,9 @@ UPDATE_CALL, UPDATE_TARGET = 0x45fd80, 0x4dd480
 LEFT_CALLS = {0x44663c: 0x174eec, 0x446664: 0x1751f8}   # a left station's character and Skell, by party entry
 OVER_CALL, OVER_TARGET = 0x446e78, 0x166ec8             # the end of a session, told to a part of the world
 DEFEAT_CALL, DEFEAT_TARGET = 0x1a426c, 0x48088          # a death handler's actor, right after the defeat call or its skip
-CALLS = {UPDATE_CALL: UPDATE_TARGET, **LEFT_CALLS, OVER_CALL: OVER_TARGET, DEFEAT_CALL: DEFEAT_TARGET}
+EVENT_CALL, EVENT_TARGET = 0x4413fc, 0x1f57d0           # an event record's actor, looked up by the record's id
+CALLS = {UPDATE_CALL: UPDATE_TARGET, **LEFT_CALLS, OVER_CALL: OVER_TARGET, DEFEAT_CALL: DEFEAT_TARGET,
+         EVENT_CALL: EVENT_TARGET}
 HOOKS = {
     0x3bb5f0: 'if (rt_coop_start_host(c)) return;',
     0x3bbe90: 'if (rt_coop_start_join(c)) return;',
@@ -63,6 +70,9 @@ HOOKS = {
     0x1017ce0: 'if (rt_coop_topic_subscribe(c)) return;',
     0xbef940: 'if (rt_coop_topic_publish(c)) return;',
     0x43ebbc: 'if (rt_coop_player_read(c)) return;',
+    0x438580: 'rt_coop_skell_read(c);',
+    0x4384ac: 'if (rt_coop_skell_set(c, 0x1b5c, 3)) return;',
+    0x4384fc: 'if (rt_coop_skell_set(c, 0x1b68, 4)) return;',
     0x4568d0: 'if (rt_coop_record_queue(c)) return;',
     0x4579b0: 'if (rt_coop_record_publish(c)) return;',
     0x1ee8ec: 'if (rt_coop_behaviour_move(c)) return;',
@@ -81,6 +91,8 @@ HOOKS = {
     0x89d2bc: 'if (rt_coop_member_pick(c)) return;',
     0x52050: 'if (rt_coop_enemy_engage(c)) return;',
     0x1f0a30: 'rt_coop_enemy_counted(c);',
+    0x1fdbfc: 'rt_coop_skell_ai_event(c);',
+    0x1ef3fc: 'if (rt_coop_skell_copy_target(c)) return;',
 }
 WORDS = {
     0x45fd50: 0xa9ba7bfd,     # stp x29, x30, [sp, #-0x60]!
@@ -92,6 +104,8 @@ WORDS = {
     0x1a424c: 0x373000e8,     # tbnz w8, #6, main+0x1a4268: a copy's death skips the defeat call
     0x1a4264: 0x97fd2d0b,     # bl main+0xef690: the defeat call
     DEFEAT_CALL: 0x97fa8f87,  # bl main+0x48088
+    EVENT_CALL: 0x97f6d0f5,   # bl main+0x1f57d0: the actor of an event record, into [x29, #-4]
+    0x441408: 0x540045a0,     # b.eq main+0x441cbc: no actor, and the record is dropped
     0x3bb5f0: 0xd10343ff,     # sub sp, sp, #0xd0
     0x3bbe90: 0xd10343ff,     # sub sp, sp, #0xd0
     0x4df2a0: 0xa9bf7bfd,     # stp x29, x30, [sp, #-0x10]!
@@ -100,6 +114,9 @@ WORDS = {
     0x1017ce0: 0xd10143ff,    # sub sp, sp, #0x50
     0xbef940: 0xd10403ff,     # sub sp, sp, #0x100
     0x43ebbc: 0xd100c3ff,     # sub sp, sp, #0x30
+    0x438580: 0xd100c3ff,     # sub sp, sp, #0x30
+    0x4384ac: 0x52836b08,     # mov w8, #0x1b58
+    0x4384fc: 0x52836b08,     # mov w8, #0x1b58
     0x4568d0: 0xa9bc7bfd,     # stp x29, x30, [sp, #-0x40]!
     0x4579b0: 0xa9bd7bfd,     # stp x29, x30, [sp, #-0x30]!
     0x1ee8ec: 0xd10183ff,     # sub sp, sp, #0x60
@@ -123,6 +140,14 @@ WORDS = {
     0x4cd0c: 0x940014d1,      # bl main+0x52050: an enemy's AI takes up a fight, and returns to main+0x4cd10
     0x1f0a30: 0xd10183ff,     # sub sp, sp, #0x60
     0x441550: 0x97f6bd38,     # bl main+0x1f0a30: a record's change of a battle counter, which returns to main+0x441554
+    0x1fdbfc: 0xd10103ff,     # sub sp, sp, #0x40
+    0x4805c: 0x9406d6e8,      # bl main+0x1fdbfc: the behaviour task's flight phase 0x29
+    0x482fc: 0x9406d640,      # bl main+0x1fdbfc: the same
+    0x3c7c40: 0x97f8d7ef,     # bl main+0x1fdbfc: the behaviour script's attack 2 or Art start 0x2c
+    0x3c78a0: 0x97f8d8d7,     # bl main+0x1fdbfc: its Art start 0x2c
+    0x3c7ca4: 0x97f8d7d6,     # bl main+0x1fdbfc: its stop 1
+    0x1ef3fc: 0xd10103ff,     # sub sp, sp, #0x40
+    0x441c20: 0x97f6b5f7,     # bl main+0x1ef3fc: a behaviour request's set-target call, which returns to main+0x441c24
 }
 
 
@@ -154,6 +179,8 @@ def call(mod, address, target):
         return f'if (!rt_coop_start_over(c)) f_{target:x}(c);'
     if site == DEFEAT_CALL:
         return f'f_{target:x}(c); rt_coop_enemy_defeated(c);'
+    if site == EVENT_CALL:
+        return f'f_{target:x}(c); rt_coop_skell_event(c);'
     return f'f_{target:x}(c); rt_coop_controller_update(c, c->x[19]);'   # x19: the controller, kept by the callee
 
 

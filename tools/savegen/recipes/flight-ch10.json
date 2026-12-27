@@ -1,0 +1,7 @@
+{
+  "name": "flight-ch10",
+  "about": "After chapter 10 with the License Skell and flight",
+  "after": "10",
+  "flight": true,
+  "skells": ["license"]
+}

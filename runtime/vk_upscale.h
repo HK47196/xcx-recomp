@@ -4,6 +4,7 @@
 // the scene in the frame, jitters it, builds the motion vectors and the bias mask, and puts the upscaled picture in
 // place of the game's FXAA; a backend (VkUpscaler below) runs the upscaler itself.
 #pragma once
+#include "ui_text.h"
 #include "vk.h"
 
 typedef struct VkExec VkExec;
@@ -33,6 +34,10 @@ int vk_upscale_skip_draw(VkExec *ex);
 void vk_upscale_frame(void);   // each present (vk_backend.c present_image)
 int vk_upscale_on(void);       // the upscaler runs (backend up, setting unchanged since start), as of the last present
 const char *vk_upscale_mode(void);   // "DLAA", "Quality", ... as the upscaler last ran; NULL while off (overlay)
+// Why the upscaler setting's value chosen is not the one running, as a short menu text (the F1 menu's Upscaler row):
+// it needs a restart, or the backend's reason (VkUpscaler why_off). UI_TEXT_COUNT when it runs, or when chosen names
+// no temporal upscaler.
+UiTextId vk_upscale_why(const char *chosen);
 // A draw of the scene (with its depth, between the G-buffer and the post passes) on a frame the upscaler runs on: the
 // draws the motion passes below look at.
 int vk_upscale_scene_draw(const VkExec *ex);
@@ -116,6 +121,7 @@ typedef struct {
     void (*device_features)(const VkExtensionProperties *have, uint32_t nhave, void ***tail);
     void (*init)(void);       // after the device exists
     int (*available)(void);   // after init: the upscaler can run on this device
+    UiTextId (*why_off)(void);   // after init, while it cannot run or after it failed: the reason for the menu
     // A feature for the sizes, recorded into cb (the recorder thread has made every call before). 1 on success; on
     // failure 0 after vk_upscale_fail. The quality mode follows from the ratio of w to ow.
     int (*create)(VkCommandBuffer cb, const VkUpscaleSize *s, void **feat);

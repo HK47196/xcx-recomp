@@ -34,10 +34,9 @@ typedef struct {
     int builtin;
     // A Lua mod turned on past the MOD_LIMIT the game runs (mod_library.c, mark_over_limit_locked): it stays off.
     int over_limit;
-    // The mod's own description from its library.ini, in the other menu languages (description.ru,
-    // description.zh-Hans); description above holds the library's text, else library.ini's description.
-    char description_ru[800];     // wider: Cyrillic and CJK take two and three bytes a letter
-    char description_zh_hans[800];
+    // The mod's own description from its library.ini, in Simplified Chinese (description.zh-Hans);
+    // description above holds the library's text, else library.ini's description.
+    char description_zh_hans[800];   // wider: CJK takes three bytes a letter
 } ModLibRow;
 
 enum { MODLIB_IDLE, MODLIB_LOADING, MODLIB_WORKING };

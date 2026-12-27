@@ -159,9 +159,15 @@ class PlanTest(unittest.TestCase):
             self.assertEqual((p.how, p.top, p.files), (how, 'tweaks mod', {names[0]: 'bdat/common.bdat'}))
             self.assertEqual(p.root_files, {names[1]: 'mod.json', names[2]: 'cheats/EC4E.txt'})
             self.assertEqual((p.added, p.left_out), ([], []))
-        # an archive of only such files holds no game files
+        # an archive of only such files is a mod with its mod.json, without questions; without one it holds nothing
+        for g in (self.G, None):
+            p = mod_layout.plan(members('read me.txt', 'm/mod.json', 'm/cheats/EC4E.txt'), g)
+            self.assertEqual((p.how, p.files, p.left_out), ('data', {}, [('read me.txt', 'doc')]))
+            self.assertEqual(p.root_files, {'m/mod.json': 'mod.json', 'm/cheats/EC4E.txt': 'cheats/EC4E.txt'})
+            self.assertFalse(mod_layout.needs_confirm(p))
+            self.assertEqual(mod_layout.describe(p, lambda i, **k: i)[0], 'layout.data')
         with self.assertRaises(mod_layout.LayoutError) as e:
-            mod_layout.plan(members('mod.json', 'cheats/EC4E.txt'), self.G)
+            mod_layout.plan(members('README.md', 'cheats/EC4E.txt'), self.G)
         self.assertEqual(e.exception.id, 'mods.zip_no_romfs')
         with self.assertRaises(mod_layout.LayoutError) as e:
             mod_layout.plan(members('romfs/bdat/common.bdat', 'cheats/a.txt', 'Cheats/A.txt'), self.G)
@@ -289,10 +295,9 @@ class PlanTest(unittest.TestCase):
                                     'isle/romfs/zone/zone0001/old/x.json', 'isle/romfs/zone/zone0001/notes.txt'), g)
         self.assertEqual(p.paint_files, ['Zone/ZONE0001/Reef.JSON', 'zone/zone0001/isle.json'])
         self.assertEqual(p.new_files, ['zone/zone0001/notes.txt', 'zone/zone0001/old/x.json'])
-        for lang, text in (('en', '2 of these are region paint files'), ('ru', '2 из них')):
-            cat = json.loads((ROOT / 'installer' / 'text' / (lang + '.json')).read_text(encoding='utf-8'))
-            lines = mod_layout.describe(p, lambda i, **k: cat[i].format(**k))
-            self.assertTrue(any(text in line and 'zone/zone0001/' in line for line in lines), lines)
+        en = json.loads((ROOT / 'installer' / 'text' / 'en.json').read_text(encoding='utf-8'))
+        lines = mod_layout.describe(p, lambda i, **k: en[i].format(**k))
+        self.assertTrue(any('2 of these are region paint files' in line and 'zone/zone0001/' in line for line in lines), lines)
         self.assertTrue(mod_layout.needs_confirm(p))
         # without a romfs folder the paint files alone place the mod
         p = mod_layout.plan(members('isle/zone/zone0001/isle.json'), g)
@@ -306,10 +311,9 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(p.chart_files, ['Zone/Chart/Ice.JSON', 'zone/chart.json'])
         self.assertEqual(p.paint_files, [])
         self.assertEqual(p.new_files, ['zone/chart/notes.txt', 'zone/chart/old/x.json'])
-        for lang, text in (('en', '2 of these are a region chart'), ('ru', '2 из них')):
-            cat = json.loads((ROOT / 'installer' / 'text' / (lang + '.json')).read_text(encoding='utf-8'))
-            lines = mod_layout.describe(p, lambda i, **k: cat[i].format(**k))
-            self.assertTrue(any(text in line and 'zone/chart/' in line for line in lines), lines)
+        en = json.loads((ROOT / 'installer' / 'text' / 'en.json').read_text(encoding='utf-8'))
+        lines = mod_layout.describe(p, lambda i, **k: en[i].format(**k))
+        self.assertTrue(any('2 of these are a region chart' in line and 'zone/chart/' in line for line in lines), lines)
         self.assertTrue(mod_layout.needs_confirm(p))
         # without a romfs folder the chart alone places the mod
         p = mod_layout.plan(members('ice/zone/chart.json', 'ice/zone/chart/a.json'), g)
@@ -351,16 +355,13 @@ class PlanTest(unittest.TestCase):
 
     def test_describe_uses_every_line_the_catalog_has(self):
         en = json.loads((ROOT / 'installer' / 'text' / 'en.json').read_text(encoding='utf-8'))
-        ru = json.loads((ROOT / 'installer' / 'text' / 'ru.json').read_text(encoding='utf-8'))
         used = []
         cat = lambda i, **k: used.append(i) or en[i].format(**k)
         for m, g in ((members('m/chr/np/a.wimdo', 'm/chr/np/b', 'exefs/x', 'r.txt', 'other/y'), self.G),
                      (members(*(f'romfs/f{i}' for i in range(20))), None),
                      (members('romfs/mod/a'), None), (members('m/bdat/a'), None)):
             mod_layout.describe(mod_layout.plan(m, g), cat)
-        self.assertTrue(set(used) <= set(en) and set(used) <= set(ru))
-        ids = {i for i in en if i.startswith(('layout.', 'archive.'))} | {i for i in en if i.startswith('mods.')}
-        self.assertEqual(sorted(ids - set(ru)), [])
+        self.assertTrue(set(used) <= set(en))
 
 
 class ManualTest(unittest.TestCase):
@@ -378,6 +379,25 @@ class ManualTest(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_a_mod_without_game_files(self):
+        # a mod.json with rules or settings alone installs; one that names a script does not, and leaves nothing behind
+        path = Path(self.tmp.name) / 'Rules.zip'
+        for card, script in ((b'{"rules": []}', False), (b'{"script": "a.lua"}', True)):
+            with zipfile.ZipFile(path, 'w') as z:
+                z.writestr('Rules/mod.json', card)
+                z.writestr('Rules/readme.txt', b'read me')
+            if script:
+                with self.assertRaises(mods.ModError) as e:
+                    mods.add_archive(self.dest, path)
+                self.assertEqual(e.exception.id, 'mods.zip_no_romfs')
+                self.assertEqual([p.name for p in (self.dest / 'mods').iterdir() if p.is_dir()], [])
+                continue
+            mid = mods.add_archive(self.dest, path)
+            folder = self.dest / 'mods' / mid
+            self.assertEqual(sorted(p.name for p in folder.iterdir()), ['library.ini', 'mod.json'])
+            self.assertEqual(mods.kind_of(self.dest / 'mods', mid), 'romfs')
+            mods.remove(self.dest, mid)
 
     def test_install_from_the_players_download(self):
         with self.assertRaises(mods.ModError) as e:

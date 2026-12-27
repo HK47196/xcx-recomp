@@ -17,6 +17,9 @@
 // world loaded, the leader present for a second and, with the capture on, the camera drawn near them, and a jump
 // asked for before has landed. A move asked for during a load is dropped by the game.
 //   pos <label>        log the leader's position, zone and facing
+//   fight <label>      log the fight: the leader's and their target's HP, TP and buffs, the cursor, the Overdrive, the
+//                      squad's morale and the leader's soul voice
+//   foes <label> [<row>]   log where the loaded enemies are
 //   warp [<zone>:]<x>,<y>,<z> [@<deg>], warp +<dx>,<dy>,<dz> [@<deg>]   move the party there: within 250 units at once,
 //                      farther by the game's map jump (fade, load), facing as now or <deg> (0 +z, 90 +x). The line
 //                      waits for the arrival (move_wait), up to 60 s, logs "menu: test warp ...: arrived", then lets
@@ -27,8 +30,9 @@
 //                      is first ready, with no plan: for a person framing a view by hand.
 //   spot <name>        warp to a saved test spot, restore its zoom and turn the camera to its yaw and pitch
 //   spotsave <name> [note]   save the place and view as it is now (spots.jsonl and a picture, below)
-//   turn <deg>|@<yaw> [pitch], turn relearn   turn the camera with the fake pad's right stick
+//   turn <deg>|@<yaw>|to:<x>,<z>|target [pitch], turn relearn   turn the camera with the fake pad's right stick
 // turn and spot need XCX_FAKE_PAD (the stick they turn the camera with).
+#include "battle_actors.h"
 #include "cfg.h"
 #include "dev_warp.h"
 #include "host.h"
@@ -387,8 +391,10 @@ static int spot_find(const char *name, Spot *out) {
 // camera behind the leader after a fast travel while the 12 frames run) would park the camera facing the opposite way
 // for good (yaw) or pinned at its limit (pitch), so while an axis's stick is held, every 30 frames its error must have
 // shrunk; if not, that axis's direction is flipped (in a run of 62 views, 5 ended ~180 degrees off in yaw
-// and 3 pinned at pitch +51 while asked for -20 before this check).
-typedef struct { int frames; int sign[2], learned[2], pushed[2]; float start[2]; int held[2]; float held_err[2]; } FaceState;
+// and 3 pinned at pitch +51 while asked for -20 before this check). What a yaw that moves (turn target) adds to the
+// error is taken out of both, so they see the camera's own way only; a jump to the other side (a new target) starts
+// both over.
+typedef struct { int frames; int sign[2], learned[2], pushed[2]; float start[2]; int held[2]; float held_err[2], want; } FaceState;
 static FaceState FS;
 static void face_begin(void) {   // the stick's direction per axis is learned once per boot and kept
     static int first = 1;
@@ -422,16 +428,22 @@ static int face_step(float want_yaw, float want_pitch, float tol, float *ey_out,
     if (ey_out) *ey_out = ey;
     if (ep_out) *ep_out = ep;
     if (fabsf(ey) < tol && fabsf(ep) < tol * 2) { input_fake_pad_set(ax); return 1; }
+    const float moved = wrap180(want_yaw - FS.want);   // 0 but in a turn target; a new turn sets both below afresh
+    FS.want = want_yaw, FS.start[0] += moved, FS.held_err[0] += moved;
+    if (fabsf(moved) > 10 && (ey > 0) != (wrap180(ey - moved) > 0)) {   // the stick turns around for the target's sake
+        FS.held[0] = 0;
+        if (!FS.learned[0]) FS.pushed[0] = 0;
+    }
     int f = FS.frames++;
     const float err[2] = {ey, ep};
     for (int i = 0; i < 2; i++) {
         if (FS.learned[i] && fabsf(err[i]) > 8) {   // this axis's stick is held: it must be getting closer
-            if (!FS.held[i]) FS.held_err[i] = fabsf(err[i]);
+            if (!FS.held[i]) FS.held_err[i] = err[i];
             if (++FS.held[i] >= 30) {
-                if (fabsf(err[i]) > FS.held_err[i] - 1) {
+                if (fabsf(err[i]) > fabsf(FS.held_err[i]) - 1) {
                     FS.sign[i] = -FS.sign[i];
                     rt_log("world probe: turn: %s error %.1f not shrinking over 30 frames (from %.1f): stick direction flipped",
-                           i ? "pitch" : "yaw", err[i], FS.held_err[i]);
+                           i ? "pitch" : "yaw", err[i], fabsf(FS.held_err[i]));
                 }
                 FS.held[i] = 0;
             }
@@ -467,6 +479,89 @@ static int line_pos(const char *label, uint64_t frame) {
     return 0;
 }
 
+static void put_fighter(char *s, int size, uint64_t act) {
+    uint32_t hp, max, tp;
+    BattleBuff b[BATTLE_BUFFS];
+    char h[32] = "?", t[16] = "?";   // what can't be read
+    if (battle_actor_hp(act, &hp, &max)) snprintf(h, sizeof h, "%u/%u", hp, max);
+    if (battle_actor_tp(act, &tp)) snprintf(t, sizeof t, "%u", tp);
+    const int n = battle_actor_buffs(act, b);
+    int at = snprintf(s, (size_t)size, "hp %s tp %s buffs%s", h, t, n < 0 ? " ?" : "");
+    for (int i = 0; i < n && at < size; i++)
+        at += snprintf(s + at, (size_t)(size - at), " %u:%u:%.1f", b[i].row, b[i].level, (double)b[i].left);
+}
+
+// fight <label>: what the battle screen shows, as text: the leader's and their target's HP, TP and buffs
+// (<row>:<level>:<seconds left>), the art under the palette's cursor, the leader's Overdrive, the squad's morale, the
+// cue of the leader's soul voice. "?" is what can't be read.
+static int line_fight(const char *label, uint64_t frame) {
+    const uint64_t leader = battle_actor_leader();
+    uint64_t foe = 0;
+    char s[1400], r[16] = "?", p[16] = "?", away[24] = "?";
+    uint32_t row, part, cursor, hits;
+    float d, left;
+    if (!leader) return rt_log("menu: test fight %s: none (no party leader%s)", label, no_leader_why()), 0;
+    put_fighter(s, sizeof s, leader);
+    rt_log("menu: test fight %s: frame %llu leader %s", label, (unsigned long long)frame, s);
+    if (battle_actor_cursor(leader, &cursor)) rt_log("menu: test fight %s: cursor on art %u", label, cursor);
+    else rt_log("menu: test fight %s: cursor ?", label);
+    if (!battle_actor_target(leader, &foe)) rt_log("menu: test fight %s: target ?", label);
+    else if (!foe) rt_log("menu: test fight %s: target none", label);
+    else {
+        if (battle_actor_row(foe, &row)) snprintf(r, sizeof r, "%u", row);
+        if (battle_actor_aim(leader, &part)) snprintf(p, sizeof p, "%u", part);
+        if (battle_actor_dist(leader, foe, &d)) snprintf(away, sizeof away, "%.1f", (double)d);
+        put_fighter(s, sizeof s, foe);
+        rt_log("menu: test fight %s: target %s part %s at %s m %s", label, r, p, away, s);
+    }
+    if (!battle_overdrive(&hits, &left)) rt_log("menu: test fight %s: overdrive ?", label);
+    else if (left > 0) rt_log("menu: test fight %s: overdrive %u hits, %.1f s left", label, hits, (double)left);
+    else rt_log("menu: test fight %s: overdrive none", label);
+    char m[40] = "?", v[16] = "?";
+    uint32_t level, cue;
+    if (battle_morale(&level, &left)) level ? snprintf(m, sizeof m, "%u, %.1f s left", level, (double)left) : snprintf(m, sizeof m, "0");
+    if (battle_soul_cue(leader, &cue)) cue ? snprintf(v, sizeof v, "cue %u", cue) : snprintf(v, sizeof v, "none");
+    rt_log("menu: test fight %s: morale %s, soul voice %s", label, m, v);
+    return 0;
+}
+
+// foes <label> [<row>]: where the loaded enemies are, those of that CHR_EnList row, or without one those within 300 m.
+static int line_foes(const char *args, uint64_t frame) {
+    enum { SHOWN = 32, ACTORS = 512 };
+    static BattleActor a[ACTORS];
+    char label[48] = "", num[8] = "";
+    int at = 0, used = 0;
+    const int words = sscanf(args, "%47s%n %7s%n", label, &at, num, &used);
+    const long want = words == 2 && strspn(num, "0123456789") == strlen(num) ? atol(num) : 0;
+    if (words < 1 || (args[at] && args[at] != ' ') || args[words == 2 ? used : at] || (words == 2 && (want < 1 || want > 0xFFFF)))
+        return rt_log("menu: test foes %.60s: not <label> [<row 1 to 65535>]", args), 0;
+    float me[3];
+    if (!dev_warp_player_pos(me))
+        return rt_log("menu: test foes %s: none (no party leader%s)", label, no_leader_why()), 0;
+    int found = 0, blank = 0;
+    const int n = battle_actors(a, ACTORS, 0);
+    if (!n) return rt_log("menu: test foes %s: ? (the fighters cannot be read)", label), 0;   // the leader is one of them
+    for (int i = 0; i < n; i++) {
+        if (a[i].side != ACTOR_ENEMY) continue;
+        uint32_t row, hp, max;
+        const float d = hypotf(a[i].pos[0] - me[0], a[i].pos[2] - me[2]);
+        char h[32] = "?", r[16] = "?";
+        if (battle_actor_row(a[i].act, &row)) snprintf(r, sizeof r, "%u", row);
+        else if (want) { blank++; continue; }
+        if (want ? row != (uint32_t)want : d > 300) continue;
+        if (++found > SHOWN) continue;
+        if (battle_actor_hp(a[i].act, &hp, &max)) snprintf(h, sizeof h, "%u/%u", hp, max);
+        rt_log("menu: test foes %s: frame %llu row %s at %.1f %.1f %.1f, %.1f m away and %+.1f up, hp %s%s", label,
+               (unsigned long long)frame, r, (double)a[i].pos[0], (double)a[i].pos[1], (double)a[i].pos[2], (double)d,
+               (double)(a[i].pos[1] - me[1]), h, a[i].fighting ? ", in a fight" : "");
+    }
+    if (found > SHOWN) rt_log("menu: test foes %s: %d more left out", label, found - SHOWN);
+    if (blank) rt_log("menu: test foes %s: %d with a row that cannot be read", label, blank);
+    if (n == ACTORS) rt_log("menu: test foes %s: %d fighters looked at, any past them not", label, ACTORS);
+    if (!found) rt_log("menu: test foes %s: frame %llu none", label, (unsigned long long)frame);
+    return 0;
+}
+
 // A move (warp and spot): asked for, then waited for. dev_warp makes it at the game's next frame update; it has arrived
 // once the leader has left where they stood, stands within ARRIVE_XZ of the target in x and z (y is where the ground or
 // the sea puts them), and the scene camera, in a frame drawn after the move, is within ARRIVE_CAM of them. A map jump
@@ -478,6 +573,12 @@ static int line_pos(const char *label, uint64_t frame) {
 #define SETTLE_NS 500000000ull       // after a move within the zone
 #define SETTLE_JUMP_NS 1500000000ull // after a map jump, which fades in from black after its load
 static struct { int on, moved; uint64_t t0, cam_frame; float want[3], from[3]; } MV;
+
+static int jump_next;
+int world_probe_jump_next(int on) {
+    const int was = jump_next;
+    return jump_next = on, was;
+}
 
 static float xz_off(const float a[3], const float b[3]) {
     return sqrtf((a[0] - b[0]) * (a[0] - b[0]) + (a[2] - b[2]) * (a[2] - b[2]));
@@ -495,10 +596,11 @@ static int move_start(const char *what, uint32_t zone, const float to[3], float 
         MV.on = 0;
         return 1;
     }
-    if (!dev_warp_request(zone, to, rot)) {
+    if (!(jump_next ? dev_warp_request_jump(zone, to, rot) : dev_warp_request(zone, to, rot))) {
         rt_log("menu: test %s: NOT moved (the warp was refused)", what);
         return 0;
     }
+    jump_next = 0;
     memcpy(MV.want, to, sizeof MV.want), memcpy(MV.from, at, sizeof MV.from);
     MV.on = 1, MV.moved = 0, MV.t0 = plat_now_ns(), MV.cam_frame = cam_frame();
     return 1;
@@ -619,8 +721,16 @@ static struct {
     int phase;                    // 0 idle, 1 the move, 4 the stream-in until T.until_ns, 2 zoom, 3 face
     uint64_t until, start, moved, until_ns;
     float zoom_want, zoom_last, yaw, pitch;
+    int foe;                      // face the leader's target, wherever it goes: a fight can't wait for an exact view
     char what[64];
 } T;
+
+// The way from the leader to the enemy they target. 0, and out untouched, without one.
+static int target_yaw(float *out) {
+    const uint64_t leader = battle_actor_leader();
+    uint64_t foe = 0;
+    return battle_actor_target(leader, &foe) && battle_actor_yaw(leader, foe, out);
+}
 
 static int turn_frame(uint64_t frame) {
     if (T.phase == 1) {
@@ -662,8 +772,9 @@ static int turn_frame(uint64_t frame) {
     if (frame < T.until) return -1;
     float ey = 0, ep = 0;
     if (!T.start) T.start = frame, face_begin();
-    int there = face_step(T.yaw, T.pitch, 1.0f, &ey, &ep);
-    if (!there && frame - T.start < 900) return -1;
+    if (T.foe) target_yaw(&T.yaw);   // a target that is gone: the last way to it
+    int there = face_step(T.yaw, T.pitch, T.foe ? 6.0f : 1.0f, &ey, &ep);
+    if (!there && frame - T.start < (T.foe ? 150 : 900)) return -1;
     int16_t zero[4] = {0, 0, 0, 0};
     input_fake_pad_set(zero);
     float pl[3] = {0, 0, 0}, yaw = 0, pitch = 0;
@@ -673,7 +784,7 @@ static int turn_frame(uint64_t frame) {
            "%.3f %.3f %.3f", T.what, there ? "facing" : "NOT facing", yaw, T.yaw, pitch, T.pitch,
            (unsigned long long)(frame - T.start), pl[0], pl[1], pl[2]);
     T.phase = 0;
-    return 20;   // the camera settles before the next line (a picture)
+    return T.foe ? 0 : 20;   // the camera settles before the next line (a picture); a fight goes on
 }
 
 static int need_fake_pad(const char *what) {
@@ -682,7 +793,8 @@ static int need_fake_pad(const char *what) {
     return 0;
 }
 
-// turn <degrees>|@<yaw> [pitch]: turn the camera by that much yaw (right +), or to that yaw; pitch kept or set
+// turn <degrees>|@<yaw>|to:<x>,<z>|target [pitch]: turn the camera by that much yaw (right +), to that yaw, or the way from
+// the leader to that place or to the enemy they target; pitch kept or set
 static int line_turn(const char *args, uint64_t frame) {
     if (T.phase) return turn_frame(frame);
     if (!strcmp(args, "relearn")) {
@@ -692,10 +804,32 @@ static int line_turn(const char *args, uint64_t frame) {
     }
     snprintf(T.what, sizeof T.what, "turn %.56s", args);
     float yaw = 0, pitch = 0, d = 0, want_pitch = 1000;
-    int absolute = args[0] == '@', used = 0;
-    int n = sscanf(args + absolute, "%f%n %f%n", &d, &used, &want_pitch, &used);
-    if (n < 1 || args[absolute + used] || !isfinite(d) || (n == 2 && !(want_pitch >= -90 && want_pitch <= 90))) {
-        rt_log("menu: test %s: not <degrees>|@<yaw> [pitch -90 to 90] or relearn", T.what);
+    const int foe = !strncmp(args, "target", 6) && (!args[6] || args[6] == ' ');
+    const int place = !strncmp(args, "to:", 3), absolute = foe || place || args[0] == '@';
+    const char *rest = args + (foe ? 6 : place ? 3 : absolute);
+    int used = 0, n;   // the values read: the way (1), then the pitch
+    float z = 0, p[3];
+    if (foe) n = 1 + (sscanf(rest, " %f%n", &want_pitch, &used) == 1);
+    else if (place) {
+        int at = 0;
+        n = sscanf(rest, "%f,%f%n %f%n", &d, &z, &at, &want_pitch, &used) - 1;
+        if (n < 2) used = at;
+        if (n >= 1 && rest[at] && rest[at] != ' ') n = 0;
+    }
+    else n = sscanf(rest, "%f%n %f%n", &d, &used, &want_pitch, &used);
+    if (n < 1 || rest[used] || !isfinite(d) || !isfinite(z) || (n == 2 && !(want_pitch >= -90 && want_pitch <= 90))) {
+        rt_log("menu: test %s: not <degrees>|@<yaw>|to:<x>,<z>|target [pitch -90 to 90] or relearn", T.what);
+        return 0;
+    }
+    if (place) {
+        if (!dev_warp_player_pos(p)) {
+            rt_log("menu: test %s: no party leader%s", T.what, no_leader_why());
+            return 0;
+        }
+        d = atan2f(d - p[0], z - p[2]) * 57.29578f;   // 0 is +z, 90 is +x
+    }
+    if (foe && !target_yaw(&d)) {
+        rt_log("menu: test %s: no target", T.what);
         return 0;
     }
     if (!need_fake_pad(T.what)) return 0;
@@ -703,7 +837,7 @@ static int line_turn(const char *args, uint64_t frame) {
         rt_log("menu: test %s: no camera yet", T.what);
         return 0;
     }
-    T.phase = 3, T.start = 0, T.until = 0, T.yaw = wrap180(absolute ? d : yaw + d);
+    T.phase = 3, T.start = 0, T.until = 0, T.foe = foe, T.yaw = wrap180(absolute ? d : yaw + d);
     T.pitch = n == 2 ? want_pitch : pitch;
     return -1;
 }
@@ -726,7 +860,7 @@ static int line_spot(const char *name, uint64_t frame) {
     }
     s.player[1] += 1.0f;   // a little above the ground: the leader drops onto it
     if (!move_start(T.what, s.zone, s.player, NAN)) return 0;
-    T.yaw = s.yaw, T.pitch = s.pitch, T.zoom_want = s.cam_dist;
+    T.foe = 0, T.yaw = s.yaw, T.pitch = s.pitch, T.zoom_want = s.cam_dist;
     T.phase = 1, T.start = 0;
     (void)frame;
     return -1;
@@ -793,6 +927,7 @@ static void probe_frame(uint64_t frame) {
 // The plan lines; camera: a plan with this line turns the camera capture on from its first frame.
 static const struct { const char *name; TestPlanOp run; int camera; } OPS[] = {
     {"cam", line_cam, 1},   {"pos", line_pos, 0},   {"warp", line_warp, 1},         {"jump", line_jump, 1},
+    {"fight", line_fight, 0}, {"foes", line_foes, 0},
     {"turn", line_turn, 1}, {"spot", line_spot, 1}, {"spotsave", line_spotsave, 1},
 };
 
@@ -804,10 +939,11 @@ void test_world_probe_init(void) {
     const char *plan = test_key("XCX_MENU_TEST_CAL");
     FILE *f = plan && *plan ? fopen(plan, "r") : NULL;
     if (!f) return;
-    char line[600], op[24];
+    char line[600], op[24], sub[8];
     for (int ln = 1; fgets(line, sizeof line, f); ln++) {   // a line's first word, as ui/menu.cpp plan_parse reads it
         const char *s = ln == 1 && !memcmp(line, "\xEF\xBB\xBF", 3) ? line + 3 : line;   // UTF-8 BOM
         if (sscanf(s, "%23s", op) != 1) continue;
+        if (!strcmp(op, "lab") && sscanf(s, "%*s %7s", sub) == 1 && !strcmp(sub, "again")) cam_enable();   // it warps
         for (size_t i = 0; i < sizeof OPS / sizeof OPS[0]; i++)
             if (OPS[i].camera && !strcmp(op, OPS[i].name)) cam_enable();
     }

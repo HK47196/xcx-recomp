@@ -15,7 +15,7 @@ Two kinds of mod, as the library's index-3.json lists them (INDEX_FILE):
          region map, zone/zone0001.atr, and combines placement files, gimmick/<zone>/arrangement_*.gimk, instead:
          runtime/bdat_merge.c, runtime/gimk_merge.c); a mod turned on goes last, at the lowest priority (as in the
          game's Mods tab), and is
-         moved up there if it should win.
+         moved up there if it should win. A mod.json without a romfs folder (rules or data alone) is one too.
 A game-file mod comes from its author's page as a zip or RAR (installer/archive.py), ideally in the Switch layout:
 romfs/<path>, or romfs/mod/<path> for mods made for the XCXDE mod loader, possibly inside top folders
 (atmosphere/contents/<title id>/romfs). exefs/ (Switch code) is not used. An archive without a romfs folder is read by
@@ -154,12 +154,44 @@ def kind_of(root, mid, record=None):
         return 'romfs'
     if (folder / 'mod.ini').is_file() or script_mod(folder):
         return 'lua'
-    return None
+    return 'romfs' if data_only(folder) else None
+
+
+def data_only(folder):
+    """A mod without files of the game's, such as one of rules alone (docs/mod-logic.md): a mod.json that names no
+    script, no mod.ini, and no romfs folder below it (one that normalise could not use: it says why). A link is not
+    followed, as the game follows none here: a linked mod.json is none, a linked romfs is one that can't be used. It switches in
+    romfs-enabled.txt as a game-file mod does. runtime/mod_library.c, data_only, is the same."""
+    card, romfs = folder / 'mod.json', folder / 'romfs'
+    return (not (folder / 'mod.ini').is_file() and card.is_file() and not card.is_symlink() and not script_mod(folder)
+            and not romfs.is_symlink() and not find_romfs(folder))
+
+
+JSON_TOKEN = re.compile(rb'"((?:\\.|[^"\\])*)("?)|[{}\[\]]', re.DOTALL)
+JSON_SCRIPT = re.compile(rb'[ \t\r\n]*:[ \t\r\n]*"([^"\\]*)"')
+JSON_MEMBER = re.compile(rb'[ \t\r\n]*:')
+
+
+def names_script(data):
+    """Whether the bytes of a mod.json name a script, found as the game finds it (runtime/mod_json.h, json_names_script):
+    the first top-level "script" counts, and neither a byte order mark nor JSON that is wrong elsewhere hides it. A
+    strict reader here would call a mod harmless whose code the game runs."""
+    depth = at = 0
+    while token := JSON_TOKEN.search(data, at):
+        at = token.end()
+        if token[1] is None:
+            depth += 1 if token[0] in b'{[' else -1
+        elif not token[2]:   # a string without its end
+            return False
+        elif depth == 1 and token[1] == b'script' and JSON_MEMBER.match(data, at):
+            value = JSON_SCRIPT.match(data, at)
+            return bool(value) and (len(value[1]) > 4 and value[1].endswith(b'.lua') or len(value[1]) > 5 and value[1].endswith(b'.wasm'))
+    return False
 
 
 def script_mod(folder):
-    """A Lua mod described by its mod.json (runtime/mod_package.c, json_manifest): no mod.ini, and a mod.json whose
-    top-level "script" names a .lua file (runtime/mod_json.h). Its data and rules are a game-file mod's, so it switches
+    """A script mod described by its mod.json (runtime/mod_package.c, json_manifest): no mod.ini, and a mod.json whose
+    top-level "script" names a .lua or .wasm file (runtime/mod_json.h). Its data and rules are a game-file mod's, so it switches
     in both lists. runtime/mod_library.c, script_mod, is the same."""
     if (folder / 'mod.ini').is_file():
         return False
@@ -169,14 +201,7 @@ def script_mod(folder):
         data = (folder / 'mod.json').read_bytes()
     except OSError:
         return False
-    if len(data) > 65536 or b'\0' in data:
-        return False
-    try:
-        top = json.loads(data.decode('utf-8'))
-    except ValueError:   # not UTF-8 or not JSON: the Lua host refuses it too
-        return False
-    script = top.get('script') if isinstance(top, dict) else None
-    return isinstance(script, str) and len(script) >= 5 and script.endswith('.lua')
+    return len(data) <= 65536 and b'\0' not in data and names_script(data)
 
 
 LISTS = {'romfs': 'romfs-enabled.txt', 'lua': 'enabled.txt'}
@@ -323,9 +348,13 @@ def normalise(root):
             if not found:
                 if has_cheats(top):   # a folder of cheats only is the Cheats tab's (runtime/cheats.c)
                     continue
-                if script_mod(top):   # a Lua mod described by its mod.json: left where it is
+                if script_mod(top):   # a script mod described by its mod.json: left where it is
                     if not valid_id(name):
                         notes.append(('mods.skip_lua_name', {'folder': name}))
+                    continue
+                if data_only(top):   # a mod of data or rules alone: the same
+                    if not valid_id(name):
+                        notes.append(('mods.skip_data_name', {'folder': name}))
                     continue
                 notes.append(('mods.skip_no_romfs', {'folder': name}))
                 continue
@@ -595,10 +624,10 @@ def installed(dest, notes=None):
 
 
 def local_descriptions(info):
-    """A mod's own description from its library.ini, by language ({'en': .., 'ru': ..}; only the ones it has):
-    description, description.ru, description.zh-Hans. Built-in mods carry them; the library's text wins otherwise."""
+    """A mod's own description from its library.ini, by language ({'en': .., 'zh-Hans': ..}; only the ones it has):
+    description, description.zh-Hans. Built-in mods carry them; the library's text wins otherwise."""
     out = {}
-    for lang, key in (('en', 'description'), ('ru', 'description.ru'), ('zh-Hans', 'description.zh-Hans')):
+    for lang, key in (('en', 'description'), ('zh-Hans', 'description.zh-Hans')):
         if info.get(key):
             out[lang] = info[key]
     return out
@@ -861,9 +890,12 @@ def unpack_romfs(path, folder, dest=None, plan=None, layout=None):
     try:
         if archive.kind_of(path) == 'rar' and layout is None:
             layout = setup_layout()
-        return archive.extract(path, layout, picks, Path(folder), UNPACK_LIMIT)
+        count = archive.extract(path, layout, picks, Path(folder), UNPACK_LIMIT)
     except archive.ArchiveError as e:
         raise ModError(e.id, **e.params) from e
+    if p.how == 'data' and not data_only(Path(folder)):   # its mod.json names a script, which only the library brings
+        raise ModError('mods.zip_no_romfs')
+    return count
 
 
 # ---- operations ----------------------------------------------------------------------------------------------------
@@ -1131,7 +1163,7 @@ def status(dest, index, notes=None):
 
 
 def state_text(cat, row):
-    """A row's State column in the Mods window (installer/gui_mods.py); cat looks a text up by its key."""
+    """A row's state on the Mods page (installer/gui_mods.py); cat looks a text up by its key."""
     if not row['installed']:
         return cat('mods.state_available')
     state = cat('mods.state_update' if row.get('update') else 'mods.state_on' if row['enabled'] else 'mods.state_off')

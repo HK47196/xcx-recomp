@@ -41,8 +41,8 @@ PAGE = {
         ]},
     ],
     'text': {
-        'ru': {'title': 'Классическая концовка', 'al': 'Ал', 'al.desc': 'Присоединится ли Ал.',
-               'al.meets': 'Встретит вас после 12-й главы', 'story': 'Сюжет', 'story.desc': 'Что меняется.'},
+        'fr': {'title': 'Fin classique', 'al': 'Al (é)', 'al.desc': 'Si Al vous rejoint.',
+               'al.meets': 'Vous rencontre après le chapitre 12', 'story': 'Histoire', 'story.desc': 'Ce qui change.'},
         'zh-Hans': {'al': '阿尔', 'al.absent.desc': '不在游戏中'},
     },
 }
@@ -103,8 +103,8 @@ class ModPageTest(unittest.TestCase):
 
     # ---- the validator
     def test_full_version_2_page(self):
-        out = self.page(PAGE, 'en:desc', 'en:al.desc', 'en:al.meets.desc', 'en:story.desc', 'ru:title', 'ru:al',
-                        'ru:al.meets', 'zh-Hans:al.absent.desc', 'ru:scene', 'en:al.absent.desc')
+        out = self.page(PAGE, 'en:desc', 'en:al.desc', 'en:al.meets.desc', 'en:story.desc', 'fr:title', 'fr:al',
+                        'fr:al.meets', 'zh-Hans:al.absent.desc', 'fr:scene', 'en:al.absent.desc')
         lines = out.splitlines()
         self.assertEqual(lines[0], 'page 1')
         self.assertEqual(lines[1], 'version 2 id options title Classic ending sections 2 fields 4 buttons 0')
@@ -115,8 +115,8 @@ class ModPageTest(unittest.TestCase):
         self.assertIn('field extra Extra 1 0 1 0 section 2 next 0 shown 2 0 options', lines)
         texts = [l[5:] for l in lines if l.startswith('text ')]
         self.assertEqual(texts, ['How the story ends.', 'Whether Al joins.', 'As on the Wii U.',
-                                 'What the ending changes.', 'Классическая концовка', 'Ал',
-                                 'Встретит вас после 12-й главы', '不在游戏中', '-', '-'])
+                                 'What the ending changes.', 'Fin classique', 'Al (é)',
+                                 'Vous rencontre après le chapitre 12', PAGE['text']['zh-Hans']['al.absent.desc'], '-', '-'])
 
     def test_plain_fields_and_no_settings(self):
         out = self.page({'version': 2, 'id': 'p', 'title': 'T', 'fields': [
@@ -193,14 +193,14 @@ class ModPageTest(unittest.TestCase):
         self.refused(self.variant(lambda p: p['sections'][1]['fields'][1].update(shown_when='scene')), '<field>=<option>')
 
     def test_text_map(self):
-        self.refused(self.variant(lambda p: p['text']['ru'].update(nope='x')), 'text.ru.nope: no such text')
+        self.refused(self.variant(lambda p: p['text']['fr'].update(nope='x')), 'text.fr.nope: no such text')
         self.refused(self.variant(lambda p: p['text'].update(en={'al': 'x'})), 'English is the page')
-        self.refused(self.variant(lambda p: p['text'].update({'Ru!': {'al': 'x'}})), 'not a language code')
-        self.refused(self.variant(lambda p: p['text']['ru'].update(al='я' * 97)), '192 bytes at most')
-        self.page(self.variant(lambda p: p['text']['ru'].update({'al.desc': 'я' * 400})))  # 800 bytes: fits
-        self.refused(self.variant(lambda p: p['text']['ru'].update({'al.desc': 'я' * 401})), '800 bytes at most')
-        self.refused(self.variant(lambda p: p['text']['ru'].update(al=3)), 'not a string')
-        self.refused(self.variant(lambda p: p['text']['ru'].update({'title.desc': 'x'})), 'no such text')
+        self.refused(self.variant(lambda p: p['text'].update({'Fr!': {'al': 'x'}})), 'not a language code')
+        self.refused(self.variant(lambda p: p['text']['fr'].update(al='é' * 97)), '192 bytes at most')
+        self.page(self.variant(lambda p: p['text']['fr'].update({'al.desc': 'é' * 400})))  # 800 bytes: fits
+        self.refused(self.variant(lambda p: p['text']['fr'].update({'al.desc': 'é' * 401})), '800 bytes at most')
+        self.refused(self.variant(lambda p: p['text']['fr'].update(al=3)), 'not a string')
+        self.refused(self.variant(lambda p: p['text']['fr'].update({'title.desc': 'x'})), 'no such text')
 
     def test_json_errors(self):
         self.refused(None, 'not JSON', raw='{"settings": {"version": 2,}}')
@@ -231,10 +231,10 @@ class ModPageTest(unittest.TestCase):
         self.mod('ending', PAGE)
         out = self.pages('get:ending', 'set:ending:al:1', 'set:ending:speed:9', 'set:ending:speed:5', 'get:ending',
                          'value:ending:al', 'value:ending:speed', 'value:ending:nope', 'declared:ending',
-                         'text:ending:ru:al', 'text:ending:en:al.desc', 'text:ending:ru:nope')
+                         'text:ending:fr:al', 'text:ending:en:al.desc', 'text:ending:fr:nope')
         self.assertEqual(out, ['get 1 al=0 scene=1 speed=3 extra=0', 'set 1', 'set 0', 'set 1',
                                'get 1 al=1 scene=1 speed=5 extra=0', 'value 1 3 1 absent', 'value 1 2 5 -',
-                               'value 0 0 0 -', 'declared 1', 'text Ал', 'text Whether Al joins.', 'text -'])
+                               'value 0 0 0 -', 'declared 1', 'text Al (é)', 'text Whether Al joins.', 'text -'])
         ini = (self.dir / 'mod-settings' / 'ending.ini').read_text()
         self.assertEqual(ini, 'version=1\nal=e:absent\nscene=b:1\nspeed=i:5\nextra=b:0\n')
         # the next start reads them back
@@ -315,11 +315,37 @@ class ModPageTest(unittest.TestCase):
         self.assertTrue(all(x.startswith('get 1') for x in out[:64]), out[:64])
         self.assertEqual(out[64], 'get -1 this build shows the pages of 64 mods at most')
 
+    def test_a_removed_setting_that_comes_back(self):
+        # version 2 of the mod has no "speed"; a change made there keeps its value for version 3, which has it again
+        self.mod('ending', PAGE)
+        self.pages('set:ending:speed:5', 'set:ending:al:1')
+        ini = self.dir / 'mod-settings' / 'ending.ini'
+        self.mod('ending', self.variant(lambda p: p['sections'][1]['fields'].pop(0)))
+        self.assertEqual(self.pages('get:ending', 'set:ending:extra:1', 'set:ending:scene:0'),
+                         ['get 1 al=1 scene=1 extra=0', 'set 1', 'set 1'])
+        self.assertEqual(ini.read_text(), 'version=1\nal=e:absent\nscene=b:0\nextra=b:1\nspeed=i:5\n')
+        self.mod('ending', PAGE)
+        self.assertEqual(self.pages('get:ending', 'set:ending:extra:0'), ['get 1 al=1 scene=0 speed=5 extra=1', 'set 1'])
+        self.assertEqual(ini.read_text(), 'version=1\nal=e:absent\nscene=b:0\nspeed=i:5\nextra=b:0\n')
+        self.assertFalse((self.dir / 'mod-settings' / 'ending.ini.bak').exists())
+
     def test_stored_values_checked(self):
         self.mod('ending', PAGE)
         (self.dir / 'mod-settings').mkdir()
-        (self.dir / 'mod-settings' / 'ending.ini').write_text('version=1\nspeed=i:99\n')
-        self.assertEqual(self.pages('get:ending'), ['get 1 al=0 scene=1 speed=3 extra=0'])
+        ini, copy = self.dir / 'mod-settings' / 'ending.ini', self.dir / 'mod-settings' / 'ending.ini.bak'
+        # one value the page no longer allows, beside good ones and one of another version of the mod
+        old = 'version=1\nspeed=i:99\nscene=b:0\nal=e:absent\nolder=i:4\n'
+        ini.write_text(old, newline='\n')
+        out = self.pages('other', 'get:ending', 'set:ending:extra:1', 'ini:ending')
+        # the log's line is English whatever language the page's note is in
+        self.assertIn('log mods: ending: Stored values that no longer fit: 1', out[0])
+        self.assertEqual(out[1:], ['get 1 al=1 scene=0 speed=3 extra=0', 'set 1',
+                                   'ini version=1|al=e:absent|scene=b:0|speed=i:3|extra=b:1|older=i:4|'])
+        self.assertEqual(copy.read_text(), old)
+        ini.write_text('version=1\nspeed=i:99\n')
+        self.pages('get:ending', 'set:ending:extra:1')
+        self.assertEqual(copy.read_text(), old)   # and the second loss has a copy of its own
+        self.assertEqual(copy.with_name('ending.ini.bak2').read_text(), 'version=1\nspeed=i:99\n')
         (self.dir / 'mod-settings' / 'ending.ini').write_text('version=1\nal=e:absent\nremoved=b:1\n')
         self.assertEqual(self.pages('get:ending'), ['get 1 al=1 scene=1 speed=3 extra=0'])
 

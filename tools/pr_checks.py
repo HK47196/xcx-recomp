@@ -125,12 +125,17 @@ SITE = re.compile(r'^\s*site\s+(\S+)\s+(\S+)\s+([0-9a-fA-F]+)\s+(.*)$')
 
 
 def page_slots(words):
-    """(offset, length) of each load or store in a site's words that reads through its @page:xN register."""
+    """(offset, length) of each load or store in a site's words that reads through its @page:xN register or a @c:
+    helper's patch-page operand(s)."""
     slots, reg = [], -1
     for w in words:
         m = re.match(r'^@page:x(\d+)$', w)
         if m:
             reg = int(m.group(1))
+            continue
+        if w.startswith('@c:'):
+            for off in re.findall(r'(?<=[(,])p\+0x([0-9a-fA-F]+)(?=[,)])', w):
+                slots.append((int(off, 16), 4))
             continue
         if reg < 0 or not re.match(r'^[0-9a-fA-F]{8}$', w):
             continue

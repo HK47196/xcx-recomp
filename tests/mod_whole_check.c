@@ -28,7 +28,10 @@
 #include "../runtime/romfs_mods.h"
 
 const char rt_game_name[] = "2.0.0";   // the game version
+void mod_rules_capabilities(int on) { mod_capability_set("answer-chest-bonus", on); }   // runtime/mod_rules.c
 int dev_warp_available(void) { return 1; }   // the 2.0.0 game: game events are there (runtime/dev_warp.c)
+// whether the build has the character creator's hooks (gen.py writes the real one into main_table.c)
+int avatar_beard_hooks_built(void) { return !getenv("XCX_TEST_NO_CREATOR_HOOKS"); }
 const char rt_port_version[] = "0.0.0-test";
 
 static uint8_t *game_file(const char *key, size_t *n) {

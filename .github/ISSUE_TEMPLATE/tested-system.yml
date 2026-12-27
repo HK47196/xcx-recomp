@@ -1,0 +1,49 @@
+name: Tested system
+description: Tell others which frame rate your PC or handheld gets.
+title: "Tested system: "
+labels: ["performance"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Your result goes on the [Tested systems](https://github.com/jmars125/xcx-recomp/blob/master/docs/tested-systems.md) page, which also says how to measure. Much slower than a similar system there, or stuttering? Please make a bug report instead.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The title line of the settings menu (F1), for example "XCX Recomp 0.2.0, game 2.0.0".
+    validations:
+      required: true
+  - type: textarea
+    id: system
+    attributes:
+      label: System info
+      description: Copy system info in F1 > Advanced puts your CPU, GPU, driver and changed settings on the clipboard. Paste them here.
+    validations:
+      required: true
+  - type: input
+    id: resolution
+    attributes:
+      label: Game resolution and frame rate limit
+      placeholder: 2560x1440, limit 144
+    validations:
+      required: true
+  - type: input
+    id: city
+    attributes:
+      label: Frame rate in New Los Angeles
+      description: In the Administrative District, standing still with the camera level.
+      placeholder: about 95
+    validations:
+      required: true
+  - type: input
+    id: field
+    attributes:
+      label: Frame rate in the open field
+      description: In Primordia, or say where.
+      placeholder: about 120
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: Laptop or handheld, power mode, mods, or how it feels to play.

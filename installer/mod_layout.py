@@ -24,11 +24,15 @@ Beside its game files a mod may carry files the game reads from the mod's own fo
 mod.json (runtime/mod_state.c, mod_manifest_read: the names its data tables use), its cheats/ (runtime/cheats.c,
 load_mod), its minimap/ and mapscreen/ tiles (runtime/minimap_tiles.c) and its collectopedia/ pictures
 (runtime/collect_sheets.c). They sit next to the romfs folder, or in the top folder when there is none, and go to the
-mod's folder as they are (Plan.root_files).
+mod's folder as they are (Plan.root_files). An archive with one mod.json and no game files is a mod too, of settings or
+rules (from_data).
 
 Files that are not game files are left out and named: exefs/ (Switch code, which XCX Recomp does not run), read-me
 files, pictures, archives inside the archive. Files under the chosen top that the game does not have are installed
 (a mod may add files) but named, since a misplaced file is the usual reason a mod does nothing.
+
+runtime/mod_layout.c holds the same rules for the game, and tests/mod_layout_c_test.py compares the two: a change here goes
+there too.
 """
 from dataclasses import dataclass, field
 
@@ -62,7 +66,7 @@ class LayoutError(Exception):
 @dataclass
 class Plan:
     files: dict                 # archive member name -> game path
-    how: str                    # 'romfs', 'loader', 'matched' or 'guessed'
+    how: str                    # 'romfs', 'loader', 'matched', 'guessed' or 'data' (a mod.json, no game files)
     top: str = ''               # the folder of the archive read as the top of the game's folders ('' the archive's)
     matched: int = 0            # files that are files of the game (when the game's files are known)
     added: list = field(default_factory=list)      # game paths the game does not have
@@ -73,7 +77,7 @@ class Plan:
 
     @property
     def sure(self):
-        return self.how in ('romfs', 'loader', 'matched')
+        return self.how in ('romfs', 'loader', 'matched', 'data')
 
     @property
     def tables(self):
@@ -292,6 +296,31 @@ def from_romfs(files):
     return Plan(picks, how, left_out=left, root=next(iter(roots.values())) if len(roots) == 1 else None)
 
 
+DATA_BESIDE = {'.txt', '.md', '.pdf', '.rtf', '.html', '.htm', '.url', '.png', '.jpg', '.jpeg', '.webp'}
+
+
+def beside_data(name, root):
+    """Whether a file of an archive without a romfs folder may be left out of the mod: a text or a picture in the mod's
+    folder root itself or in a folder above it. runtime/mod_zip.c, beside_data, is the same."""
+    at, _, base = name.lower().rpartition('/')
+    if at and not (root.lower() + '/').startswith(at + '/'):
+        return False
+    dot = base.rfind('.')
+    return base == 'license' or dot > 0 and base[dot:] in DATA_BESIDE
+
+
+def from_data(files):
+    """Plan for a mod without game files: an archive with one mod.json and nothing but what the game reads from that
+    folder (MOD_ROOT), and texts and pictures beside or above it; else None. runtime/mod_zip.c is the same. Whoever
+    unpacks it checks that the mod.json names no script (installer/mods.py, unpack_romfs)."""
+    manifests = [n for n in files if n.lower().rsplit('/', 1)[-1] == 'mod.json']
+    if len(manifests) != 1:
+        return None
+    p = take_root(Plan({}, 'data', root=manifests[0].rpartition('/')[0]), files)
+    p.left_out = [(n, 'doc') for n in files if n not in p.root_files]
+    return p if all(beside_data(n, p.root) for n, _ in p.left_out) else None
+
+
 def under(files, top):
     """{member: game path} for the files below the folder top ('' for all), read-me files at its first level left
     out, and the files that are left out."""
@@ -357,6 +386,9 @@ def plan(members, game=None, top=None):
         p.matched = sum(1 for g in p.files.values() if in_game(g, game))
         p.added = sorted(g for g in p.files.values() if game and not in_game(g, game))
         return finish(p, files)
+    p = from_data(files)
+    if p:
+        return check_duplicates(p)
     if game:
         scored = top_scores(files, game)
         if scored:
@@ -421,7 +453,9 @@ def describe(p, cat):
         return shown + (cat('layout.more', count=len(items) - SHOWN) if len(items) > SHOWN else '')
     lines = []
     n = len(p.files)
-    if p.how == 'matched':
+    if p.how == 'data':
+        lines.append(cat('layout.data'))
+    elif p.how == 'matched':
         lines.append(cat('layout.matched', top=p.top or cat('layout.archive_top'), matched=p.matched, total=n))
     elif p.how == 'guessed':
         lines.append(cat('layout.guessed', top=p.top or cat('layout.archive_top'), total=n))
@@ -429,7 +463,8 @@ def describe(p, cat):
         lines.append(cat('layout.loader', total=n))
     else:
         lines.append(cat('layout.romfs', total=n))
-    lines.append(cat('layout.files', files=names(sorted(p.files.values()))))
+    if p.files:
+        lines.append(cat('layout.files', files=names(sorted(p.files.values()))))
     if p.new_files and p.how != 'guessed':
         lines.append(cat('layout.added', files=names(p.new_files)))
     if p.tables:
@@ -456,6 +491,6 @@ def describe(p, cat):
 def needs_confirm(p):
     """Whether the player should see the plan before anything is written: anything but a plain romfs archive whose
     files are all the game's."""
-    return (p.how not in ('romfs', 'loader') or bool(p.new_files) or bool(p.tables) or bool(p.placements)
+    return (p.how not in ('romfs', 'loader', 'data') or bool(p.new_files) or bool(p.tables) or bool(p.placements)
             or bool(p.map_pieces) or bool(p.paint_files) or bool(p.chart_files) or bool(p.file_patches)
             or any(why == 'outside' for _, why in p.left_out))

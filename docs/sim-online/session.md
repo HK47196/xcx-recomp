@@ -19,9 +19,12 @@ member it came from.
 | `coop_session_leave` | `coop_session_leave(s)` | leaves; the creator's leaving ends the room for everyone |
 | | `coop_session_poll(s)` | once per frame: takes what the transport has, updates the roster, runs the callbacks |
 | `coop_roster_count` | `coop_roster_count(s)` | members, this game included; `coop_roster_mask` gives them as bits |
+| | `coop_session_capacity(s)` | the room's seats, 2 to 4, as its creator set them |
 | `coop_peer` | `coop_peer(s, id)` | the member with that peer id, or NULL; `coop_peer_at_station` finds it by station |
 | `coop_on_peer` | `coop_on_peer(s, callback, context)` | another member joined or left |
 | | `coop_on_session`, `coop_on_message` | the session started or ended; a whole message from a member |
+| | `coop_session_last(s)` | the last session as it was when it ended: this game, the creator, the members then and the seats |
+| | `coop_next_creator(roster, creator)` | the member that makes the room again: the lowest peer id besides the creator's, 0 with none |
 | `coop_auth_owner` | `coop_auth_owner(s, domain)` | the owner's peer id for `COOP_DOMAIN_WORLD` and `COOP_DOMAIN_ENEMY`: the creator |
 | `coop_auth_is_mine` | `coop_auth_is_mine(s, domain)` | whether this game is that owner |
 | | `coop_session_send`, `coop_session_budget` | the transport's send and budget, by peer id, for members only |
@@ -52,7 +55,8 @@ reports the end alone.
 each session ends with the hub's reason (`COOP_HUB_CLOSED`, or `COOP_TP_NO_ANSWER` after a silence). If a room goes on
 without its creator (a hub that is not in its game), the session ends itself when it hears that the creator left,
 with `COOP_SESSION_OWNER_LEFT`: the world and the enemies were the creator's, and nothing is promoted (issue #396,
-"The owner leaves", stage 1). Making the next room (stage 2) is not here; what it needs from this layer is below.
+"The owner leaves", stage 1). Making the next room (stage 2) is the add-on's ([addon.md](addon.md), "The room starts
+again"); what it needs from this layer is below.
 
 **A callback may leave.** `coop_session_leave` from inside a callback stops the telling at once: nothing more of that
 poll is reported except the members as left and the end, and the transport is closed after its poll has returned, as
@@ -112,13 +116,13 @@ generation, not a pointer into the roster.
 ## Generations
 
 `coop_session_generation` is the room's generation, which a joiner learns from the hub. When a session ends, nothing
-of it is kept except two numbers: why it ended (`coop_session_last_end`) and its generation
-(`coop_session_last_generation`). All other state is one struct that is cleared at the end, so a second session in
+of it is kept except why it ended (`coop_session_last_end`), its generation
+(`coop_session_last_generation`) and who was in it (`coop_session_last`). All other state is one struct that is cleared at the end, so a second session in
 the same process starts from nothing: no member, arrival number or pending end of the first can be met in the second.
 
 The game that makes a room's next session passes `generation_set` with the last generation plus one in the config,
-and the others join it as a first join. Who that game is, and when, is the re-create step of the plan and not decided
-here.
+and the others join it as a first join. Who that game is comes from `coop_next_creator`; when it does so is the
+add-on's.
 
 **0 is a generation.** The transport picks a first generation at random from all 65536 values, and "plus one" wraps
 from 65535 to 0. `coop_session_generation` and `coop_session_last_generation` also answer 0 for "none", so neither is
@@ -139,8 +143,7 @@ member that is there, a leave or a message of one that is not, an id that is no 
 
 - The game does not call it. The add-on registration creates and joins a room from the Online cards or from
   configuration; the adapter maps stations to the game's provider and party entries.
-- Re-creating a room after its creator left (stage 2).
-- A kick, and a room's capacity as the members see it. The hub has both; they come with their first user.
+- A kick. The hub has it; it comes with its first user.
 
 ## Test
 

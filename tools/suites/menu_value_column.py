@@ -4,8 +4,8 @@ Each stepper and toggle row draws its value in the same column, so the arrows li
 while the value changes (a mouse click lands where the arrow was). A value too wide for the column shrinks to 75 %
 and only then is cut with "...", and the description pane shows it whole. XCX_MENU_GEOM=1 logs each row's arrows,
 column, size and cut as drawn (runtime/ui/option_rows.cpp geom_note), so the checks are numbers, not pictures:
-  tabs-en, tabs-ru  every settings tab: arrows and column at the same x on every row of a page, values within the
-                    column and labels within their room, a cut value or label only at 75 % (Russian has longer words)
+  tabs-en, tabs-de  every settings tab: arrows and column at the same x on every row of a page, values within the
+                    column and labels within their room, a cut value or label only at 75 % (German has longer words)
   click             pretend mouse clicks on the arrows of rows whose values differ in width: each click steps the
                     value and the arrows stay where they were
   long-values       a graphics card name grown from 8 to 74 characters (XCX_TEST_GPU_NAME): full size while it fits,
@@ -17,6 +17,8 @@ import re
 from run_suite import log_lines, step_lines
 
 TABS = ['display', 'graphics', 'game', 'sound', 'controls', 'advanced', 'cheats']
+# the Controls tab's two device pages (runtime/ui/menu.cpp ctl_pad_page, ctl_keys_page): a row of each, which opens it
+DEVICE_PAGES = {'controls_pad': 'XCX_PAD_LAYOUT', 'controls_keys': 'XCX_MOUSE_SENS'}
 SIZES = {'column': ('2560x1440', 'smoke'), 'r1080': ('1920x1080', 'core'), 'r720': ('1280x720', 'core'),
          'deck': ('1280x800', 'core')}
 LONG_BASE = 'NVIDIA GeForce RTX 4090 Laptop GPU with Max-Q Design and a Much Longer Board Name Here'
@@ -30,6 +32,9 @@ def tabs_plan(lang):
     p = [f'set XCX_MENU_LANG={lang}', 'tab sound', 'wait 10']
     for t in TABS:
         p += [f'tab {t}', 'wait 12', f'shot {t}-{lang}']
+        if t == 'controls':
+            for page, row in DEVICE_PAGES.items():
+                p += [f'focus {row}', 'wait 12', f'shot {page}-{lang}']
     return p
 
 
@@ -48,7 +53,7 @@ CASES = {
     'long-values': ('a graphics card name from 8 to 74 characters: full, shrunk, then cut at 75 %',
                     ['tab display', 'wait 12', 'focus XCX_GPU_INDEX', 'wait 6']
                     + [x for n in NAMES for x in (f'set XCX_TEST_GPU_NAME={n}', 'wait 6')] + ['shot long-values']),
-    'tabs-ru': ('every tab in Russian (longer words): the same checks', tabs_plan('ru')),
+    'tabs-de': ('every tab in German (longer words): the same checks', tabs_plan('de')),
 }
 
 
@@ -121,7 +126,7 @@ def check_tabs(lines):
                 f.append(f"{page}: {r['key']}'s label cut at {r['label_size']} % (cut only at 75 %)")
             if r['label_width'] > r['label_room'] + 0.5:
                 f.append(f"{page}: {r['key']}'s label is {r['label_width']} px in {r['label_room']} px of room")
-    f += [f'no rows logged for the {t} tab' for t in TABS if t not in seen]
+    f += [f'no rows logged for the {t} page' for t in [*TABS, *DEVICE_PAGES] if t not in seen]
     return list(dict.fromkeys(f))
 
 
@@ -207,7 +212,7 @@ def check_long(lines):
     return list(dict.fromkeys(f))
 
 
-CHECKS = {'tabs-en': check_tabs, 'click': check_click, 'long-values': check_long, 'tabs-ru': check_tabs}
+CHECKS = {'tabs-en': check_tabs, 'click': check_click, 'long-values': check_long, 'tabs-de': check_tabs}
 
 
 def judge(runs):

@@ -36,12 +36,15 @@ __attribute__((weak)) void mod_ui_snapshot_since(ModSnapshot *out) { mod_ui_snap
 static char page_set[96];   // the last mod_data_page_set, as "<mod> <field> <value> <done>"
 static int page_sets, page_saves;   // how many calls, and how many of them finished a change (done)
 static int paged_level = 4;  // the "level" row's value, as mod_data_page_set left it
+static int paged_note;       // its note about the stored values (MOD_NOTE_*), in a language that is not the menu's now
 static ModView paged_view() {
     ModView v;
     memset(&v, 0, sizeof v);
     snprintf(v.id, sizeof v.id, "paged");
     snprintf(v.title, sizeof v.title, "Paged options");
     v.page_version = 2, v.field_count = 3, v.status = MOD_LOADED;
+    v.note_kind = paged_note;
+    if (paged_note) snprintf(v.save_note, sizeof v.save_note, "Gespeichert");
     ModField *f = v.fields;
     snprintf(f[0].id, sizeof f[0].id, "mode"), snprintf(f[0].label, sizeof f[0].label, "Mode");
     f[0].type = MOD_ENUM, f[0].option_count = 2, f[0].maximum = 1;
@@ -435,6 +438,14 @@ int main() {
         return nullptr;
     };
     verify(widget("mode") && widget("level") && !widget("extra"), "the page's rows show, the hidden one left out");
+    paged_note = MOD_NOTE_SAVED;
+    frame();
+    verify(!data_page_note[0], "a plain Saved is not shown, in whatever language it was written");
+    paged_note = MOD_NOTE_SAVED_COPY;
+    frame();
+    verify(!strcmp(data_page_note, "Gespeichert"), "every other note is");
+    paged_note = 0;
+    frame();
     step(ImGuiKey_GamepadDpadDown);
     verify(widget("mode") && GImGui->NavId == widget("mode")->id, "Down from the On box goes to the page's first row");
     step(ImGuiKey_GamepadDpadDown);

@@ -9,7 +9,7 @@ the row is picked.
 
 The line is about the save the game holds. When another save loads, a New Game starts or the mods are switched, the
 line goes away until the feature behind it sets a new one, so a line about one save never shows beside another. It is
-drawn in the menu language (English, Russian or Simplified Chinese) and follows it when the player changes it.
+drawn in the menu language and follows it when the player changes it.
 
 A line shows only while its mod is on.
 

@@ -49,6 +49,12 @@ class Step:
         """Do the work. Returns fields to record with the step."""
         return {}
 
+    def idle(self, ctx, record):
+        """Why the step did nothing, for a run whose record this is, or '' when it did its work. The step then ends as
+        skipped, so nobody reads 'done' next to something they turned off or that did not work: off (the player's
+        choice), failed (a warning said why), not_needed, or the step's own reason."""
+        return record.get('skipped') or ('failed' if record.get('failed') else '')
+
 
 class Context:
     def __init__(self, layout, dest, temp, reporter, options, state=None, verify=False):
@@ -120,9 +126,13 @@ def run_steps(steps, ctx):
                  skip={s.id: ctx.reasons[s.id] for s in steps if not ctx.runs[s.id]})
         for s in steps:
             if not ctx.runs[s.id]:
-                rep.step(s.id, 'skipped', reason=ctx.reasons[s.id])
+                why = s.idle(ctx, ctx.record(s.id) or {})
+                # 'failed' is an earlier run's: this one did not start the step and has no warning to explain it
+                rep.step(s.id, 'skipped', reason=why if why and why != 'failed' else ctx.reasons[s.id])
                 continue
             current = s.id
+            if not s.always:
+                statefile.mark_done(ctx.dest, None)   # a launcher must not see a finished build while it changes
             if not s.always and 'complete' in ctx.state:
                 # the folder is about to change: no longer a finished build to play (installer/play.py) until the
                 # run ends well
@@ -136,11 +146,16 @@ def run_steps(steps, ctx):
                 ctx.state['steps'][s.id] = {'key': ctx.keys[s.id], 'release': ctx.layout.release,
                                             'finished': now_utc(), 'seconds': seconds, **fields}
             ctx.save()   # the first save, after the check, creates the install folder
-            rep.step(s.id, 'done', seconds=seconds)
+            why = s.idle(ctx, fields)
+            if why:
+                rep.step(s.id, 'skipped', reason=why)
+            else:
+                rep.step(s.id, 'done', seconds=seconds)
             current = None
         ctx.state['release'] = ctx.layout.release
         ctx.state['complete'] = ctx.layout.release   # a finished build of this release (installer/play.py)
         ctx.save()
+        statefile.mark_done(ctx.dest, ctx.layout.release)
         return 'ok'
     except InstallError as e:
         rep.error(e.id, e.params, step=current)

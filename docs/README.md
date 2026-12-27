@@ -51,7 +51,7 @@ Each page covers one group of settings in the F1 menu: what each option does and
 | [Ultrawide](ultrawide.md) | game resolution, interface proportions and picture shape |
 | [World detail](world-detail.md) | how far out grass, objects and crowds appear, and grass that bends as you walk through it |
 | [Day and night](day-and-night.md) | how long a day lasts, dawn and dusk, how dark the night gets |
-| [Effects](effects.md) | ambient occlusion, bloom, rain on the camera, depth of field |
+| [Effects](effects.md) | ambient occlusion, bloom, rain on the camera, depth of field, water reflections |
 | [Battle results](battle-results.md) | the EXP, the Battle Spoils window and the notices at the end of a fight |
 | [Battle spoils](battle-spoils.md) | taking a fight's loot without the Battle Spoils window |
 | [Target lines](target-lines.md) | arcs from each fighter to its target |
@@ -66,8 +66,11 @@ Each page covers one group of settings in the F1 menu: what each option does and
 
 | Page | What it covers |
 |---|---|
+| [Installing a mod](installing-a-mod.md) | adding a mod step by step, turning it on and off, and what to try when it doesn't work |
+| [Tested systems](tested-systems.md) | what the game needs, the frame rates players get, and how to add yours |
 | [Installer](installer.md) | how XCX-Setup builds the game from your own copy |
 | [Controls](controls.md) | gamepad, keyboard and mouse, and which button confirms |
+| [Split screen](split-screen.md) | two players on one PC: a second game on the bottom half, with its own controller and save |
 | [Command line](command-line.md) | options for `xcx.exe` and XCX-Setup, for launchers and shortcuts |
 | [Steam Deck](steam-deck.md) | the best way to set it up on the Deck |
 | [Achievements](achievements.md) | earning achievements when you start the game from RecompLauncher |
@@ -105,6 +108,7 @@ Mods that add new content to the game: regions, enemies, collectibles and more. 
 | [Mod state](mod-state.md) | how a mod remembers events, discoveries and collectibles in your save |
 | [Answered flags and options](mod-flag-answers.md) | flags a built-in feature answers or hears, and the numbers a mod gives a feature in `mod.json` |
 | [Settings pages](mod-settings.md) | a settings page for your mod in F1 > Mods, from `mod.json` or Lua: sections, descriptions, translations; conditions in your tables that follow a setting without a restart; variants and table values picked by a setting |
+| [WebAssembly mods](wasm-mods.md) | a mod's script in C or another language that compiles to WebAssembly: its functions, calls and limits, and making it ready |
 | [Mod logic](mod-logic.md) | game events and actions: a Lua mod that reacts to defeats, loads and areas without slowing the game |
 | [Collectopedia pictures](collectopedia-pictures.md) | giving each new collectible its own picture |
 | [Mod status lines](mod-status.md) | a short line under a mod's row in the Mods tab about the save you have loaded |
@@ -134,6 +138,7 @@ Mods that add new content to the game: regions, enemies, collectibles and more. 
 | [Building from source](building.md) | the tools you need, the steps, quick dev builds and checks |
 | [Tester guide](tester-guide.md) | running the build on your own GPU |
 | [Test hooks](testing.md) | automated runs that play the game without anyone at the controller |
+| [Save generator](save-generator.md) | a test save for the end of any chapter, worked out from your own game files |
 | [From an idea to a feature](ideas-and-designs.md) | where ideas and the designs of big features live, and how to move one forward |
 | [Releases and patches](releasing.md) | version numbers, release branches and how a fix reaches the last release |
 
@@ -143,7 +148,7 @@ These pages cover experimental features and features in development builds only,
 
 | Page | What it covers |
 |---|---|
-| [Beards in the character creator](character-creator-beards.md) | Mustache and Beard rows, with the [facial hair mod](facial-hair-mod.md) (development builds) |
+| [Beards in the character creator](character-creator-beards.md) | Mustache and Beard rows, with the [facial hair mod](facial-hair-mod.md) |
 | [Name entry](naming-and-controller-keyboard.md) | typing your character's name with a keyboard or a controller |
 | [HUD button styles](input-glyph-styles.md) | button icons that match your controller ([review guide](input-glyph-review.md), [coverage](prompt-coverage.md)) |
 | [Lua mod support review](review/lua-mod-support.md) | how the Lua mod work was tested ([release checks](review/release-mod-validation.md), [Windows checks](review/windows-mod-validation.md)) |

@@ -163,11 +163,13 @@ static void hand_over(void) {
 }
 
 // What the box holds of each line's stacked item, in one pass: the largest stack counts, gear and the other kinds
-// outside 20-31 count none, an item not held counts none; three lines, so no pair is special.
+// outside 20-31 count none, an item not held counts none, and the bits above a count (31: looked at) are no part of
+// it; three lines, so no pair is special.
 static void box(void) {
     uint8_t *gd = calloc(1, BOX_END);
     const uint32_t fur = 20u << 13 | 7, ore = 21u << 13 | 9, gun = 1u << 13 | 7, meat = 20u << 13 | 11;
-    const uint32_t at[][2] = {{0, fur | 95u << 19}, {4, fur | 40u << 19}, {8, gun | 3u << 19}, {0x9d00, ore | 99u << 19}};
+    const uint32_t at[][2] = {{0, fur | 95u << 19}, {4, fur | 40u << 19}, {8, gun | 3u << 19},
+                              {0x9d00, ore | 99u << 19 | 0x88000000u}};
     for (size_t i = 0; i < sizeof at / sizeof *at; i++) memcpy(gd + BOX_STACKS + at[i][0], &at[i][1], 4);
     n_list = 4;
     list[0].word = fur, list[1].word = gun, list[2].word = ore, list[3].word = meat;

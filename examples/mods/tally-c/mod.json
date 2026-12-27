@@ -1,0 +1,8 @@
+{
+  "id": "tally-c",
+  "version": "1.0.0",
+  "name": "Defeat Tally",
+  "script": "main.wasm",
+  "requires": ["game-events", "wasm-mods"],
+  "flags": [{"name": "defeated", "type": 32}]
+}

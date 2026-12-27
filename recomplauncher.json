@@ -12,7 +12,8 @@
         { "type": "file", "extensions": ["nup"] },
         { "type": "file", "extensions": ["nsp", "xci", "nsz", "xcz"], "requires": ["keys"] },
         { "type": "folder" }
-      ]
+      ],
+      "check": { "ids": ["0100453019AA8000"] }
     },
     {
       "id": "update",
@@ -49,7 +50,7 @@
     }
   ],
   "prepare": {
-    "program": ["python/python.exe", "XCX-Setup.AppImage"],
+    "program": ["python/python.exe", "XCX-Setup.AppImage", "xcx-setup"],
     "args": [
       "-m", "installer",
       "--base", "{input:base}",
@@ -62,10 +63,21 @@
       "--dest", "{install}/game",
       "--progress-lines"
     ],
-    "label": "Building the game from your files"
+    "label": "Building the game from your files",
+    "done": ["{install}/game/xcx-install.done"]
   },
   "start": {
-    "program": ["game/xcx.exe", "game/xcx"]
+    "program": ["game/xcx.exe", "game/xcx"],
+    "opens": "game"
+  },
+  "system": {
+    "windows": { "version": "10", "graphics": { "vulkan": "1.3" }, "minimum": { "os": "Windows 10 or later" } },
+    "linux": { "glibc": "2.34", "graphics": { "vulkan": "1.3" }, "minimum": { "os": "Linux kernel 6.7 or later and glibc 2.34 or later" } },
+    "minimum": {
+      "cpu": "An x86-64 CPU with AVX2, or one with SSE4.2 and POPCNT (Setup then builds a slower version)",
+      "gpu": "A GPU with Vulkan 1.3 and VK_EXT_external_memory_host",
+      "storage": "About 21 GiB free during setup (18 GiB after)"
+    }
   },
   "config": [
     {
@@ -77,7 +89,8 @@
   "saves": ["{install}/game/profile"],
   "folders": {
     "saves": [{ "path": "{install}/game/profile" }],
-    "logs": [{ "path": "{install}/game/logs" }]
+    "logs": [{ "path": "{install}/game/logs" }],
+    "mods": [{ "path": "{install}/game/mods" }]
   },
   "settings": [
     {
@@ -96,12 +109,12 @@
       "label": "Frame rate",
       "help": "The most frames per second the game draws. Above 60 is experimental.",
       "choices": [
-        { "label": "30", "set": { "frame rate/fps_limit": "30" } },
-        { "label": "60", "set": { "frame rate/fps_limit": "60" } },
-        { "label": "120", "set": { "frame rate/fps_limit": "120" } },
-        { "label": "Your screen's rate", "set": { "frame rate/fps_limit": "display" } }
+        { "label": "30", "set": { "fps_limit": "30" } },
+        { "label": "60", "set": { "fps_limit": "60" } },
+        { "label": "120", "set": { "fps_limit": "120" } },
+        { "label": "Your screen's rate", "set": { "fps_limit": "display" } }
       ],
-      "defaults": { "frame rate/fps_limit": "60" }
+      "defaults": { "fps_limit": "60" }
     },
     {
       "id": "resolution",
@@ -117,15 +130,16 @@
     {
       "id": "upscaler",
       "label": "Upscaling",
-      "help": "FSR sharpens the picture on any card. Bilinear + sharpen costs less than FSR and also sharpens at the game resolution. DLSS needs an NVIDIA RTX card, AMD FSR 4 a Radeon RX 9000, 7000 or 6000 card; both take effect after a restart.",
+      "help": "FSR sharpens the picture on any card. Bilinear + sharpen costs less than FSR and also sharpens at the game resolution. DLSS needs an NVIDIA RTX card, AMD FSR 4 a Radeon RX 9000, 7000 or 6000 card; AMD FSR 3 runs on most cards. These three take effect after a restart.",
       "choices": [
-        { "label": "Bilinear", "set": { "display/upscaler": "bilinear" } },
-        { "label": "Bilinear + sharpen", "set": { "display/upscaler": "rcas" } },
-        { "label": "FSR", "set": { "display/upscaler": "fsr" } },
-        { "label": "DLSS", "set": { "display/upscaler": "dlss" } },
-        { "label": "AMD FSR 4", "set": { "display/upscaler": "fsr4" } }
+        { "label": "Bilinear", "set": { "upscaler": "bilinear" } },
+        { "label": "Bilinear + sharpen", "set": { "upscaler": "rcas" } },
+        { "label": "FSR", "set": { "upscaler": "fsr" } },
+        { "label": "DLSS", "set": { "upscaler": "dlss" } },
+        { "label": "AMD FSR 3", "set": { "upscaler": "fsr3" } },
+        { "label": "AMD FSR 4", "set": { "upscaler": "fsr4" } }
       ],
-      "defaults": { "display/upscaler": "fsr" }
+      "defaults": { "upscaler": "fsr" }
     },
     {
       "id": "vsync",
@@ -153,25 +167,25 @@
       "label": "Game language",
       "help": "The language of the game's text. Takes effect the next time the game starts.",
       "choices": [
-        { "label": "English (US)", "set": { "language/lang": "en-US" } },
-        { "label": "English (UK)", "set": { "language/lang": "en-GB" } },
-        { "label": "Japanese", "set": { "language/lang": "ja" } },
-        { "label": "French", "set": { "language/lang": "fr" } },
-        { "label": "French (Canada)", "set": { "language/lang": "fr-CA" } },
-        { "label": "German", "set": { "language/lang": "de" } },
-        { "label": "Italian", "set": { "language/lang": "it" } },
-        { "label": "Spanish", "set": { "language/lang": "es" } },
-        { "label": "Spanish (Latin America)", "set": { "language/lang": "es-419" } },
-        { "label": "Dutch", "set": { "language/lang": "nl" } },
-        { "label": "Portuguese", "set": { "language/lang": "pt" } },
-        { "label": "Portuguese (Brazil)", "set": { "language/lang": "pt-BR" } },
-        { "label": "Russian", "set": { "language/lang": "ru" } }
+        { "label": "English (US)", "set": { "lang": "en-US" } },
+        { "label": "English (UK)", "set": { "lang": "en-GB" } },
+        { "label": "Japanese", "set": { "lang": "ja" } },
+        { "label": "French", "set": { "lang": "fr" } },
+        { "label": "French (Canada)", "set": { "lang": "fr-CA" } },
+        { "label": "German", "set": { "lang": "de" } },
+        { "label": "Italian", "set": { "lang": "it" } },
+        { "label": "Spanish", "set": { "lang": "es" } },
+        { "label": "Spanish (Latin America)", "set": { "lang": "es-419" } },
+        { "label": "Dutch", "set": { "lang": "nl" } },
+        { "label": "Portuguese", "set": { "lang": "pt" } },
+        { "label": "Portuguese (Brazil)", "set": { "lang": "pt-BR" } }
       ],
-      "defaults": { "language/lang": "en-US" }
+      "defaults": { "lang": "en-US" }
     }
   ],
   "actions": [
     { "id": "saves", "label": "Saves", "help": "Your save files.", "open": "saves" },
-    { "id": "logs", "label": "Logs", "help": "The log of the last runs.", "open": "logs" }
+    { "id": "logs", "label": "Logs", "help": "The log of the last runs.", "open": "logs" },
+    { "id": "mods", "label": "Open Mods Folder", "open": "mods" }
   ]
 }

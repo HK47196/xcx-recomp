@@ -2,8 +2,8 @@
 
 The pane (runtime/ui/option_rows.cpp desc_set) copies a description into 1024 bytes and then adds a note under it: "set
 by environment variable XCX_..." when the environment fixes the row, or "after restart". A description that leaves
-no room for the note loses it, and one over 1024 bytes shows nothing at all. Cyrillic letters take 2 bytes in UTF-8,
-so a Russian text of the same length as its English one is about twice as long here. No game files.
+no room for the note loses it, and one over 1024 bytes shows nothing at all. Accented letters take 2 bytes in UTF-8
+and Chinese, Japanese and Korean ones 3, so a translation can be longer here than it looks. No game files.
 
     python tests/menu_text_test.py
 """
@@ -114,12 +114,12 @@ class MenuText(unittest.TestCase):
             exe = Path(d) / ('menu-check.exe' if os.name == 'nt' else 'menu-check')
             # Simulate a new setting with no translation in an otherwise complete catalog.
             src = (ROOT / 'runtime/ui_text.c').read_text(encoding='utf-8')
-            before, ru = src.split('static const char *const text_ru[UI_TEXT_COUNT]', 1)
-            ru, tail = ru.split('\n};', 1)
-            ru, count = re.subn(r'\[UI_MENU_CONTINUE\]\s*=\s*"[^"]+",', '', ru, count=1)
+            before, zh = src.split('static const char *const text_zh_hans[UI_TEXT_COUNT]', 1)
+            zh, tail = zh.split('\n};', 1)
+            zh, count = re.subn(r'\[UI_MENU_CONTINUE\]\s*=\s*"[^"]+",', '', zh, count=1)
             self.assertEqual(count, 1)
             fixture = Path(d) / 'partial.c'
-            fixture.write_text(before + 'static const char *const text_ru[UI_TEXT_COUNT]' + ru + '\n};' + tail, encoding='utf-8')
+            fixture.write_text(before + 'static const char *const text_zh_hans[UI_TEXT_COUNT]' + zh + '\n};' + tail, encoding='utf-8')
             subprocess.run([cc, '-std=gnu11', '-I', 'runtime', '-I', 'tools/runtime-layout',
                             str(fixture), 'tests/menu_locale_check.c', '-o', str(exe)], cwd=ROOT, check=True)
             subprocess.run([str(exe)], check=True)
@@ -128,7 +128,7 @@ class MenuText(unittest.TestCase):
     def test_descriptions_fit_the_pane(self):
         t = tables()
         self.assertIn('text_en', t)
-        self.assertIn('text_ru', t)
+        self.assertIn('text_zh_hans', t)
         en = t['text_en']
         too_long = []
         KEY_ROOM = key_room()
@@ -192,15 +192,14 @@ class MenuText(unittest.TestCase):
                     self.assertLess(longest, 256, f'{name} {key}: {longest} bytes laid out, at most 255')
 
     def test_battle_music_texts(self):
-        t = tables()
-        for name in ('text_en', 'text_ru'):
-            for key in ('UI_MENU_BATTLE_MUSIC', 'UI_MENU_BATTLE_MUSIC_DESC', 'UI_MENU_BATTLE_MUSIC_BIG',
-                        'UI_MENU_OVERDRIVE_MUSIC', 'UI_MENU_OVERDRIVE_MUSIC_DESC', 'UI_MENU_OVERDRIVE_MUSIC_KEEP'):
-                self.assertIn(key, t[name], f'{name} lacks {key}')
+        en = tables()['text_en']
+        for key in ('UI_MENU_BATTLE_MUSIC', 'UI_MENU_BATTLE_MUSIC_DESC', 'UI_MENU_BATTLE_MUSIC_BIG',
+                    'UI_MENU_OVERDRIVE_MUSIC', 'UI_MENU_OVERDRIVE_MUSIC_DESC', 'UI_MENU_OVERDRIVE_MUSIC_KEEP'):
+            self.assertIn(key, en, f'text_en lacks {key}')
 
     def test_day_length_texts(self):
         t = tables()
-        for name in ('text_en', 'text_ru'):
+        for name in ('text_en', 'text_zh_hans'):
             for key in ('UI_MENU_DAY_NIGHT_GROUP', 'UI_MENU_DAY_LENGTH', 'UI_MENU_DAY_LENGTH_DESC', 'UI_MENU_DAY_ORIGINAL', 'UI_MENU_DAY_STOPPED',
                         'UI_MENU_DAY_STEP', 'UI_MENU_NEEDS_GAME_200', 'UI_MENU_DAY_NO_CLOCK'):
                 self.assertIn(key, t[name], f'{name} lacks {key}')
@@ -209,7 +208,7 @@ class MenuText(unittest.TestCase):
 
     def test_dawn_dusk_texts(self):
         t = tables()
-        for name in ('text_en', 'text_ru'):
+        for name in ('text_en', 'text_zh_hans'):
             for key in ('UI_MENU_DAWN_DUSK', 'UI_MENU_DAWN_DUSK_DESC', 'UI_MENU_DAWN_DUSK_SMOOTHED', 'UI_MENU_DAWN_DUSK_EXTENDED',
                         'UI_MENU_DARK_NIGHTS', 'UI_MENU_DARK_NIGHTS_DESC', 'UI_MENU_DARK_NIGHTS_DARKER',
                         'UI_MENU_DARK_NIGHTS_DARKEST'):
@@ -217,14 +216,14 @@ class MenuText(unittest.TestCase):
 
     def test_battle_results_texts(self):
         t = tables()
-        for name in ('text_en', 'text_ru'):
+        for name in ('text_en', 'text_zh_hans'):
             for key in ('UI_MENU_BATTLE_GROUP', 'UI_MENU_BATTLE_RESULTS', 'UI_MENU_BATTLE_RESULTS_DESC',
                         'UI_MENU_BATTLE_RESULTS_STREAMLINED'):
                 self.assertIn(key, t[name], f'{name} lacks {key}')
 
     def test_battle_spoils_texts(self):
         t = tables()
-        for name in ('text_en', 'text_ru', 'text_zh_hans'):
+        for name in ('text_en', 'text_zh_hans'):
             for key in ('UI_MENU_BATTLE_SPOILS', 'UI_MENU_BATTLE_SPOILS_DESC',
                         'UI_MENU_BATTLE_SPOILS_STREAMLINED'):
                 self.assertIn(key, t[name], f'{name} lacks {key}')

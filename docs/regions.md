@@ -405,9 +405,10 @@ game.
 - The map screen's grid has four layers. The first says which cells have a picture; what the other three mean isn't
   known (each flags three of the game's cells). A grown grid keeps them as the game has them, with new cells unflagged,
   and a mod's own `map01.seg` keeps its own flags there (a cell it flags only in those layers gets no blank tile).
-- The Mods tab lists a mod with a `romfs` folder or a `mod.ini`, so a mod of minimap tiles alone needs one of them
-  (an empty `romfs` folder will do). Setup's Add archive and the F1 Mods tab keep a mod's `minimap` and `mapscreen`
-  folders from beside its `romfs` folder ([installer.md](installer.md)), but they refuse an archive with no game file in
-  it, so a mod of tiles alone is copied into the mods folder by hand. Releases up to 0.1.23 keep only the RomFS files.
+- The Mods tab lists a mod with a `romfs` folder, a `mod.json` or a `mod.ini`, so a mod of minimap tiles alone needs one of
+  them (an empty `romfs` folder will do). Setup's Add archive and the F1 Mods tab keep a mod's `minimap` and `mapscreen`
+  folders from beside its `romfs` folder ([installer.md](installer.md)), but they refuse an archive with no game file and
+  no `mod.json` in it: a mod of tiles alone without a `mod.json` is copied into the mods folder by hand. Releases up to 0.1.23
+  keep only the RomFS files.
 - A region whose hexagons the game can't find (no `SEG_TerminalZone<id>`) is not a mod region, even if other tables
   name it.

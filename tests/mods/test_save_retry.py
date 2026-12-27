@@ -12,7 +12,7 @@ class SaveRetry(BaselineFixture):
 
  def test_b3_rejected_settings_stay_clean(self):
   p=self.settings/'alpha.ini';original='version=1\nstrength=i:900\n';p.write_text(original)
-  out=self.run_host();self.assertIn('Stored settings rejected',out);self.assertIn('dirty alpha 0',out);self.assertEqual(p.read_text(),original)
+  out=self.run_host();self.assertIn('no longer fit: 1',out);self.assertIn('dirty alpha 0',out);self.assertEqual(p.read_text(),original)
 
  def test_b3_clean_same_value_no_write_or_callback(self):
   p=self.settings/'alpha.ini';original='version=1\nstrength=i:40\n';p.write_text(original)

@@ -17,11 +17,18 @@ const char *test_key(const char *k) { (void)k; return NULL; }
 int mod_state_saved_version(const char *o, char *out, int cap) { (void)o, (void)out, (void)cap; return 0; }
 int mod_state_flag_value(const char *o, const char *n, uint32_t *v) { (void)o, (void)n, (void)v; return 0; }
 uint32_t mod_rules_value(const char *o, const char *n, int *found) { (void)o, (void)n; *found = 0; return 0; }
-int romfs_mods_unmet(const char *id, char *why, size_t cap) { (void)id, (void)why, (void)cap; return 0; }
+int mod_question(const char *n) { return strcmp(n, "chest-bonus") ? -1 : 0; }
+static char answered[64];
+int mod_rules_script_answer(const char *o, const char *n, uint32_t v) { snprintf(answered, sizeof answered, "%s %s %u", o, n, v); return 1; }
+static int game_2_0_0 = 1;   // no capability here: none is registered yet when a script's init asks
+int dev_warp_available(void) { return game_2_0_0; }
+void mod_rules_script_drop(const char *o) { snprintf(answered, sizeof answered, "%s gone", o); }
+static int unmet;   // the capabilities a mod requires aren't registered yet
+int romfs_mods_unmet(const char *id, char *why, size_t cap) { snprintf(why, cap, "unmet"); return unmet && !strcmp(id, "needs"); }
 static uint32_t gen;
-uint32_t romfs_mods_generation(void) { return gen; }
-static int data_on;
-int mod_state_owner_on(const char *o) { (void)o; return data_on; }
+uint32_t mod_rules_mods_generation(void) { return gen; }
+static int data_off;
+int mod_rules_mod_off(const char *o) { return data_off && strcmp(o, "plain"); }
 int mod_action_flag(const char *o, const char *n, uint32_t v) { (void)o, (void)n, (void)v; return 1; }
 int mod_action_item(const char *o, uint32_t t, uint32_t i, uint32_t c) { (void)o, (void)t, (void)i, (void)c; return 1; }
 int mod_action_toast(const char *o, const char *t) { (void)o, (void)t; return 1; }
@@ -115,14 +122,30 @@ int main(void) {
     mod_game_want(mod_game_kind("party.wiped"));
     WANT(listens[MOD_EV_PARTY_WIPED] == 1, "listened at the next want (%d)", listens[MOD_EV_PARTY_WIPED]);
 
+    // answers go to the rules' side under the package's id
+    WANT(mod_game_question("chest-bonus") && !mod_game_question("weather"), "the questions the game asks");
+    game_2_0_0 = 0;   // another game version: the hook isn't there
+    WANT(!mod_game_question("chest-bonus") && mod_game_answer("lucky", "chest-bonus", 4) == -1, "not asked by this game");
+    game_2_0_0 = 1;
+    WANT(mod_game_answer("lucky", "chest-bonus", 5) == 1 && !strcmp(answered, "lucky chest-bonus 5"), "%s", answered);
+    mod_game_answers_drop("lucky");
+    WANT(!strcmp(answered, "lucky gone"), "%s", answered);
+
     // let in: a pure Lua mod (never a data mod) stays in; a data mod switched off since is left out
     WANT(mod_game_let_in("plain"), "a Lua-only mod");
-    data_on = 1;
     WANT(mod_game_let_in("both"), "a data mod that is on");
-    data_on = 0, gen++;
+    // in init, before the mods were looked at: one that requires a capability is not in yet, and the answer isn't kept
+    unmet = 1;
+    WANT(!mod_game_let_in("needs"), "its capability isn't there yet");
+    unmet = 0;
+    WANT(mod_game_let_in("needs"), "a no before the first look is not remembered");
+    gen++;
+    WANT(mod_game_let_in("needs"), "in after the first look");
+    data_off = 1, gen++;
+    WANT(!mod_game_let_in("needs"), "switched off: out, though its script asked before the first look");
     WANT(!mod_game_let_in("both") && mod_game_let_in("plain"), "the data mod switched off; the Lua-only one still in");
-    data_on = 1, gen++;
-    WANT(mod_game_let_in("both"), "switched on again");
+    data_off = 0, gen++;
+    WANT(mod_game_let_in("both") && mod_game_let_in("needs"), "switched on again");
     for (int k = 0; k < MOD_GAME_OWNERS + 1; k++) {
         char id[16];
         snprintf(id, sizeof id, "m%d", k);

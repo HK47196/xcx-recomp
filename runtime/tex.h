@@ -1,4 +1,4 @@
-// CPU-side texture code: block-linear <-> linear copies, ASTC decode, NVN format -> VkFormat. Vulkan memory and
+// CPU-side texture code: block-linear <-> linear copies and NVN format -> VkFormat. Vulkan memory and
 // the texture objects are in vk_memory.c and vk_texture.c.
 #pragma once
 #include <stdbool.h>
@@ -31,17 +31,6 @@ int nvn_deswizzle_geom(const nvn_texdesc *d, unsigned level, unsigned layer, uin
 void tex_bl_copy(uint8_t *bl, uint8_t *lin, size_t pitch, uint32_t row_bytes, uint32_t rows, uint32_t slices,
                  unsigned th, unsigned td, int to_linear);
 
-// ---- tex_astc.c (LAS Recomp runtime/nvn/astc.c, MIT) ----
-// ASTC LDR 2D to RGBA8, bit-exact with astcenc's 8-bit decode. blocks: row-major 16-byte blocks covering
-// ceil(width/bw) x ceil(height/bh); rgba_out: width*height*4 bytes. srgb only selects the sRGB endpoint expansion.
-// Error blocks and HDR content decode to magenta.
-void astc_decode_ldr(const uint8_t *blocks, uint32_t width, uint32_t height, uint32_t bw, uint32_t bh, bool srgb,
-                     uint8_t *rgba_out);
-bool astc_decode_block(const uint8_t block[16], uint32_t bw, uint32_t bh, bool srgb, uint8_t *rgba_out);
-// tex_astc_mt.c: the same bytes as astc_decode_ldr, large images split by block rows over a worker pool; blocks.
-void astc_decode_ldr_mt(const uint8_t *blocks, uint32_t width, uint32_t height, uint32_t bw, uint32_t bh, bool srgb,
-                        uint8_t *rgba_out);
-
 // ---- vk_formats.c (LAS Recomp runtime/nvn/vulkan/textures.c format table, MIT) ----
 typedef struct TexVkFormat {
     VkFormat vk;                  // format of the image created on this GPU
@@ -51,17 +40,14 @@ typedef struct TexVkFormat {
     uint8_t alpha_one;            // "X" format: sample alpha as 1 (view swizzle)
     uint8_t chan[4];              // nonzero chan[0]: vk stands in with another component order; chan[i] is the
                                   // NVN_TEXTURE_SWIZZLE_R..A selector of the image component holding R, G, B, A
-    uint8_t astc_bw, astc_bh;     // nonzero: ASTC decoded into vk (RGBA8, same colour space) by vk_astc.c or tex_astc.c;
-                                  // zero for native ASTC (vk == ideal, raw blocks as for BC)
-    uint8_t astc_srgb;
     uint8_t depth, stencil;       // aspect flags of depth / stencil formats
     const char *note;             // why a fallback or an expansion was chosen; NULL when the mapping is direct
     const char *reason;           // unmapped formats only: why there is no Vulkan format
 } TexVkFormat;
 
 // 1 when nvn_format (an NVNformat value) has a Vulkan mapping, 0 otherwise (out->reason says why). The mapping is
-// fixed per device: ASTC decodes to RGBA8 unless vk_astc_native (XCX_ASTC) takes the format as it is, D24S8 is
-// D32S8, DEPTH24 is D32. Whether the GPU reports the features is a separate question (tex_vk_format_supported).
+// fixed per device: D24S8 is D32S8, DEPTH24 is D32, and ASTC formats are unmapped. Whether the GPU reports the
+// features is a separate question (tex_vk_format_supported).
 int tex_vk_format(int nvn_format, TexVkFormat *out);
 // 1 when vk_ctx()->phys reports every bit of f->need for f->vk in optimal tiling. Needs vk_init().
 int tex_vk_format_supported(const TexVkFormat *f);

@@ -20,7 +20,8 @@ class ModPackaging(unittest.TestCase):
             for name in ['licenses/lua-LICENSE.txt', 'docs/mods/README.md',
                          'docs/mods/02-first-mod.md', 'docs/lua-mods.md', 'docs/mod-logic.md',
                          'docs/native-providers.md', 'docs/provider-actions.md',
-                         'examples/mods/hello/main.lua', 'examples/mods/hello/mod.ini']:
+                         'examples/mods/hello/main.lua', 'examples/mods/hello/mod.ini',
+                         'examples/mods/kill-chain-rules/mod.json']:
                 self.assertEqual((out / name).read_bytes(), (ROOT / ('deps/lua/LICENSE.txt' if name.startswith('licenses/') else name)).read_bytes())
             for name in ['tests', 'docs/review', 'deps/lua/pristine', 'build', 'mods', 'mod-settings']:
                 self.assertFalse((out / name).exists(), name)

@@ -59,12 +59,10 @@ int main(void) {
     verify(!mod_status_line("classic-blade", out, sizeof out) && !out[0], "no line before a feature sets one");
     mod_status_set("classic-blade", UI_MODS_STATUS_NO_SAVE, NULL, 0);
     verify(!strcmp(line_of("classic-blade"), "No save loaded"), "the line in English");
-    menu_language("ru");
-    verify(!strcmp(line_of("classic-blade"), "Сохранение не загружено"), "the same line in Russian, once the menu is");
     menu_language("zh-Hans");
     verify(!strcmp(line_of("classic-blade"), ui_text_in("zh-Hans", UI_MODS_STATUS_NO_SAVE)) &&
                strcmp(line_of("classic-blade"), ui_text_in("en", UI_MODS_STATUS_NO_SAVE)),
-           "and in Simplified Chinese, from its own table");
+           "the same line in Simplified Chinese, once the menu is");
     menu_language("en");
     verify(!line_of("other-mod")[0], "another mod has no line");
 

@@ -10,9 +10,16 @@ on:
       - "ci/**"
   pull_request:
 
+# A new push to a pull request cancels the run of its previous one. A run on master is never canceled: the next one
+# waits, and of several quick merges only the newest is kept waiting (as in pr-checks.yml).
+concurrency:
+  group: content-guard-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

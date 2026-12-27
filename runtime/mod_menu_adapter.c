@@ -1,6 +1,7 @@
 // One checked XCX DE 2.0.0 Online-child adapter; all guest access is synchronous on its original thread.
 #include "host.h"
 #include "mod_menu.h"
+#include "test_hooks.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -79,7 +80,10 @@ uint64_t rt_mod_menu_label(uint64_t view,uint64_t level,uint64_t visible,uint64_
  if(level!=1||visible>=9||!installed(c,b)||LD32(c+0x1108)!=5)return 0;
  for(int which=0;which<2;++which){
   if(row_at(b,which)<0)continue;
-  if(message==b+WORDS+8*which||(visible<LD32(c+0x1188)&&(int)LD32(c+0x1160+visible*4)==row_at(b,which)))return b+CAPTIONS+48*which;
+  if(message!=b+WORDS+8*which&&(visible>=LD32(c+0x1188)||(int)LD32(c+0x1160+visible*4)!=row_at(b,which)))continue;
+  // The game menu reader (test hook) logs what the row shows; the label setter has just recorded the placeholder.
+  if(TEST_HOOKS_ON())game_menu_label_text((uint32_t)level,(uint32_t)visible,(const char*)(uintptr_t)(b+CAPTIONS+48*which));
+  return b+CAPTIONS+48*which;
  }
  return 0;
 }

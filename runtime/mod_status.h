@@ -3,7 +3,7 @@
 // docs/mod-status.md.
 //
 // The line is a ui_text.h id plus up to MOD_STATUS_ARGS whole numbers, formatted when the menu draws it, so it follows
-// the menu language (en, ru, zh-Hans) even when the player changes it while the line shows. A line belongs to the mod
+// the menu language even when the player changes it while the line shows. A line belongs to the mod
 // state it was set in (mod_state_loads(), runtime/mod_state.c): once another save loads, a New Game starts or the mods
 // are switched, it no longer shows, so a line about one save never shows beside another. The feature sets it again
 // when it sees mod_state_loads() change.

@@ -90,6 +90,18 @@ class PrChecksTest(unittest.TestCase):
         self.assertEqual(len(slots), 2)
         self.assertTrue(all('+0x10' in m for m in slots))
 
+    def test_call_page_slots_read_by_two_sets(self):
+        # ldr s0, [x8, #0x4c] in set a vs @c: calls in set b reading +0x40 and +0x4c
+        got = self.findings({'recomp/patches-upd.txt': PATCHES % ('site a main 200 b9400009 @page:x8 bd404d00\n'
+                                                                  'site a main 204 b9400009 @page:x8 bd404100\n'
+                                                                  'site b main 300 1e223863 @c:s2=ema_keep(p+0x40,p+0x4c) 1e223863\n')},
+                            'patches')
+        self.assertEqual([lv for lv, _, _, _ in got if lv == 'error'], [])
+        slots = [msg for lv, _, _, msg in got if 'page slot' in msg]
+        self.assertTrue(any('+0x4c' in m for m in slots), slots)
+        self.assertTrue(any('+0x40' in m for m in slots), slots)
+        self.assertEqual(len(slots), 4, slots)
+
     def test_a_new_setting_row(self):
         got = self.findings({'runtime/cfg_rows/graphics.inc':
                              ROWS % 'CFG_ROW("ABLUR", "graphics", "80", "0..100", LIVE)\n',

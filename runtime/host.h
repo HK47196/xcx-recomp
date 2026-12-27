@@ -42,8 +42,8 @@ enum { RT_TRACE_SVC = 1, RT_TRACE_HOSTCALL = 2, RT_TRACE_IPC = 4, RT_TRACE_FS = 
        RT_TRACE_SCHED = 64, RT_TRACE_AUDIO = 128, RT_TRACE_PRESENT = 256 };
 extern unsigned rt_trace;                       // from XCX_TRACE=svc,host,ipc,fs,gfx,perf,sched,audio,present (or all)
 // prof_win.c: XCX_PROFILE=<path> sampling profiler; XCX_TRACE=perf frame timing (waits of the render thread)
-// PERF_TEX: texture uploads on the render thread (deswizzle, decode, staging), PERF_ASTC included
-enum { PERF_PACE, PERF_FENCE, PERF_DRAIN, PERF_PIPE, PERF_XLATE, PERF_TEX, PERF_ASTC, PERF_N };
+// PERF_TEX: texture uploads on the render thread (deswizzle, staging)
+enum { PERF_PACE, PERF_FENCE, PERF_DRAIN, PERF_PIPE, PERF_XLATE, PERF_TEX, PERF_N };
 void prof_start(void);
 void prof_write(void);                          // idempotent; boot.c calls it before _exit
 uint64_t perf_begin(void);                      // start time of a wait; pair with perf_end
@@ -241,9 +241,7 @@ typedef struct { const char *file, *sha256; } RtFileHash;
 extern const RtFileHash rt_exefs_sha256[];                 // tools/data/expected-<version>.json "exefs_sha256"
 extern const int rt_exefs_sha256_count;
 extern const char rt_default_exefs[], rt_default_romfs[], rt_default_profile[];
-extern const int rt_game_version;                          // the game build: 121 (1.2.1) or 143 (1.4.3)
 extern const char rt_port_version[];                       // VERSION at the build's root: 0.1.0, 0.1.0+973c626 in a release
-#define RT_V143 (rt_game_version >= 143)
 
 // ---- kernel (kernel.c)
 typedef struct RtThread RtThread;
@@ -319,10 +317,6 @@ uint64_t res_heap_extra_bytes(void);                       // added to the appli
 int res_output_fits(unsigned w, unsigned h);               // 1 when output size fits inside the guest's < 2 GiB GPU root heap
 void res_pool_check(uint64_t app_pool, uint64_t def_pool); // mem_init: validate explicit XCX_APP_POOL against planned RT growth
 void res_pool_bad(const char *val);                        // mem_init: defer invalid XCX_APP_POOL fatal until res_init()
-uint64_t res_heap_extra_kib(void);                         // added to the HeapDef texture heap and its parent; 0 = none
-int res_heapdef_build(const void *in, size_t n, void **out, size_t *out_n);   // the HeapDef table (.byml.zs) with
-                                                           // the grown heaps, malloc'd; 0 = cannot (logged)
-void res_heapdef_served(void);                             // romfs.c serves the grown table
 float res_ui_fit(void);                                    // horizontal scale of the interface, 1 at 16:9 or narrower
 void res_init(void);                                       // after rt_patches_init: the patch page and the sets
 void res_sizes(unsigned out[2], unsigned scene[2]);      // the output and scene sizes in effect (the game's own
@@ -334,7 +328,6 @@ void rt_aniso_init(void);                                   // after patches: in
 void rt_aniso_update(void);                                 // at every present: applies a changed live menu setting
 int rt_patch_set(const char *name);                        // index of a set of generated patches.h, -1 if absent
 int rt_patch_enabled(int set);                             // the set is on (0 for -1)
-void rt_patch_disable(int set);                            // before the guest starts: a set needs another that is off
 void rt_patch_switch(int set, int on);                     // at run time (live settings): each site takes the new code
                                                            // the next time it runs
 void *rt_patch_page(void);                                 // the page the patched code reads (NULL without the table)
@@ -352,7 +345,8 @@ void rt_crowd_init(void);                                  // after rt_patches_i
 void rt_crowd_update(void);                                // at every present: applies a changed crowd distance
 int rt_crowd_available(void);                              // the crowd patch set exists (the 2.0.0 update)
 // The Effects rows can apply on this game build (the 2.0.0 update; vk_exec_draw.c): the menu grays them otherwise, and
-// the depth of field stays off whatever xcx.ini or the environment says (vk_bokeh.c read_setting).
+// the depth of field and the water reflections stay off whatever xcx.ini or the environment says (vk_bokeh.c read_setting,
+// vk_water_hist.c vk_water_on).
 int rt_effects_available(void);
 // Simulated online (sim_online.c): the 2.0.0 update's online play with no server.
 void sim_online_init(void);                                // after rt_patches_init, before hostfn_seal
@@ -411,16 +405,18 @@ enum { ONLINE_ADDON_DETAILS = 1 };
 enum { ONLINE_ADDON_PASSCODE_MAX = 64 };
 int online_addon_register(const OnlineAddon *addon);        // 1 = accepted; reads only the fields that fit in size
 const OnlineAddon *online_addon(void);                      // the registered add-on (fields it lacked are zero), or NULL
-// A toast with the add-on's own words (1 to 46 printable ASCII characters, one line), shown by the game's own toast while the
-// squad screen is open (mod_native_ui.c). 1 when accepted; 0 when no add-on is registered or the text is not valid. The latest
+// A toast with the add-on's own words (1 to 72 bytes of UTF-8 without control characters, one line), shown by the game's own toast
+// while the squad screen is open (mod_native_ui.c). It is shown only when it fits the toast row in the game's language (46 bytes in
+// English, up to 72 in others: runtime/message_text.h); a longer one is dropped and logged. 1 when accepted; 0 when no add-on is registered or the text is not valid. The latest
 // request wins while one has not been shown yet.
 int online_addon_toast(const char *text);
 // The add-on's answer to a pending create or join (mod_native_ui.c): ONLINE_ADDON_OK when the squad is up, ONLINE_ADDON_FAILED when it
 // is not. Every create or join opens a wait with a number. online_addon_wait() is the number of the open wait, 0 when none is open; read it
 // inside create or join, which run right after the wait opens, on the same thread, and pass it back to online_addon_report. Only a wait
 // that is open and has no answer yet takes one, once, so a late answer of an attempt that timed out cannot settle a retry. text, only
-// with ONLINE_ADDON_FAILED, may be NULL: the words of the failure window (1 to 75 printable ASCII characters, a newline is allowed);
-// without it the game's own failure text is shown. 1 when accepted; 0 when no add-on is registered, wait is 0, the text is not valid
+// with ONLINE_ADDON_FAILED, may be NULL: the words of the failure window (1 to 134 bytes of UTF-8 without control characters but
+// newlines; a spare row with room for it in the game's language holds it, 52 bytes or more in every language); without it, or when
+// no row has room, the game's own failure text is shown. 1 when accepted; 0 when no add-on is registered, wait is 0, the text is not valid
 // for the answer, or when no wait is open or it already has its answer.
 enum { ONLINE_ADDON_FAILED = 0, ONLINE_ADDON_OK = 1 };
 unsigned online_addon_wait(void);
@@ -430,13 +426,19 @@ int online_addon_report(unsigned wait, int ok, const char *text);
 // field is not valid. passcode: 1 to ONLINE_ADDON_PASSCODE_MAX letters, digits or hyphens, or NULL for none (the field is then empty or shows `field`).
 // A passcode longer than ONLINE_ADDON_FIELD_MAX does not fit the screen's passcode field: the field shows `field` (or stays empty) and the whole
 // passcode is copied to the clipboard for the player. mode: ONLINE_ADDON_MODE_*, DEFAULT for the mode the card implies (created, joined).
-// field: ONLINE_ADDON_FIELD_MAX printable ASCII characters at most. label replaces the label of the timer and status its countdown, both
-// printable ASCII (ONLINE_ADDON_LABEL_MAX and ONLINE_ADDON_STATUS_MAX characters at most); NULL leaves the screen's own.
+// field: ONLINE_ADDON_FIELD_MAX characters of UTF-8 at most (ONLINE_ADDON_FIELD_BYTES bytes). label replaces the label of the timer:
+// UTF-8 of at most ONLINE_ADDON_LABEL_BYTES bytes, written when it fits the label row in the game's language (13 bytes in English, up
+// to 24 in others), else the label is left empty. status replaces its countdown: printable ASCII, ONLINE_ADDON_STATUS_MAX characters at
+// most. NULL leaves the screen's own. A mod (Lua) keeps to printable ASCII and ONLINE_ADDON_LABEL_MAX for all three.
 enum { ONLINE_ADDON_MODE_DEFAULT = -1, ONLINE_ADDON_MODE_CREATED = 0, ONLINE_ADDON_MODE_JOINED = 1, ONLINE_ADDON_MODE_IN_SQUAD = 2 };
-enum { ONLINE_ADDON_FIELD_MAX = 6, ONLINE_ADDON_LABEL_MAX = 13, ONLINE_ADDON_STATUS_MAX = 8 };
+enum { ONLINE_ADDON_FIELD_MAX = 6, ONLINE_ADDON_LABEL_MAX = 13, ONLINE_ADDON_STATUS_MAX = 8, ONLINE_ADDON_FIELD_BYTES = 24,
+       ONLINE_ADDON_LABEL_BYTES = 24 };
 typedef struct { const char *passcode; int mode; const char *field, *label, *status; } OnlineAddonDetails;
 int online_addon_report_details(unsigned wait, const OnlineAddonDetails *details);
 int online_addon_details_status(const char *status);        // changes the countdown text while the screen is open; 1 when accepted, 0 when no screen is open (or the text is not valid)
+// The passcode of the add-on's session that is up, when it changed after the details screen showed one (a room made again): the in-squad
+// details screen shows it from then on. "" forgets it. Anything but letters, digits and hyphens, up to ONLINE_ADDON_PASSCODE_MAX, is left out.
+void online_addon_session_passcode(const char *passcode);
 int online_mode_setting(void);                              // online_route.c: the Online mode as set (ONLINE_*), for the menu row
 void online_route_close(void);                             // online_route.c: no patch set on this game build: Off
 int online_route_apply(void);                               // online_route.c, once at start: fill the table; 1 = an option is ours
@@ -462,6 +464,7 @@ int session_answer_call(Cpu *c, uint32_t check);
 void session_answers_hold(int on);                          // the game's own play session is up (1) or has ended (0): the
                                                             // rows answer until then, also after online_ext_session(0)
 void session_answers_log(void);                             // the rows, in the log
+int session_answers_on(void);                               // an add-on's session is on or held: the rows answer now
 // Party entries held by a co-op add-on (party_slots.c): entries 0..PARTY_SLOTS-1 of the party at game data +0x1b5dc.
 enum { PARTY_SLOTS = 4 };
 int party_slot_hold(unsigned mask);                         // hold exactly these entries (bits 0-3; listeners told first); 0 = bad mask
@@ -494,24 +497,29 @@ void squad_local_poll(Cpu *c);                              // squad_local.c: th
 // sim_roster.c: the squad mates' part of the running squad task (squad_local.c)
 int sim_roster_contribute(double dt, uint64_t task, const unsigned left[5], const int kind[5], const unsigned tough[5],
                           unsigned add[5]);
-void frame_step_init(void);                                // after rt_patches_init: the real-time step's first value
-int frame_step_realtime(void);                             // the real-time step is on: presents ignore the interval
+void frame_step_init(void);                                // after rt_patches_init: initializes patch-page clocks and frame limit
 int frame_rate_paced(void);                                // XCX: the game runs at the frame limit (frame_rate.c)
 int frame_rate_unlock_disabled(void);                      // XCX 2.0.0: xcx60 unlock was disabled at boot
-uint64_t frame_step_cap_ns(void);                          // with the real-time step: the shortest frame in ns
+uint64_t frame_step_cap_ns(void);                          // shortest frame in ns for the active frame limit
 double frame_step_limit_hz(void);                         // the frame rate the limit gives (overlay); 0 unknown
 // Restarts the game (the F1 Mods tab's Restart now): starts a copy that waits for this process to end, then closes
 // the window as Quit game does. 0 when the copy could not be started (nothing is closed then). Runs once: later
 // calls do nothing and return 1.
 int rt_restart_game(void);
+// The same, into a game split with a second player (coop_couch.c): size is the picture for its half, "<w>x<h>", and
+// at a point of the monitor it opens on, "<x>,<y>".
+int rt_restart_split(const char *size, const char *at);
+int fs_host_same_file(const char *a, const char *b);   // fs_host.c: 1 when both are one file, by any path or link
+int fs_host_move_folder(const char *from, const char *to);   // fs_host.c: tried for up to 2 s while in use; 1 when done
+int fs_host_copy_folder(const char *src, const char *dst);   // fs_host.c: a folder and all in it to dst, which must not exist; 1 when done
+void fs_host_remove_folder(const char *path);   // fs_host.c: a folder and all in it; links go, not what they lead to
 // 1 once rt_restart_game has started the copy (the Restart buttons are disabled from then on).
 int rt_restart_started(void);
 // 1 when nothing has started a copy yet, and from now on nothing will (the Restart buttons are disabled): the in-game
 // update takes the quit for Setup's helper, which starts the game again itself. 0 when a restart is under way.
 int rt_restart_claim(void);
 void rt_restart_release(void);   // gives a claim back (what took it started nothing)
-int64_t frame_step_world_us(void);                         // game time since the loaded save's first frame, -1 before
-                                                           // (XCX_FPS_LIMIT, live)
+int64_t frame_step_world_us(void);                         // game time since the first present, -1 before
 uint64_t frame_step_ticks(void);                           // game time since the first present in 60 Hz ticks (input scripts)
 // In-launch A/B measurement: XCX_AB=<seconds> splits the world clock (frame_step_world_us) into blocks of that much
 // game time in the order A B B A (repeated); rt_ab() is 1 in the B blocks, 0 in A blocks, before the world clock and
@@ -543,6 +551,7 @@ int rt_day_length_state(void);                             // 0 not this game bu
 double rt_day_length_hours(void);                          // the time of day in hours [0, 24), -1 without the clock
 void rt_dawn_dusk_init(void);                              // after rt_patches_init: its four sets off, page neutral
 void rt_dawn_dusk_update(void);                            // every present: Dawn and dusk, Night darkness (dawn_dusk.c)
+void rt_water_clock(void);                                 // at every present: the hour for the water's sky map (vk_water_hist.c)
 
 // ---- boot (boot.c, main.c)
 typedef struct { const char *exefs, *romfs, *profile; int boot; double seconds; const char *shot, *gpu; } RtConfig;
@@ -550,7 +559,7 @@ typedef struct { const char *exefs, *romfs, *profile; int boot; double seconds; 
                                                            // frames: --frames N (0 = no limit); shot: --shot
                                                            // PATH; gpu: XCX_GPU
 const RtConfig *rt_config(void);
-void rt_boot_event(const char *what, Cpu *c, const char *detail);   // checkpoint log; "nvn" ends --boot
+void rt_boot_event(const char *what, Cpu *c, const char *detail);   // "nvn" ends --boot
 void rt_boot(void);                                        // boot.c
 // Modes of xcx.exe. main.c has run mem_init and parsed the paths; each mode calls ldr_load itself if it needs the
 // modules, registers its host functions, then seals (hostfn_seal, or implicitly at the first rt_call). Return the
@@ -563,7 +572,7 @@ int probe_vkdevice(void);                                 // vk_device.c
 int probe_nvn(void), probe_nvn_tex(void);                  // nvn_probe.c, nvn_tex_probe.c
 int probe_window(void);                                    // gfx_window_probe.c
 int probe_shader(void);                                    // gfx_shader.c
-int probe_vkmem(void), probe_vkexec(void), probe_astc(void);                 // tex_probe.c, vk_exec_probe.c, astc_probe.c
+int probe_vkmem(void), probe_vkexec(void);                                 // tex_probe.c, vk_exec_probe.c
 int probe_movie(void);                                     // movie_probe.c: host VP9 movie::Decoder on one RomFS movie
 int vk_pipeline_prepare_shaders(void);                     // vk_pipeline.c: --prepare-shaders (tools/prepare_shaders.py)
 int vk_pipeline_warm_shaders(void);                        // vk_pipeline.c: --warm-shaders (tools/build_game.py)

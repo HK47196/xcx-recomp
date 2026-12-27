@@ -45,7 +45,7 @@
 // reads the enabled mods uses that verdict until the next one.
 //
 // A facial hair head mod (tools/beard_mod.py; its folder holds facial-hair-styles.txt beside romfs/) is not served in a
-// build without the Mustache and Beard hooks (gen.py --avatar-hair-hook on the 2.0.0 main): its heads draw every style
+// build without the Mustache and Beard hooks (any main but the 2.0.0 one): its heads draw every style
 // at once unless runtime/avatar_beard.c switches them. romfs_mod_declines and romfs_mod_file leave its files to the game's
 // archive, and the rest of the mods are served as usual.
 #include "mod_ids.h"
@@ -67,8 +67,9 @@
 #include "platform/platform.h"
 #include "test_hooks.h"
 
-// Whether this build has the Mustache and Beard hooks. gen.py writes a strong copy returning 1 into the main_table.c of
-// a build lifted with --avatar-hair-hook from the verified 2.0.0 main (recomp/avatar_beard.py TABLE_TEXT), which the
+// Whether this build has the character creator's hooks, Mustache and Beard and hairstyles alike (both are lifted from the
+// same verified main). gen.py writes a strong copy returning 1 into the main_table.c of
+// a build lifted from the verified 2.0.0 main (recomp/avatar_beard.py TABLE_TEXT), which the
 // install step compiles next to the generated code. This weak copy answers for every other build, and is the one the
 // runtime library has: tools/build_game.py --make-runtime-lib builds it before any game is lifted.
 __attribute__((weak)) int avatar_beard_hooks_built(void) { return 0; }
@@ -459,7 +460,10 @@ static void rebuild(const char *list) {
                     heads[mods] = (uint8_t)head_mod_unserved(line);
                     mods++;
                 } else {
-                    rt_log("romfs mods: %s has no romfs folder", line);
+                    char json[4300];
+                    snprintf(json, sizeof json, "%s/%s/mod.json", root, line);
+                    if (plat_fs_kind(json) == PLAT_FS_FILE) rt_log("romfs mods: %s: data or rules alone, no files of the game's", line);
+                    else rt_log("romfs mods: %s has no romfs folder", line);
                 }
             } else {
                 rt_log("romfs mods: romfs-enabled.txt has an invalid id");

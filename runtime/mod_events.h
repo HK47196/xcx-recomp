@@ -54,6 +54,7 @@ int mod_events_listen(uint32_t kind, ModEventFn fn, void *user);
 // Fires an event to its listeners, on the calling thread. Unused args are 0.
 void mod_event_fire(uint32_t kind, const uint32_t *a, int n);
 uint32_t mod_events_fired(uint32_t kind);   // how many of a kind fired since the start (0: all kinds); for the tests
+int mod_events_test_log(void);   // 1 with any XCX_MOD_EVENTS_TEST (log, toast, item)
 int mod_events_listened(uint32_t kind);   // 1 when a listener for this kind was added (any thread, one load)
 
 // The present thread, every present (runtime/boot.c, after mod_state_update): fires save.loaded and zone.entered.

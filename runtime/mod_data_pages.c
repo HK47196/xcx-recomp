@@ -71,6 +71,10 @@ static uint64_t fnv(const uint8_t *p, uint64_t n) {
     return h | 1;   // never 0 (0: no file)
 }
 
+static uint32_t pages_version;
+uint32_t mod_data_pages_version(void) { return __atomic_load_n(&pages_version, __ATOMIC_ACQUIRE); }
+static void changed(void) { __atomic_add_fetch(&pages_version, 1, __ATOMIC_RELEASE); }   // with the lock held: readers wait on it
+
 // Reads mods/<folder>/mod.json again when its size or last write changed; the entry keeps what it had when the
 // contents are the same.
 static void load(Entry *e) {
@@ -90,6 +94,7 @@ static void load(Entry *e) {
     uint64_t h = text ? fnv(text, size) : there ? 1 : 0;
     if (h == e->hash) { free(text); return; }
     e->hash = h;
+    changed();
     if (!text) {
         if (e->state == 1) mod_ui_text_set(e->folder, NULL);   // only texts this page set (a Lua page keeps its own)
         pages -= e->state == 1;
@@ -119,6 +124,9 @@ static void load(Entry *e) {
     pages -= e->state == 1;
     if (r == 1) {
         mod_settings_load(v);
+        char line[257];
+        mod_settings_load_line(v, line, sizeof line);
+        if (line[0]) rt_log("mods: %s: %s", e->folder, line);   // values back at their defaults
         for (int i = 0; i < v->field_count; i++) {
             ModField *f = &v->fields[i];
             f->start_value = f->value;
@@ -177,7 +185,9 @@ static void save(Entry *e) {
     plat_mutex_lock(&lock);
     if (e->hash == hash && e->state == 1) {   // still the page that was saved: keep how the write went
         e->view.persistence_dirty = v->persistence_dirty;
+        e->view.stored_unread = v->stored_unread;
         memcpy(e->view.save_note, v->save_note, sizeof v->save_note);
+        e->view.note_kind = v->note_kind, e->view.note_count = v->note_count;
     }
     free(v);
 }
@@ -220,6 +230,7 @@ int mod_data_page_set(const char *folder, const char *field, int value, int done
         if (strcmp(f->id, field) || value < f->minimum || value > f->maximum) continue;
         if (f->value != value || e->view.persistence_dirty) {
             f->value = value;
+            changed();
             e->set_ms = plat_now_ms();   // the fallback save waits a second after the last change
             unsaved = 1;
         }
@@ -251,12 +262,29 @@ int mod_data_page_value(const char *folder, const char *field, int *type, int *v
 #ifndef XCX_MOD_PAGES_TESTING
 #include "mod_state.h"
 #include "mod_variants.h"
+#include "mod_was.h"
+#include "ui_text.h"
+// The words of a page's note about its stored settings (mod_settings.h), a Lua page's too.
+static const char *note_text(int note) {
+    static const UiTextId ids[MOD_NOTE_COUNT] = {
+        [MOD_NOTE_SAVED] = UI_MODS_SETTINGS_SAVED,
+        [MOD_NOTE_SAVED_COPY] = UI_MODS_SETTINGS_SAVED_COPY,
+        [MOD_NOTE_FAILED] = UI_MODS_SETTINGS_SAVE_FAILED,
+        [MOD_NOTE_NO_PLACE] = UI_MODS_SETTINGS_NO_PLACE,
+        [MOD_NOTE_UNFIT] = UI_MODS_SETTINGS_UNFIT,
+        [MOD_NOTE_UNREADABLE] = UI_MODS_SETTINGS_UNREADABLE,
+        [MOD_NOTE_REJECTED] = UI_MODS_SETTINGS_REJECTED,
+    };
+    return menu_text(ids[note]);
+}
 #endif
 // The Lua runtime's view of mod.json pages (mod_page_hooks), mod.json's "@setting:" options (mod_state_option), and what
 // the game reads at the start from a page: its variants and "@setting:" table values.
 void mod_data_pages_install(void) {
     mod_page_hooks(mod_data_page_declared, mod_data_page_value);
 #ifndef XCX_MOD_PAGES_TESTING
+    mod_settings_texts(note_text);
+    mod_was_install();   // before the first page is read
     mod_state_setting_source(mod_data_page_value);
     mod_state_page_source(mod_data_page);   // variants and "@setting:" table values (mod_state.c)
 #endif

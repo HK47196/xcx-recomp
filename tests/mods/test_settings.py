@@ -33,10 +33,25 @@ class Settings(unittest.TestCase):
   self.assertEqual(self.values(out)['alpha','strength'],22);self.assertNotIn('alpha changed strength 20',out);self.assertIn('alpha changed strength 22',out)
  def test_invalid_stored_and_safe_failure(self):
   p=self.settings/'alpha.ini'
-  for content in ['version=1\nstrength=i:500\n','version=1\nstrength=b:1\n','version=1\nstrength=i:7\nstrength=i:8\n','version=2\n','version=1\nstrength=\n']:
-   p.write_text(content);out=self.run_host();self.assertEqual(self.values(out)['alpha','strength'],25);self.assertIn('Stored settings rejected',out)
+  for content in ['version=1\nhints=b:0\nstrength=i:500\n','version=1\nhints=b:0\nstrength=b:1\n','version=1\nstrength=i:7\nhints=b:0\nstrength=i:8\n','version=1\nhints=b:0\nstrength=\n']:
+   p.write_text(content);out=self.run_host();self.assertEqual(self.values(out)['alpha','strength'],25);self.assertEqual(self.values(out)['alpha','hints'],0);self.assertIn('no longer fit: 1',out)
+  p.write_text('version=2\n');out=self.run_host();self.assertEqual(self.values(out)['alpha','strength'],25);self.assertIn('Stored settings rejected',out)
   p.write_text('version=1\nstrength=i:40\n');before=p.read_bytes();out=self.run_host('--set=alpha:strength:41',fail=True)
   self.assertEqual(p.read_bytes(),before);self.assertIn('Save failed',out);self.assertEqual(self.values(out)['alpha','strength'],41)
+ def test_copy_before_the_first_save_that_loses_something(self):
+  p=self.settings/'alpha.ini';old='version=1\nhints=b:0\nstrength=i:500\nolder=i:8\n';p.write_text(old)
+  self.run_host('--set=alpha:theme:1');self.assertEqual((self.settings/'alpha.ini.bak').read_text(),old)
+  text=p.read_text();self.assertIn('hints=b:0\n',text);self.assertIn('strength=i:25\n',text);self.assertIn('older=i:8\n',text)
+  p.write_text('version=1\nstrength=i:900\n');self.run_host('--set=alpha:theme:1');self.assertEqual((self.settings/'alpha.ini.bak').read_text(),old)
+  self.assertEqual((self.settings/'alpha.ini.bak2').read_text(),'version=1\nstrength=i:900\n')
+ def test_the_log_says_what_is_back_at_its_default_in_english(self):
+  (self.settings/'alpha.ini').write_text('version=1\nstrength=i:500\n');out=self.run_env({'MOD_NOTES_OTHER':'1'})
+  self.assertIn('\nmods: alpha: Stored values that no longer fit: 1, back at the default. The others are kept.\n','\n'+out);self.assertIn('save alpha other 1',out)
+  self.assertNotIn('mods: beta: Stored',out)
+ def test_a_registered_page_has_the_old_names_of_mod_json(self):
+  (self.settings/'alpha.ini').write_text('version=1\npower=i:41\ntheme=e:light\n')
+  (self.packages/'alpha/mod.json').write_text('{"id":"alpha","was":{"settings":{"strength":["power"],"theme.bright":["light"]}}}')
+  out=self.run_host();self.assertEqual(self.values(out)['alpha','strength'],41);self.assertEqual(self.values(out)['alpha','theme'],1);self.assertNotIn('no longer fit',out)
  def test_removed_fields_defaults_enum_reorder(self):
   (self.settings/'alpha.ini').write_text('version=1\nremoved=i:8\nstrength=i:40\ntheme=e:bright\n')
   p=self.packages/'alpha/main.lua';s=p.read_text().replace('default=25','default=30').replace("{{id='calm',label='Calm'},{id='bright',label='Bright'}}","{{id='bright',label='Bright'},{id='calm',label='Calm'}}")
@@ -69,7 +84,7 @@ class Settings(unittest.TestCase):
     options={{id='calm',label='Calm',description='Quiet.'},{id='loud',label='Loud'}}},
    {id='later',label='Later',type='bool',default=false,applies='next-start',shown_when='mode=loud'}}},
    {id='more',title='More',fields={{id='size',label='Size',type='integer',min=1,max=9,default=4,['x-why']='a note'}}}},
-  text={ru={mode='Режим',['mode.calm']='Тихо'},['zh-Hans']={mode='模式'}}}"""
+  text={fr={mode='Mode (é)',['mode.calm']='Calme'},['zh-Hans']={mode='Mode (zh)'}}}"""
  def lua_mod(self,id,init,changed="host.log('v2 changed '..e.field..' '..tostring(e.value)..' later='..tostring(host.settings.get('later')))"):
   d=self.packages/id;d.mkdir();(d/'mod.ini').write_text(f'id={id}\nversion=0.1.0\napi=1\nlanguage=lua55-basic-v1\n')
   (d/'main.lua').write_text("return {init=function() "+init+" end,events={['host.started']=function()end,['settings.changed']=function(e) "+changed+" end},shutdown=function()end}")
@@ -83,7 +98,7 @@ class Settings(unittest.TestCase):
   out=self.run_host('--set=v2:later:1','--set=v2:mode:1','--set=v2:size:7')
   self.assertIn('view v2 1 3',out);self.assertIn('page v2 2 sections 2',out)
   self.assertIn('v2 v2 mode section 1 next 0 start 0 shown 0 0',out);self.assertIn('v2 v2 later section 1 next 1 start 0 shown 1 1',out)
-  self.assertIn('v2 v2 size section 2 next 0 start 4 shown 0 0',out);self.assertIn('text v2 ru Режим',out)
+  self.assertIn('v2 v2 size section 2 next 0 start 4 shown 0 0',out);self.assertIn('text v2 fr Mode (é)',out)
   # a next-start field is saved but sends no settings.changed, and get keeps the value it had at this start
   self.assertNotIn('v2 changed later',out);self.assertIn('v2 changed mode loud later=false',out);self.assertIn('v2 changed size 7 later=false',out)
   self.assertEqual((self.settings/'v2.ini').read_text(),'version=1\nmode=e:loud\nlater=b:1\nsize=i:7\n')
@@ -95,7 +110,7 @@ class Settings(unittest.TestCase):
          (self.V2.replace("version=2","version=3"),'page version 3 needs a newer build'),
          (self.V2.replace("{id='size',","x=1,{id='size',"),'mixes a list with named keys'),
          (self.V2.replace("default=4,","default=function() end,"),'tables, strings, numbers and booleans only'),
-         (self.V2.replace("ru={mode='Режим',","ru={nope='x',mode='Режим',"),'text.ru.nope: no such text'),
+         (self.V2.replace("fr={mode='Mode (é)',","fr={nope='x',mode='Mode (é)',"),'text.fr.nope: no such text'),
          (self.V2.replace("text={","actions={{id='go',label='Go'}},text={"),'missing ui.action handler')]
   for i,(page,why) in enumerate(cases):
    id=f'bad{i}';self.lua_mod(id,'host.settings.register'+page)

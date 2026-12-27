@@ -40,6 +40,7 @@ static float lib_box_height,lib_box_max;
 static ImGuiID lib_on_id;   // the picked mod's On box
 static char lib_pane_mod[65];static int lib_wrapped;   // the mod the pane shows; rows whose title takes two lines
 static char lib_status[16][MOD_STATUS_TEXT],lib_status_row[16][65],lib_pane_status[MOD_STATUS_TEXT],lua_page_status[MOD_STATUS_TEXT];static int lib_status_count;   // status lines drawn (mod_status.h): rows, pane, Lua page
+static char data_page_note[257];   // the note under a data mod's page
 static float lib_focus_line_bottom,lib_box_bottom;   // the focused row's line under its name; the list box's view
 // the Mod priority section as drawn (tests/mods_priority_check.cpp): each line and how it looks (P a priority row,
 // H the merges' heading, R the restart line, O left out, Y caveat, G grey, N a summary; M the Merge now button, W
@@ -586,7 +587,11 @@ static void data_page(const ModLibRow &r) {
     }
     if(!r.enabled){ImGui::PushTextWrapPos(0);ImGui::TextDisabled(menu_text(UI_MODS_SETTINGS_OFF),r.name[0]?r.name:r.id);ImGui::PopTextWrapPos();}
     settings_rows(page,!r.enabled,data_page_set,true);
-    if(page.save_note[0]&&strcmp(page.save_note,"Saved")){ImGui::PushTextWrapPos(0);ImGui::TextDisabled("%s",page.save_note);ImGui::PopTextWrapPos();}
+    const bool note=page.save_note[0]&&page.note_kind!=MOD_NOTE_SAVED;   // a plain "Saved" goes without saying here
+    if(note){ImGui::PushTextWrapPos(0);ImGui::TextDisabled("%s",page.save_note);ImGui::PopTextWrapPos();}
+#ifdef XCX_MOD_UI_TESTING
+    snprintf(data_page_note,sizeof data_page_note,"%s",note?page.save_note:"");
+#endif
 }
 
 static bool lib_focusable;   // the library drew something the tab's first focus can take: a row, or Refresh enabled
@@ -696,10 +701,9 @@ static bool library(float scale,bool focus_first) {
             }
         }
         if(r.author[0])ImGui::TextDisabled(menu_text(UI_MODS_BY),r.author);
-        {   // the mod's description in the menu language when its library.ini has one (built-in mods carry all three)
+        {   // the mod's description in the menu language when its library.ini has one (built-in mods carry both)
             const char *lang=menu_lang(),*d=r.description;
-            if(!strcmp(lang,"ru")&&r.description_ru[0])d=r.description_ru;
-            else if(!strcmp(lang,"zh-Hans")&&r.description_zh_hans[0])d=r.description_zh_hans;
+            if(!strcmp(lang,"zh-Hans")&&r.description_zh_hans[0])d=r.description_zh_hans;
             if(d[0])ImGui::TextWrapped("%s",d);
         }
         if(r.notes[0]){ImGui::PushTextWrapPos(0);ImGui::TextDisabled("%s",r.notes);ImGui::PopTextWrapPos();}

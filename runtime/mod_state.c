@@ -2444,6 +2444,9 @@ void mod_state_menu_load(void) {
     if (cleared) rt_log("mods: %s loaded from the in-game menu without a mod state file: the mod state starts empty", slot);
 }
 
+static int load_screen;   // the in-game menu's Load screen is up (set on the game thread)
+void mod_state_load_screen(int up) { __atomic_store_n(&load_screen, up, __ATOMIC_RELEASE); }
+
 void mod_state_update(void) {
     if (!enabled()) return;
     uint64_t now_ms = plat_now_ms();
@@ -2636,6 +2639,13 @@ void mod_capabilities_publish(void) {
     caps_write();
 }
 
+int mod_capabilities_ready(void) {
+    plat_mutex_lock(&caps_lock);
+    const int ready = caps_published;
+    plat_mutex_unlock(&caps_lock);
+    return ready;
+}
+
 void mod_capabilities_builtin(void) {
     mod_capability_set("row-keys", 1);   // the keys of added rows made of names (docs/mod-ids.md, "Row keys")
     mod_capability_set("flag-answers", 1);   // flags the runtime answers, and options (docs/mod-flag-answers.md)
@@ -2645,6 +2655,7 @@ void mod_capabilities_builtin(void) {
     mod_capability_set("setting-flags", 1);
     mod_capability_set("setting-variants", 1);   // variants and "@setting:" table values (docs/mod-settings.md)
     mod_capability_set("patch-names", 1);   // file patches that ask for a name's number (docs/file-patches.md)
+    mod_capability_set("wasm-mods", 1);   // "script": "main.wasm" (docs/wasm-mods.md)
 }
 
 void mod_capability_set(const char *name, int on) {
@@ -3122,4 +3133,20 @@ int mod_state_current(void) {
     int cur = gd && held && LD32(gd + GD_SAVE_TIME) == stamp && !(pending[0] && pending_title) && !differ_since;
     plat_mutex_unlock(&lock);
     return cur;
+}
+
+int mod_state_same_play(void) {
+    if (!enabled()) return 0;
+    uint64_t gd = LD64(GAMEDATA_PTR);
+    plat_mutex_lock(&lock);
+    uint32_t now = gd ? LD32(gd + GD_SAVE_TIME) : 0;
+    int same = gd && held && !(pending[0] && pending_title);
+    // A save time that moved: what mod_state_update asks before the state follows it (same_world is 0 at the title). With
+    // the in-game Load screen up it is the picked save's, the last save's state still in place. Once that save's state is
+    // applied, with the screen still up, the times are equal again: save.loaded fires then, and rules hear it. (So they are
+    // for a save with no usable state file once the state has followed its time, until mod_state_menu_load clears it.)
+    if (same && (now != stamp || differ_since))
+        same = !was_title && !differ_title && same_world() && !__atomic_load_n(&load_screen, __ATOMIC_ACQUIRE);
+    plat_mutex_unlock(&lock);
+    return same;
 }

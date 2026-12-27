@@ -218,6 +218,11 @@ the second a moment later.
 not reach each other for a while find each other again, with the same peer ids. A link that breaks off is begun again
 half a second after it was begun.
 
+**A creator that falls silent.** Every link runs through the creator's hub, and each runs out on its own clock. So for
+a joiner, a silent link with the creator ends the room with `COOP_TP_NO_ANSWER`, with no member reported lost before
+it, and while the creator has not been heard for twice `alive_ms`, another member's silence is not reported. Every
+game left then knows the same room.
+
 **Losses while joining.** A step of the exchange that is lost is repeated after 0.5, 1, 2 and 4 seconds, so a network
 that loses much makes joining slow. Measured on simulated networks that lose the given share of datagrams, send as many
 twice and hold as many back, 40 rooms of three each: 0.7 s on average until everyone had everyone at 2%, 1.5 s at 6%,
@@ -265,7 +270,8 @@ speaks in another's name, in another generation, to another destination and open
 readable messages, sends every datagram of a session again in both directions, cut short and changed, and makes up
 the hub's and the joiner's words with the right ids, generation and token; six rooms of three over networks that lose,
 repeat and reorder 2 to 12% of the datagrams, where every message arrives as it was sent and at most once; a cut
-between two joiners that ends, and one that does not; a room on every network of the computer.
+between two joiners that ends, and one that does not; a room on every network of the computer; a creator that falls
+silent in rooms of three and four.
 
 A second bare socket plays the hub for one joiner, to test what the hub would otherwise do first: `CHALLENGE` and the
 cookie; a `WELCOME` with a creator or seat that is none; the `ALIVE` answer making up for notices that were never

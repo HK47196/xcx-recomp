@@ -28,7 +28,7 @@ with "Turn <mod> on to change these"; its values are kept.
       ]}
     ],
     "text": {
-      "ru": {"title": "Классическая концовка", "al": "Ал", "al.desc": "Присоединится ли Ал к сюжету."},
+      "fr": {"title": "Fin classique", "al": "Al", "al.desc": "Si Al rejoint l'histoire."},
       "zh-Hans": {"al": "阿尔"}
     }
   }
@@ -64,7 +64,7 @@ from the section ids. Labels and titles are one line of UTF-8 text of at most 96
 
 ### Translations
 
-`text` maps a language code (as the menu's: `ru`, `zh-Hans`, ...) to that language's texts, by key:
+`text` maps a language code (as the menu's: `fr`, `zh-Hans`, ...) to that language's texts, by key:
 
 | Key | Text |
 |---|---|
@@ -74,7 +74,7 @@ from the section ids. Labels and titles are one line of UTF-8 text of at most 96
 | `<section>`, `<section>.desc` | a section's title and description |
 
 A text missing in the menu's language shows in English. Translated labels may be 192 bytes, descriptions 800 bytes
-(Cyrillic and Chinese letters take two or three bytes each). English is the page itself, never a `text` entry.
+(Chinese, Japanese and Korean letters take three bytes each). English is the page itself, never a `text` entry.
 
 ### Version 2 refuses what it doesn't know
 
@@ -93,10 +93,52 @@ leaves the mod out and says so, instead of running it without its page.
 ## Where the values go
 
 Values are kept per install, beside `xcx.exe` in `mod-settings/<mod folder>.ini`, as Lua mods' have always been
-([lua-mods.md](lua-mods.md), "Settings interface v1"). They don't travel with a save. A value that no longer fits the page
-is handled as for Lua mods: a field no longer on the page is ignored, an option chosen by its id survives reordering,
-but a value the page no longer allows (a range narrowed, an option removed) sets the stored file aside, and the page
-starts from its defaults with a note under it.
+([lua-mods.md](lua-mods.md), "Settings interface v1"). They don't travel with a save. A stored value that no
+longer fits the page (a range narrowed, an option removed) goes back to its default, and a note under the page says how
+many did. The others are kept, and an option chosen by its id survives reordering. Lines of settings the page no longer
+has stay in the file as long as they fit in it (4 KB with the page's own), so going back to an older version of the mod
+finds them. When the file can't be read, or isn't a settings file, the page starts from its defaults with a note under it. When `mod-settings` itself is a link to another folder,
+nothing is read or written there, and values last until the game closes.
+
+The file changes only when the player changes a setting. Before every save that would lose something of it, the file is
+kept as a copy, and the note names the copy: `<mod folder>.ini.bak`, then `.bak2` up to `.bak9` for later losses. A copy
+with the same contents is not made twice (files up to 1 MB are compared). With all nine there, `.bak9` is replaced; the others are never overwritten.
+
+### Renaming a setting
+
+Stored values go by the setting's id and the option's id. To change one without losing what players chose, name the old one in
+`"was"`, at the top level of `mod.json`:
+
+```json
+"was": {
+  "settings": {
+    "speed": ["pace", "rate"],
+    "mode.fast": ["quick"],
+    "camera": [{"key": "free-camera", "values": {"false": "fixed", "true": "free"}}]
+  }
+}
+```
+
+| Entry | Means |
+|---|---|
+| `"speed": ["pace", "rate"]` | the setting `speed` was `pace`, and before that `rate` |
+| `"mode.fast": ["quick"]` | the option `fast` of the setting `mode` was `quick` |
+| `"camera": [{"key": ..., "values": ...}]` | `camera` was `free-camera`, with other values: each old value and what it is now |
+
+- The newest old name comes first, at most eight for each setting or option, and at most 16 `values`.
+- A name in use can't be an old name too, with one exception: a setting may name itself, for stored values that no longer fit
+  it. With `"speed": ["speed"]` a number outside a narrowed range goes to its nearest end and not to the default. With
+  `"camera": [{"key": "camera", "values": {"true": "free"}}]` a setting that was a switch and is now a list keeps the choice.
+- Don't use an old id again for something else, and don't rename a setting back: the line stored under that id is still in
+  the player's file and would count as its value.
+- A setting's old lines stay in the player's file (within its 4 KB), so the version before still finds them. A renamed
+  option, or a value changed because the setting names itself, has the setting's one line: the next save rewrites it, and
+  the copy made before that save keeps the old one.
+- A mistake costs only that entry, and a setting or option listed twice counts once, the first. The log names each entry
+  that is left out and says why, up to 20 of them. A `mod.json` that can't be read to its end gives no old names.
+
+This works for a settings page in `mod.json` and for one a script registers; `"was"` is in the mod's `mod.json` either way.
+It covers settings only: a mod can't change its own id this way.
 
 ### Feeding a feature: `@setting:` in options
 
@@ -238,7 +280,7 @@ picks at once clash, and the reason names them.
 
 A Lua package whose folder also has a `mod.json` page uses that page: `host.settings.register` is then refused ("this
 mod's settings come from its mod.json"), and `host.settings.get` reads the page's values. In this version such a mod
-gets no `settings.changed` event; it reads the value when it needs it.
+gets no `settings.changed` event; it reads the value when it needs it. A [WebAssembly mod](https://github.com/jmars125/xcx-recomp/blob/master/docs/wasm-mods.md) hears `on_settings_changed`.
 
 The `settings-pages` capability can't keep a Lua mod off an older build: Lua packages don't read `mod.json`'s
 `requires`. On a build without version 2, `host.settings.register{version=2}` fails the mod's start with "unsupported
@@ -257,6 +299,8 @@ Lua mod that runs (16 at most) may have one. Per page: 8 fields, 4 sections, 8 o
 |---|---|
 | `runtime/mod_page.c` | the validator for both sources (`mod_page_read`), the reader of `mod.json`'s page (`mod_page_from_json`), and the page texts by mod (`mod_ui_text`) |
 | `runtime/mod_data_pages.c` | game-file mods' pages: read on first use, read again when the Mods tab shows the mod and its `mod.json` changed; `mod_data_page_value` gives `@setting:` options and Lua's `host.settings.get` their values |
+| `runtime/mod_settings.c` | the stored values: read against the page one by one, saved with the lines the page doesn't have, copied before every save that loses something |
+| `runtime/mod_was.c` | `was` in `mod.json`: the old names of settings and options, used when the stored values are read; `runtime/folder_json.c` reads the JSON |
 | `runtime/mod_state.c` | `variants` in `mod.json` (`read_variants`), whether a variant holds at this start (`mod_state_variants`, declared in `runtime/mod_variants.h`), the `@setting:` values for data tables (`mod_state_setting_values`) |
 | `runtime/romfs_mods.c` | the variants that hold walked before `romfs/` in the map of the mods' files (`rebuild`) |
 | `runtime/bdat_merge.c` | `@setting:` in a number cell (`setting_of`); `runtime/bdat_merge_serve.c` puts the values in the merge's keys |

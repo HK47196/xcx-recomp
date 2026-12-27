@@ -4,7 +4,7 @@ class (split and joined), and leave; a message to all; the packet budget per pas
 receiving game; a member that leaves, one that falls silent and a hub that never answers; a game that does not poll
 while it loads; a queue that overflows; a second room on the same port. On dtls also another secret, a member that
 lies about who it is, someone on the way who reads, repeats and makes up datagrams, networks that lose and reorder,
-and a cut between two members. No game files.
+a cut between two members, and a creator that falls silent. No game files.
 
     python tests/coop_transport_test.py   (needs clang: MSYS2 UCRT64, or XCX_CLANG=<path to clang>; it skips without
                                             one, unless XCX_REQUIRE_CLANG=1, as on CI, makes that a failure)

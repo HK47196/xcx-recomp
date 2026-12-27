@@ -125,10 +125,9 @@ static void ui_fit_init(void) {
     rt_log("resolution: interface fit %.3f", k);
 }
 
-// TotK Recomp grows its texture heap through its HeapDef table, which XCX lacks. Instead, XCX sizes the GPU root heap
-// (main+0xec0, 535 MiB) and its 0xa4 compressible RT pool (main+0x952f88, 386 MiB) with hardcoded constants. Above
-// 1080p the startup scratch allocation (main+0x9cccb0 + main+0x9ce7d4) and 4 display swapchain frames exceed 386 MiB.
-// res_heap_extra_kib() stays 0 so romfs.c does not enter TotK's HeapDef path.
+// XCX sizes the GPU root heap (main+0xec0, 535 MiB) and its 0xa4 compressible RT pool (main+0x952f88, 386 MiB) with
+// hardcoded constants. Above 1080p the startup scratch allocation (main+0x9cccb0 + main+0x9ce7d4) and 4 display
+// swapchain frames exceed 386 MiB.
 static uint64_t align_up_u64(uint64_t v, uint64_t a) {
     return (v + a - 1) / a * a;
 }
@@ -359,7 +358,6 @@ static void check_rt_budget(void) {
     }
 }
 
-uint64_t res_heap_extra_kib(void) { return 0; }
 uint64_t res_heap_extra_bytes(void) {
     plan_init();
     return R.rt_overflow ? 0 : R.rt_extra;
@@ -376,12 +374,6 @@ void res_pool_bad(const char *val) {
     plan_init();
     snprintf(R.bad_app_pool, sizeof R.bad_app_pool, "%s", val ? val : "");
 }
-int res_heapdef_build(const void *in, size_t n, void **out, size_t *out_n) {
-    (void)in, (void)n, (void)out_n;
-    *out = NULL;
-    return 0;
-}
-void res_heapdef_served(void) {}
 
 // Runs on NULL returns from main+0x13e0bf0 (via patch set rtguard at main+0x13e0cb0); c->x[1] holds the 32-bit heap
 // handle reloaded from the frame, and c->x[29]/x30/sp are already restored.

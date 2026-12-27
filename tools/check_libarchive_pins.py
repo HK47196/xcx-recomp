@@ -98,8 +98,8 @@ def update(archive, version, archive_sha):
     pins.update(version=version, archive=f'libarchive-{version}.tar.xz', archive_sha256=archive_sha,
                 files={k: sha256(v) for k, v in release.items()})
     PINS.write_text(json.dumps(pins, indent=1) + '\n', encoding='utf-8', newline='\n')
-    print(f'deps/libarchive now holds libarchive {version}; rebuild and run tests/mods_archive_test.py, and update '
-          'the version in THIRD_PARTY_NOTICES.md and deps/libarchive/README.md')
+    print(f'deps/libarchive now holds libarchive {version}; rebuild and run tests/mods_archive_test.py and '
+          'tests/mod_archive_test.py, and update the version in THIRD_PARTY_NOTICES.md and deps/libarchive/README.md')
 
 
 def main():

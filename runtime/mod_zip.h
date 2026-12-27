@@ -4,10 +4,13 @@
 // case; a zip with several holds none), go to <folder>/<entry>. A name Setup would not write (installer/archive.py,
 // safe_name: "..", absolute, a drive letter, a device name, a part ending in a dot or space, not UTF-8), a symbolic
 // link, a path of more than 128 parts or a folder above romfs named with another game's title id refuses the whole
-// zip, as do two files whose paths differ only in (ASCII) case.
+// zip, as do two files whose paths differ only in (ASCII) case. A zip without a romfs folder is a mod too when it holds
+// one mod.json and nothing but that folder's MOD_ROOT entries, and texts and pictures beside or above them: a mod of
+// settings or rules (from_data). Its caller sees that the mod.json names no script.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #define MOD_ZIP_LIMIT ((uint64_t)16 << 30)   // bytes a mod may unpack to
 
@@ -22,6 +25,22 @@ static const char *const MOD_ROOT[] = {"mod.json",    // its names for data tabl
                                        "collectopedia/",   // collectible pictures, region banners (collect_sheets.c)
                                        "variants/"};   // file sets its settings page picks (romfs_mods.c, mod_state.c)
 
+// Whether name (one part of a path) is the MOD_ROOT entry, in any case; its spelling in the mod's folder, without a
+// folder's '/', into out (MOD_ROOT_NAME bytes).
+#define MOD_ROOT_NAME 32
+static inline int mod_root_name(const char *entry, const char *name, char *out) {
+    size_t len = strlen(entry);
+    if (entry[len - 1] == '/') len--;
+    if (strlen(name) != len) return 0;
+    for (size_t i = 0; i < len; i++) {
+        char c = name[i];
+        if ((c >= 'A' && c <= 'Z' ? c + 32 : c) != entry[i]) return 0;   // the entries are lowercase
+    }
+    memcpy(out, entry, len);
+    out[len] = 0;
+    return 1;
+}
+
 // zip: the whole archive in memory. folder: an existing, empty directory. NULL on success, else an English reason
 // (the folder may then hold part of the files; the caller deletes it).
 const char *mod_zip_unpack_romfs(const uint8_t *zip, size_t size, const char *folder);
@@ -32,12 +51,39 @@ const char *mod_zip_unpack_romfs(const uint8_t *zip, size_t size, const char *fo
 // NULL on success, MOD_ZIP_WRITE_FAILED when a file could not be written, else an English reason (the folder may then
 // hold part of the files; the caller deletes it). Nothing is written unless every entry passes the checks first.
 #define MOD_ZIP_STOPPED "the unpack was stopped"
+#define MOD_ZIP_NOT_WRITTEN "a file could not be written to the mods folder"   // mod_zip_unpack_romfs's
+#define MOD_ZIP_NO_MEMORY "out of memory"
 #define MOD_ZIP_WRITE_FAILED "a file could not be written (is the disk full?)"
 const char *mod_zip_unpack_all(const uint8_t *zip, size_t size, const char *folder, int strip_top,
                                int (*tick)(uint32_t done, uint32_t total, void *ctx), void *ctx);
 
+// The reasons the archive reader (mod_archive_read.c) tells apart; any other means a damaged zip.
+#define MOD_ZIP_NOT_ZIP "the download is not a zip"
+#define MOD_ZIP_64 "the zip is a Zip64 archive, which is not supported in game"
+#define MOD_ZIP_LOCKED "the zip is encrypted"
+#define MOD_ZIP_METHOD "the zip uses a compression the game cannot unpack"
+#define MOD_ZIP_UNSAFE "the zip has an unsafe entry"
+#define MOD_ZIP_LONG "the zip has a path that is too long"
+#define MOD_ZIP_VOLUME "the zip is one piece of several"
+
+// The name rules above for one entry name from an archive of any kind: its parts joined with '/' into out (at least
+// 1024 bytes). 1: a file; 0: a folder; -1: a name nothing may write; -2: more than 128 parts.
+int mod_zip_name(const char *name, char *out, size_t cap);
+
+// Every entry of a zip the player brought, in its order, for the archive reader. Beside the checks above it refuses
+// devices and pipes, and takes a name that is neither marked as UTF-8 nor valid UTF-8 as code page 437, as Setup does (a
+// zip of an older Windows with a Cyrillic folder in it). each: 1 = unpack this file and hand it to put, 0 = go on, -1 =
+// stop. put (never called for an empty file): 0 stops. NULL when every entry was seen or a callback stopped it, else an
+// English reason.
+typedef struct { uint32_t index; const char *name; uint64_t size; int dir; } ModZipItem;
+const char *mod_zip_walk(const uint8_t *zip, size_t size, int (*each)(const ModZipItem *item, void *ctx),
+                         int (*put)(const uint8_t *data, size_t n, void *ctx), void *ctx);
+
 // Raw deflate (RFC 1951) of src into dst, which holds exactly the expected size; 1 when the stream filled dst exactly.
 int mod_inflate(const uint8_t *src, size_t n, uint8_t *dst, size_t want);
+// Called between a stream's blocks and at each MB of a long one, NULL for nothing: the archive reader's process, which
+// does nothing else, shows with it that it still works on a large file. Never set in the game's own process.
+extern void (*mod_inflate_alive)(void);
 // Raw deflate of src into dst, which holds cap bytes: one block with the fixed Huffman codes. The compressed size, or
 // 0 when it would not fit in cap (the caller stores the data instead). For the bug report (runtime/bug_report.c).
 size_t mod_deflate(const uint8_t *src, size_t n, uint8_t *dst, size_t cap);

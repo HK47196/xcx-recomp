@@ -228,6 +228,147 @@ class NupTest(unittest.TestCase):
         with self.assertRaisesRegex(nup.NupError, 'one.bin: fails its SHA-256'):
             nup.write_tree(next(iter(found['aoc'].values())), self.dir / 'aoc' / '1')
 
+    def run_dlc(self, data=None, **options):
+        """The add-on step into self.dir/out, from the .nup data given or the options (dlc, keys)."""
+        options = SimpleNamespace(**{'dlc': None, 'keys': None, 'extracted': None} | options)
+        if data is not None:
+            path = self.write(data)
+            options.extracted = {'nup': path, 'aoc': nup.game(path, APP)['aoc']}
+        ctx = SimpleNamespace(options=options, dest=self.dir / 'out', temp=self.dir / 'temp', reporter=mock.Mock(),
+                              layout=SimpleNamespace(hactool=Path('hactool')),
+                              state={'steps': {'dlc': {'key': 'k', 'indices': [1, 2]}}})
+        return steps.Dlc().run(ctx)
+
+    def installed_add_on_content(self):
+        """{path under aoc/: contents}; the step's own folder must be gone."""
+        self.assertFalse((self.dir / 'out' / 'aoc.part').exists())
+        aoc = self.dir / 'out' / 'aoc'
+        return {p.relative_to(aoc).as_posix(): p.read_bytes() for p in aoc.rglob('*') if p.is_file()}
+
+    @staticmethod
+    def add_ons(*contents):
+        """A .nup whose add-on content 1, 2, ... hold one.bin with these contents."""
+        return pack([(APP, nup.BASE, 0, {'exefs': {'main': b'main'}, 'romfs': BASE_ROMFS}),
+                     *((APP + 0x1001 + n, nup.ADDON, 0, {'romfs': {'one.bin': c}}) for n, c in enumerate(contents))])
+
+    def test_damaged_add_on_content_is_not_installed(self):
+        (self.dir / 'out').mkdir()
+        good = self.add_ons(b'first', b'second')
+        damaged = self.add_ons(b'newer', b'second').replace(b'second', b'secOnd')
+        with self.assertRaises(InstallError) as caught:
+            self.run_dlc(damaged)
+        self.assertEqual(caught.exception.id, 'check.input_damaged')
+        self.assertEqual(self.installed_add_on_content(), {})   # the game mounts any aoc/<index>/ there is
+        self.assertEqual(self.run_dlc(good), {'indices': [1, 2]})
+        with self.assertRaises(InstallError):
+            self.run_dlc(damaged)
+        self.assertEqual(self.installed_add_on_content(), {'1/one.bin': b'first', '2/one.bin': b'second'})
+
+    def test_add_on_content_replaces_an_earlier_copy(self):
+        for stale in ('aoc/1/old.bin', 'aoc.part/7/killed.bin'):
+            (self.dir / 'out' / stale).parent.mkdir(parents=True)
+            (self.dir / 'out' / stale).write_bytes(b'old')
+        self.assertEqual(self.run_dlc(self.add_ons(b'first')), {'indices': [1]})
+        self.assertEqual(self.installed_add_on_content(), {'1/one.bin': b'first'})
+
+    def test_add_on_content_with_an_empty_romfs_is_installed(self):
+        (self.dir / 'out').mkdir()
+        self.assertEqual(self.run_dlc(pack([
+            (APP, nup.BASE, 0, {'exefs': {'main': b'main'}, 'romfs': BASE_ROMFS}),
+            (APP + 0x1001, nup.ADDON, 0, {'romfs': {}})])), {'indices': [1]})
+        self.assertTrue((self.dir / 'out' / 'aoc' / '1').is_dir())
+
+    def test_a_damaged_nsp_leaves_the_add_on_content_as_it_was(self):
+        (self.dir / 'out').mkdir()
+        nsp, keys = self.dir / 'dlc.nsp', self.dir / 'prod.keys'
+        nsp.write_bytes(b'')
+        keys.write_bytes(b'')
+        code, log = 0, ''
+
+        def hactool(cmd, env):
+            out = Path(next(a for a in cmd if a.startswith('--romfsdir=')).split('=', 1)[1])
+            out.mkdir()
+            (out / 'one.bin').write_bytes(b'bad' if code or 'FAIL' in log else b'whole')
+            return code, log
+
+        with mock.patch.multiple(steps, load_keys=mock.Mock(), hactool_prod_keys=mock.Mock(), copy_range=mock.Mock(),
+                                 plain_input=lambda ctx, path: path,
+                                 dlc_record=lambda f, path, k: (f'{APP + 0x1001:016X}', {'nca_offset': 0, 'size': 0})), \
+                mock.patch.object(steps.extract, 'run_hactool', hactool):
+            # hactool that stops part way, and one that writes all of it with a failed hash, which exits 0
+            failures = ((1, '', 'dlc.extract_failed'), (0, '    Level 5 (FAIL):\n', 'check.input_damaged'))
+            for earlier in ({}, {'1/one.bin': b'whole'}):
+                for code, log, error in failures:
+                    with self.subTest(error, earlier=earlier):
+                        with self.assertRaises(InstallError) as caught:
+                            self.run_dlc(dlc=[nsp], keys=keys)
+                        self.assertEqual(caught.exception.id, error)
+                        self.assertEqual(self.installed_add_on_content(), earlier)
+                code, log = 0, '    Level 5 (GOOD):\n'
+                self.assertEqual(self.run_dlc(dlc=[nsp], keys=keys), {'indices': [1]})
+                self.assertEqual(self.installed_add_on_content(), {'1/one.bin': b'whole'})
+
+    def test_add_on_content_that_cannot_be_swapped_in_leaves_the_earlier_copy(self):
+        (self.dir / 'out').mkdir()
+        self.run_dlc(self.add_ons(b'first', b'second', b'third'))
+        rename = os.rename
+
+        def fails(src, dst):
+            if Path(src).name == '2' and Path(src).parent.name == 'aoc.part':
+                raise OSError(errno.EIO, 'no')
+            rename(src, dst)
+
+        with mock.patch.object(steps.os, 'rename', fails), self.assertRaises(OSError):
+            self.run_dlc(self.add_ons(b'new 1', b'new 2', b'new 3'))
+        self.assertEqual(self.installed_add_on_content(),
+                         {'1/one.bin': b'new 1', '2/one.bin': b'second', '3/one.bin': b'third'})
+
+    def test_a_swap_that_stopped_half_way_is_undone_by_the_next_run(self):
+        (self.dir / 'out').mkdir()
+        self.run_dlc(self.add_ons(b'first', b'second'))
+        rename = os.rename
+
+        def fails(src, dst):   # neither the new copy nor the earlier one can go to aoc/1
+            if Path(dst).name == '1':
+                raise OSError(errno.EIO, 'no')
+            rename(src, dst)
+
+        with mock.patch.object(steps.os, 'rename', fails), self.assertRaises(OSError):
+            self.run_dlc(self.add_ons(b'new 1', b'new 2'))
+        self.assertTrue((self.dir / 'out' / 'aoc.part' / '1.old').is_dir())   # as a run killed there leaves it
+        self.assertEqual(self.run_dlc(), {'indices': [1, 2]})   # nothing chosen
+        self.assertEqual(self.installed_add_on_content(), {'1/one.bin': b'first', '2/one.bin': b'second'})
+
+    def test_a_folder_held_for_a_moment_does_not_fail_the_swap(self):
+        (self.dir / 'out').mkdir()
+        self.run_dlc(self.add_ons(b'first'))
+        rename, held = os.rename, [True, True]
+
+        def refused(src, dst):   # as Windows does while another program has a file of the folder open
+            if held:
+                held.pop()
+                raise PermissionError(errno.EACCES, 'held')
+            rename(src, dst)
+
+        with mock.patch.object(steps.os, 'rename', refused), mock.patch.object(steps.time, 'sleep') as sleep:
+            self.run_dlc(self.add_ons(b'newer'))
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(self.installed_add_on_content(), {'1/one.bin': b'newer'})
+
+    def test_add_on_content_goes_where_a_linked_aoc_folder_points(self):
+        real = self.dir / 'elsewhere' / 'content'
+        real.mkdir(parents=True)
+        (self.dir / 'out').mkdir()
+        if os.name == 'nt':
+            import _winapi
+            _winapi.CreateJunction(str(real), str(self.dir / 'out' / 'aoc'))
+        else:
+            (self.dir / 'out' / 'aoc').symlink_to(real)
+        for content in (b'first', b'newer'):
+            self.run_dlc(self.add_ons(content))
+            self.assertEqual((real / '1' / 'one.bin').read_bytes(), content)
+        self.assertEqual([p.name for p in real.parent.iterdir()], ['content'])
+
     def test_game_option_needs_no_keys_or_update(self):
         path = self.write(full_game())
         options = SimpleNamespace(game=path, base=None, update=self.dir / 'update.nsp', dlc=None, keys=None)

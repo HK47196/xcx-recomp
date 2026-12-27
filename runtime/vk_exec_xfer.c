@@ -336,8 +336,8 @@ static int sub_resolve(const tex_t *t, const view_t *v, int has_v, const NVNcopy
     memset(s, 0, sizeof *s);
     if (!t) return 0;
     TexVkFormat f;
-    if (!tex_vk_format(t->d.format, &f) || f.vk != f.ideal || f.expand_rgb || f.astc_bw) {
-        warn_once(W_FORMAT, "copy of format %#x texture (decoded or expanded on upload): skipped", t->d.format);
+    if (!tex_vk_format(t->d.format, &f) || f.vk != f.ideal || f.expand_rgb) {
+        warn_once(W_FORMAT, "copy of texture format %#x without a direct Vulkan mapping: skipped", t->d.format);
         return 0;
     }
     s->bpb = nvn_fmt_bpb(t->d.format, &s->bw, &s->bh);

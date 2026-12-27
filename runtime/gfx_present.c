@@ -25,6 +25,7 @@
 #include "gfx_wsys.h"
 #include "nvn_api.h"
 #include "ui/menu.h"
+#include "screenshot.h"
 #include "vk.h"
 #include "update_get.h"
 #include "platform/platform.h"
@@ -74,6 +75,7 @@ void gfx_window_focus_changed(int in) {
 void gfx_window_closed(void) {
     rt_log("gfx: window closed; exiting");
     fs_save_flush();
+    screenshot_flush();     // the presents go on meanwhile and hand a copy still pending over
     avatar_beard_flush();   // the creator's Mustache and Beard picks not written yet
     vk_pipeline_save();
     prof_write();   // plat_exit runs no atexit handlers
@@ -144,6 +146,13 @@ static VmaAllocation g_cap_alloc;
 static uint8_t *g_cap_ptr;
 static VkDeviceSize g_cap_size;
 static int g_cap_w, g_cap_h, g_cap_valid;
+// The player's screenshot (screenshot.c): the present that is asked for one copies the swapchain image into this buffer
+// and does not wait. A later present that finds the copy's fence signalled hands the buffer to the writing thread.
+static VkBuffer g_shot_buf;
+static VmaAllocation g_shot_alloc;
+static uint8_t *g_shot_ptr;
+static VkDeviceSize g_shot_size;
+static int g_shot_slot = -1, g_shot_w, g_shot_h, g_shot_format;   // the slot whose fence the copy waits for, -1 none
 static int g_flip_on;            // vk_present_blit submitted the blit of swapchain image g_flip_idx; vk_present_flip presents it
 static uint32_t g_flip_idx;
 
@@ -313,6 +322,14 @@ static void free_capture(void) {
     g_cap_valid = 0;
 }
 
+static void free_shot(void) {
+    VkCtx *c = vk_ctx();
+    if (g_shot_buf && c) vmaDestroyBuffer(c->vma, g_shot_buf, g_shot_alloc);
+    g_shot_buf = VK_NULL_HANDLE;
+    g_shot_ptr = NULL;
+    g_shot_size = 0;
+}
+
 // Returns 1 with a usable swapchain, 0 when the window has no area (minimised). Called with g_pl held.
 // The dirty mark is taken before the window's size is read, not cleared at the end: the window thread may resize the
 // window while the swapchain is made (the fullscreen switch at the first activation lands in the device wait and
@@ -432,6 +449,33 @@ static int ensure_capture_buffer(void) {
     g_cap_ptr = info.pMappedData;
     g_cap_size = need;
     return g_cap_ptr != NULL;
+}
+
+// Called for a screenshot just taken from screenshot_take, so no thread reads the old buffer. Kept for the next one.
+static int ensure_shot_buffer(void) {
+    VkCtx *c = vk_ctx();
+    VkDeviceSize need = (VkDeviceSize)g_sc_ext.width * g_sc_ext.height * 4;
+    if (g_shot_ptr && g_shot_size == need) return 1;
+    free_shot();
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = need, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                  .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
+    VmaAllocationInfo info;
+    if (vmaCreateBuffer(c->vma, &bi, &ai, &g_shot_buf, &g_shot_alloc, &info) != VK_SUCCESS) {
+        g_shot_buf = VK_NULL_HANDLE;
+        return 0;
+    }
+    g_shot_ptr = info.pMappedData;
+    g_shot_size = need;
+    return g_shot_ptr != NULL;
+}
+
+// Slot's fence has signalled: a screenshot its submission copied is complete.
+static void hand_over_shot(unsigned slot) {
+    if (g_shot_slot != (int)slot) return;
+    g_shot_slot = -1;
+    vmaInvalidateAllocation(vk_ctx()->vma, g_shot_alloc, 0, VK_WHOLE_SIZE);
+    screenshot_write(g_shot_ptr, (uint32_t)g_shot_w, (uint32_t)g_shot_h, g_shot_format);
 }
 
 void vk_thumbs_enable(int n) {
@@ -689,6 +733,7 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
         g_th_tag[g_th_pending[slot] % (uint64_t)g_th_n] = g_th_pending[slot];
         g_th_pending[slot] = 0;
     }
+    hand_over_shot(slot);
 
     int cx = 0, cy = 0, cw = w, ch = h;
     if (crop && crop[2] > 0 && crop[3] > 0) { cx = crop[0]; cy = crop[1]; cw = crop[2]; ch = crop[3]; }
@@ -705,6 +750,11 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
                   menu_overlay_frame(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), &mt, &menu_shot);
     int cap = (g_capture || menu_shot) && ensure_capture_buffer();
     int thumb = g_th_n && ensure_thumbs();
+    int shot = screenshot_take();
+    if (shot && !ensure_shot_buffer()) {
+        screenshot_fail("no host-visible buffer");
+        shot = 0;
+    }
 
     VkCommandBuffer cb = g_cb[slot];
     vkResetCommandBuffer(cb, 0);
@@ -793,6 +843,22 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
         last_stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
         last_write = 0;
     }
+    if (shot) {
+        if (last != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+            sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, last_stage, last_write,
+                         VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        VkBufferImageCopy bc = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                .imageExtent = {g_sc_ext.width, g_sc_ext.height, 1}};
+        vkCmdCopyImageToBuffer(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_shot_buf, 1, &bc);
+        VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                               .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
+                               .dstAccessMask = VK_ACCESS_2_HOST_READ_BIT};
+        VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
+        vkCmdPipelineBarrier2(cb, &di);
+        last = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        last_stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        last_write = 0;
+    }
     if (thumb) {
         if (last != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
             sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, last_stage, last_write,
@@ -824,6 +890,14 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
     vk_queue_lock();
     r = vkQueueSubmit2(c->gfx_queue, 1, &si, g_fence[slot]);
     vk_queue_unlock();
+    if (shot && r != VK_SUCCESS) {
+        screenshot_fail("the present failed");
+    } else if (shot) {
+        g_shot_slot = (int)slot;
+        g_shot_w = (int)g_sc_ext.width, g_shot_h = (int)g_sc_ext.height;
+        g_shot_format = g_sc_hdr ? g_sc_fmt == VK_FORMAT_A2R10G10B10_UNORM_PACK32 ? SHOT_HDR_A2R10G10B10 : SHOT_HDR_A2B10G10R10
+                      : g_sc_fmt == VK_FORMAT_B8G8R8A8_UNORM || g_sc_fmt == VK_FORMAT_B8G8R8A8_SRGB ? SHOT_BGRA : SHOT_RGBA;
+    }
     if (r == VK_SUCCESS) {
         g_ts_written[slot] = timed;
         g_flip_on = 1;
@@ -897,6 +971,10 @@ void gfx_window_release_vk(void) {
         vk_hdr_release();
         free_capture();
         free_thumbs();
+        if (g_shot_slot >= 0) hand_over_shot((unsigned)g_shot_slot);   // the device is idle: the copy is done
+        if (screenshot_take()) screenshot_fail("the window is closing");
+        while (screenshot_busy()) plat_sleep_ms(5);                    // the thread reads the buffer
+        free_shot();
         for (int i = 0; i < FRAMES; i++) {
             vkDestroySemaphore(c->device, g_acquire[i], NULL);
             vkDestroyFence(c->device, g_acquire_fence[i], NULL);

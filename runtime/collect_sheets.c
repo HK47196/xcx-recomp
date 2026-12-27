@@ -15,9 +15,11 @@
 //
 // A sheet (.wilay): a LAHD header, the texture data at the next 4 KB page, then one 4 KB page that is all zero but for
 // the 40-byte LBIM footer at its end (data size, alignment, width, height, depth, view, format, mips, version, 'LBIM').
+// A small sheet has no page for the footer: it is the last 40 bytes of the data's own last page. A grown sheet always
+// gets the page.
 // Header word 9 (0x24) is the start of the texture section, right after the cell records; in it +0x1c is the distance
-// from the section to the texture data and +0x20 the data size + 0x1000: both must follow a grown header, or the game
-// drops the texture without a word. The cell table at 0x1e8 is (count, 0, columns, rows, 1/columns, 1/rows, 0x2c) and a
+// from the section to the texture data and +0x20 the bytes from the texture data to the file's end: both must follow a
+// grown header, or the game drops the texture without a word. The cell table at 0x1e8 is (count, 0, columns, rows, 1/columns, 1/rows, 0x2c) and a
 // 0x1c-byte record per cell follows from 0x214 (1, 1, uv width, uv height, u0, v0, u16 w, h) with a half-texel inset.
 #include "collect_sheets.h"
 #include "nvn_tex.h"
@@ -68,7 +70,7 @@ uint32_t collect_sheet_whole_mips(const CollectSheetInfo *s) {
 
 int collect_sheet_parse(const uint8_t *d, size_t n, CollectSheetInfo *s) {
     memset(s, 0, sizeof *s);
-    if (n < 3 * PAGE || memcmp(d, "LAHD", 4) || memcmp(d + n - 4, "LBIM", 4)) return -1;
+    if (n < 2 * PAGE || memcmp(d, "LAHD", 4) || memcmp(d + n - 4, "LBIM", 4)) return -1;
     const uint8_t *f = d + n - 40;
     s->size = rd32(f);
     s->align = rd32(f + 4);
@@ -76,15 +78,18 @@ int collect_sheet_parse(const uint8_t *d, size_t n, CollectSheetInfo *s) {
     s->h = rd32(f + 12);
     s->fmt = rd32(f + 24);
     s->mips = rd32(f + 28);
-    if (!s->size || s->size % PAGE || (uint64_t)s->size + 2 * PAGE > n || s->fmt != FMT_BC7 || !s->mips ||
+    if (!s->size || s->size % PAGE || (uint64_t)s->size + PAGE > n || s->fmt != FMT_BC7 || !s->mips ||
         s->mips > 16 || !s->align || (s->align & (s->align - 1)) || s->align > 16 * PAGE || !s->w || !s->h ||
         s->w > MAX_WIDTH || s->h > MAX_SIDE)
         return -1;
-    s->base = (uint32_t)(n - s->size - PAGE);
     s->sec = rd32(d + 0x24);
-    if (s->sec < RECORDS || (uint64_t)s->sec + SECTION > s->base || rd32(d + s->sec + 0x20) != s->size + PAGE ||
-        rd32(d + s->sec + 0x1c) != s->base - s->sec)
-        return -1;
+    if (s->sec < RECORDS || (uint64_t)s->sec + SECTION > n) return -1;
+    // The bytes from the texture data to the file's end: the data and a page for the footer, or, in a small file whose
+    // last data page has room for the footer, the data alone.
+    uint32_t span = rd32(d + s->sec + 0x20), footer = span == s->size ? 40 : 0;
+    if ((!footer && span != s->size + PAGE) || span > n) return -1;
+    s->base = (uint32_t)(n - span);
+    if ((uint64_t)s->sec + SECTION > s->base || rd32(d + s->sec + 0x1c) != s->base - s->sec) return -1;
     s->count = rd32(d + CELL_TABLE);
     s->cols = rd32(d + CELL_TABLE + 8);
     s->rows = rd32(d + CELL_TABLE + 12);
@@ -98,7 +103,7 @@ int collect_sheet_parse(const uint8_t *d, size_t n, CollectSheetInfo *s) {
     nvn_texdesc t = desc_of(s->w, s->h, s->mips);
     nvn_texlayout L;
     nvn_tex_layout(&t, &L);
-    if (!L.size || L.size > s->size) return -1;
+    if (!L.size || L.size > s->size - footer) return -1;
     return 0;
 }
 

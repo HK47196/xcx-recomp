@@ -104,11 +104,20 @@ return {
   `true` means the action was accepted, not that it is done: it is applied on the game thread at a later safe point,
   and may still be dropped there (a save load first; the log says so). `false` means it was refused at once (not
   declared, a bad value, queue full, a game build other than 2.0.0); the log says why.
+- `host.answer.set(question, number)` answers a question the game asks mods, such as `chest-bonus` (the list is in
+  [mod-logic.md](mod-logic.md), "Answers"). The answer stands until the next `set`, also across a save load, so set it
+  again in `game.save.loaded`, not only in `init`: a mod that stopped with an error and runs again after a load has none,
+  and in `init` a package whose `mod.json` has `requires` is not let in yet (`false`). While the mod's data half is
+  switched off its answer is left out; switched on again, the last one counts until the next `set`. A mod without a data
+  half answers until the next start.
+  `true` means it was taken; `false` that it wasn't (the mod's data half is switched off, or no room). A question this
+  build doesn't ask is an error: check `host.has('answer.chest-bonus')` first. A handler runs a moment after its event,
+  so a number that must count for that very defeat belongs in rules.
 - `host.flag(name)` reads a flag the package's `mod.json` declares; `nil` when there is no such one. A mod's own
   `host.action.flag` shows in `host.flag` only once the action is applied, so keep what a handler just decided in a
   Lua variable too (as `done` above).
-- `host.has(name)` says whether this build has a capability: `game.<event>`, `host.<call>` (`host.action.give`,
-  `host.log`) or a
+- `host.has(name)` says whether this build has a capability: `game.<event>`, `answer.<question>`, `host.<call>`
+  (`host.action.give`, `host.log`) or a
   field added after the event first shipped (`event.seq`, `event.time`, `save.loaded.saved_version`). A mod written for
   a newer build asks before it uses what it needs.
 - `host.limits` holds this build's limits as numbers: `mods`, `memory` (bytes per mod), `memory_total` (all mods), `steps_per_call`,
@@ -183,7 +192,8 @@ data and script:
  "flags": [{"name": "wanderer", "type": 1}]}
 ```
 
-The folder has no `mod.ini`. `script` names the Lua file (lower-case letters, digits, `_` and `-`, ending in `.lua`).
+The folder has no `mod.ini`. `script` names the Lua file (lower-case letters, digits, `_` and `-`, ending in `.lua`), or a WebAssembly module ending in `.wasm`
+([wasm-mods.md](https://github.com/jmars125/xcx-recomp/blob/master/docs/wasm-mods.md)).
 `id`, when given, must be the folder's ID; `version` is three numbers, or one (`"2"` reads as `2.0.0`); `name` is
 the display label; `api` is `1` or `2` and defaults to `2`; `coop` is `"shared"` (the default) or `"local"`. Only these
 top-level members are read; strings with escapes are refused. The package is still enabled through `enabled.txt`; the game's Mods tab and XCX Setup list it as a Lua
@@ -257,7 +267,7 @@ The optional descriptor callback `events['settings.changed']` receives a fresh c
 
 Rendering copies native snapshots and queues actions; it never enters Lua. Actions carry generation/session tokens and stable mod/field IDs. Leaving Mods, closing the overlay, entering text input, losing the renderer or shutting down cancels unstarted actions. An already executing action may finish. Wait for the save acknowledgement before leaving the page. Turning a script on or off, in the Mods tab or XCX Setup, applies at the next start; there is no hot unload. A `mod.json` package's data switches at once, and its script, once turned off, hears no more game events.
 
-Settings live beside the executable in `mod-settings/<mod-id>.ini`, independently of an overridden package root, profiles and account IDs. The bounded version-1 format uses typed values and stable enum IDs. Invalid known types/ranges, duplicates or malformed files discard the whole stored set and use declared defaults, with a visible note; startup does not overwrite the file. Missing fields use current defaults, existing valid values survive default changes, removed fields are ignored and dropped on the next successful save. Renaming a field creates a new identity. Enum reordering preserves the symbolic choice.
+Settings live beside the executable in `mod-settings/<mod-id>.ini`, independently of an overridden package root, profiles and account IDs. The bounded version-1 format uses typed values and stable enum IDs. A stored value of the wrong type, out of range or there twice returns only its own field to the declared default, with a visible note that counts them; a file that can't be read or isn't version 1 leaves every field at its default. Startup does not overwrite the file, and every save that would lose something of it first keeps the file as a copy: `<mod-id>.ini.bak`, then `.bak2` up to `.bak9`. Missing fields use current defaults, existing valid values survive default changes, and the lines of removed fields stay in the file while they fit in its 4 KB. Renaming a field creates a new identity, unless the package's `mod.json` [names the old one](mod-settings.md#renaming-a-setting), which works for a page registered here too. Enum reordering preserves the symbolic choice.
 
 Each save writes a temporary file and atomically replaces the previous file. Failure preserves the previous file, retains the session value and displays a warning. Close the process and replace only package files when updating scripts: settings, profiles and logs remain outside that operation. See [compatibility and platform limits](mods/04-compatibility.md) for validation and platform limits.
 
@@ -267,7 +277,7 @@ Each save writes a temporary file and atomically replaces the previous file. Fai
 `host.settings.register{version=2, ...}` takes the version 2 page: everything version 1 has, plus descriptions,
 sections, translations, `applies` and `shown_when`. It is the same page a game-file mod declares in its `mod.json`,
 checked by the same rules, so its format is in [mod-settings.md](mod-settings.md); in Lua it is a table of the same
-shape (`{version=2, id='options', title='Options', sections={...}, text={ru={...}}}`, keys with a dash written
+shape (`{version=2, id='options', title='Options', sections={...}, text={fr={...}}}`, keys with a dash written
 `['x-note']=...`). Version 2 refuses keys it doesn't know, where version 1 ignores them. Pages may have actions, as in
 version 1.
 

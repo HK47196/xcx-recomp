@@ -1,11 +1,11 @@
 """Run a build of the game headless on a copy of the user's profile with a backed-up save and scripted input.
 
-The user's profile (build/profile) is never written: each run copies it to <exe dir>/prof-<tag>, swaps in the save
+The user's profile (default build/profile-upd) is never written: each run copies it to <exe dir>/prof-<tag>, swaps in the save
 backup, and deletes the copy afterwards. The log records how many other xcx.exe and ninja.exe processes ran, because
 timings taken next to them are not comparable.
 
-    python tools/run_game.py build/v143 --save <backup> --seconds 15 --tag idle --env XCX_TRACE=perf
-    python tools/run_game.py build/v143 --save <backup> --script <input.txt> --seconds 18 --tag fight --quiet \
+    python tools/run_game.py build/upd --save <backup> --seconds 15 --tag idle --env XCX_TRACE=perf
+    python tools/run_game.py build/upd --save <backup> --script <input.txt> --seconds 18 --tag fight --quiet \
         --env XCX_TRACE=perf,sched
 
 <backup> is a folder of build/save-backup; --script defaults to tools/input/load_save.txt (title screen to the first
@@ -48,7 +48,7 @@ else:
     import fcntl
 
 ROOT = Path(__file__).resolve().parent.parent
-PROFILE = ROOT / 'build' / 'profile'
+PROFILE = ROOT / 'build' / 'profile-upd'
 SAVES = ROOT / 'build' / 'save-backup'
 SLOTS = ROOT / 'build' / 'run-slots'
 RUNS = ROOT / 'build' / 'test-runs'
@@ -425,15 +425,16 @@ def main():
                     help='a log line must match (repeatable); exit code 1 when one does not')
     ap.add_argument('--reject', action='append', default=[], metavar='REGEX',
                     help='no log line may match (repeatable); exit code 1 when one does')
-    ap.add_argument('--profile', type=Path, default=PROFILE, help='the profile to copy (default build/profile)')
+    ap.add_argument('--profile', type=Path, default=PROFILE, help='the profile to copy (default build/profile-upd)')
     ap.add_argument('--tag', help='names the profile copy, the log and the run folder (default: the plan\'s file '
                                   'name, else run)')
     ap.add_argument('--shot', type=Path, help='PNG of the last frame; turns async pipeline builds off (boot.c)')
     ap.add_argument('--log', type=Path, help='default: <exe dir>/logs/<tag>.log, with --plan the run folder\'s xcx.log')
     ap.add_argument('--env', action='append', default=[], help='KEY=VALUE, repeatable')
     ap.add_argument('--quiet', action='store_true', help='wait until no other xcx.exe or ninja.exe runs (benchmarks)')
-    ap.add_argument('--show', action='store_true', help='open the window on top; by default it opens behind other '
-                                                        'windows (Windows only: on Linux it always opens in front)')
+    ap.add_argument('--show', action='store_true', help='open the window on top, with sound; by default it opens behind '
+                                                        'other windows (Windows only: on Linux it always opens in front), '
+                                                        'muted')
     a = ap.parse_args()
     # every argument is checked before anything is deleted or a slot is taken
     if a.seconds is None and not a.plan:
@@ -534,6 +535,7 @@ def main():
         env = dict(os.environ, XCX_ASSUME_FOCUS='1', XCX_INPUT='none', XCX_INPUT_SCRIPT=str(a.script.resolve()))
         if not a.show:
             env['XCX_BACKGROUND_WINDOW'] = '1'
+            env['XCX_VOLUME'] = '0'
         if out:   # the test hooks (docs/testing.md)
             env.update(XCX_MENU_TEST_CAL=str(out / 'plan.txt'), XCX_MENU_TEST_DIR=str(out), XCX_INI=str(out / 'xcx.ini'))
             # XCX_INPUT=none would shut out the virtual gamepad too; with XCX_FAKE_PAD the real controllers and the

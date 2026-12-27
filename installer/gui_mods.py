@@ -1,6 +1,6 @@
-"""The Mods window of the installer (installer/gui.py, the Mods button): a list of the mod library joined with the
+"""The Mods page of the installer (installer/gui.py, the Mods tab): a list of the mod library joined with the
 mods in the install folder, and buttons to install, update, turn on, turn off and remove them. installer/mods.py does
-the work; downloads run on a worker thread and report back through a queue the window polls.
+the work; downloads run on a worker thread and report back through a queue the page polls.
 
 Adding an archive, or a library mod the player downloads from its page (mods.is_manual), reads it first
 (mods.preview) and shows what will be installed where when the archive is not in the plain romfs layout
@@ -12,16 +12,15 @@ that are no part of it can be added as mods of their own. Turning on a part that
 the other way round) asks first."""
 import queue
 import threading
-import tkinter as tk
 import webbrowser
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog
 from urllib.parse import urlparse
 
 from . import mod_layout, mods, theme
+from . import widgets as ui
 
 POLL_MS = 100
-PAD = 14
 
 
 def size_text(cat, n):
@@ -31,78 +30,96 @@ def size_text(cat, n):
     return cat('mods.size_kb', n=max(1, round(n / 1024)))
 
 
-class ModsWindow:
-    def __init__(self, parent, cat, dest, ui_font, index=None):
-        self.cat, self.dest, self.index_source = cat, Path(dest), index
+class ModsPage:
+    """app: the setup window (gui.App). page and bar are the page and its footer buttons. load=False: nothing is
+    fetched, for the selftest."""
+
+    def __init__(self, app, dest, index=None, load=True):
+        self.app, self.desk, self.look = app, app.desk, app.look
+        self.cat, self.dest, self.index_source = app.cat, Path(dest), index
+        self.root = app.root
         self.entries = []
         self.notes = []          # normalise's lines for the list on its way
-        self.busy = False
+        self.busy = self.changing = False
+        self.fetched = False     # the library was read: opening the page again reads only the folder
         self.results = queue.Queue()
-        w = self.win = tk.Toplevel(parent)
-        w.title(cat('mods.title'))
-        w.transient(parent)
-        w.minsize(640, 420)
-        w.configure(background=theme.BG)
-        theme.dark_title_bar(w)
-        f = ttk.Frame(w, padding=PAD)
-        f.pack(fill='both', expand=True)
-        ttk.Label(f, text=cat('mods.intro', dest=str(self.dest)), wraplength=700, justify='left').pack(anchor='w')
+        self.rows = {}           # row id -> its entry, or ('part', entry, part row)
+        self.shown = {}          # row id -> its ListRow
+        self.picked = None       # the selected row's id
+        self.waiting = None      # the control the cursor stayed on, because nothing on this page could take it yet
+        self.opened = set()      # entries with parts the player opened
+        p = self.look.px
+        f = self.page = ui.Box(app.body, self.desk)
+        left, right = app.columns(f)
+        self.head = app.group(left, 'ui.mods')
         if index:   # --mods-index: entries no one has checked, so say so above the list the whole time
-            ttk.Label(f, text=cat('mods.custom_index', source=index), wraplength=700, justify='left',
-                      foreground=theme.WARN).pack(anchor='w', pady=(6, 0))
+            w = ui.Words(left, self.desk, tone=theme.CAUTION, font='small')
+            app.bind_text(w, 'text', 'mods.custom_index', source=index)
+            w.pack(fill='x', pady=(0, p(8)))
+        self.list = ui.Scroller(left, self.desk)
+        self.list.pack(fill='both', expand=True)
 
-        bar = ttk.Frame(f)   # packed before the list so the list shrinks, never the buttons
-        bar.pack(side='bottom', fill='x', pady=(10, 0))
+        self.title = ui.Group(right, self.desk)
+        self.title.pack(fill='x')
+        intro = ui.Words(right, self.desk, tone=theme.DIM, font='small')   # packed first: the description shrinks
+        app.bind_text(intro, 'text', 'mods.intro', folder=str(self.dest / 'mods'))
+        intro.pack(side='bottom', fill='x', pady=(p(12), 0))
+        self.status = ui.Words(right, self.desk, font='button')
+        self.status.pack(side='bottom', fill='x', pady=(p(12), 0))
         self.buttons = {}
-        for key, side in (('install', 'left'), ('toggle', 'left'), ('remove', 'left'), ('close', 'right'),
-                          ('add_zip', 'right'), ('refresh', 'right')):
-            b = ttk.Button(bar, text=cat('mods.' + key), command=getattr(self, 'on_' + key))
-            b.pack(side=side, padx=(0, 8) if side == 'left' else (8, 0))
-            self.buttons[key] = b
-        self.status = ttk.Label(f, wraplength=700, justify='left')
-        self.status.pack(side='bottom', anchor='w', pady=(8, 0))
-
-        detail = ttk.Frame(f)
-        detail.pack(side='bottom', fill='x', pady=(8, 0))
-        self.detail = ttk.Label(detail, wraplength=700, justify='left')
-        self.detail.pack(anchor='w')
-        self.page = ttk.Button(detail, text=cat('mods.page'), command=self.on_page)
-
-        cols = ('name', 'kind', 'author', 'state')
-        box = ttk.Frame(f)
-        box.pack(fill='both', expand=True, pady=(10, 0))
-        self.rows = {}   # tree item -> its entry, or ('part', entry, part row)
-        self.tree = ttk.Treeview(box, columns=cols, show='tree headings', selectmode='browse', height=10)
-        self.tree.column('#0', width=28, minwidth=28, stretch=False)   # the open/close mark of entries with parts
-        for c, width in zip(cols, (200, 110, 120, 230)):   # State holds "On, not loaded: needs ..." (mod.json requires)
-            self.tree.heading(c, text=cat('mods.col_' + c))
-            self.tree.column(c, width=width, stretch=c == 'name')
-        scroll = ttk.Scrollbar(box, orient='vertical', command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scroll.set)
-        self.tree.pack(side='left', fill='both', expand=True)
-        scroll.pack(side='right', fill='y')
-        self.tree.bind('<<TreeviewSelect>>', lambda _e: self.refresh_selection())
-        self.opened = set()   # entries with parts the player opened
-        self.tree.bind('<<TreeviewOpen>>', lambda _e: self.opened.add(self.tree.focus()))
-        self.tree.bind('<<TreeviewClose>>', lambda _e: self.opened.discard(self.tree.focus()))
-        w.protocol('WM_DELETE_WINDOW', self.on_close)
+        for keys in (('page',), ('install', 'toggle', 'remove')):
+            line = ui.Box(right, self.desk)
+            line.pack(side='bottom', fill='x', pady=(p(8), 0))
+            for key in keys:
+                b = self.buttons[key] = app.button(line, 'mods.' + key if key != 'toggle' else 'mods.turn_on',
+                                                   getattr(self, 'on_' + key))
+                b.pack(side='left', padx=(0, p(12)))
+        about = ui.Scroller(right, self.desk)
+        about.pack(fill='both', expand=True)
+        self.detail = ui.Words(about.inner, self.desk, font='button')
+        self.detail.pack(fill='x')
+        self.bar = ui.Box(app.foot, self.desk)
+        for key in ('refresh', 'add_zip'):
+            b = self.buttons[key] = app.button(self.bar, 'mods.' + key, getattr(self, 'on_' + key))
+            b.pack(side='left', padx=(p(12), 0))
         self.refresh_selection()
-        self.load()
-        w.after(POLL_MS, self.poll)
-        w.update_idletasks()   # over the Setup window, not in a corner of the screen
-        x = parent.winfo_rootx() + (parent.winfo_width() - w.winfo_reqwidth()) // 2
-        y = parent.winfo_rooty() + (parent.winfo_height() - w.winfo_reqheight()) // 2
-        w.geometry(f'+{max(0, x)}+{max(0, y)}')
+        if load:
+            self.load()
+        self.root.after(POLL_MS, self.poll)
+
+    def first(self):
+        """Where the cursor starts on the page. While the first list loads nothing here can take it: land() moves it."""
+        self.waiting = self.desk.at if self.busy and not self.shown else None
+        return self.shown.get(self.picked) or next(iter(self.shown.values()), None) or self.buttons['add_zip']
+
+    def busy_changing(self):
+        """True, and the status line says so, while an install, update or removal runs."""
+        if self.busy and self.changing:
+            self.set_status(self.cat('mods.busy_close'), error=True)
+            return True
+        return False
+
+    def close(self):
+        self.page.destroy()
+        self.bar.destroy()
+
+    def land(self):
+        """A job ended: the cursor comes onto the page if nothing could take it when the page opened, unless the player
+        has moved it since."""
+        waiting, self.waiting = self.waiting, None
+        if waiting is not None and waiting is self.desk.at and self.app.screen == 'mods' and not self.desk.dialog:
+            self.root.update_idletasks()
+            self.desk.move_to(self.first())
 
     # ---- worker --------------------------------------------------------------------------------------------------
 
-    def run(self, message, work, then=None, failed=None):
+    def run(self, message, work, then=None, failed=None, changing=True):
         """Runs work() on a worker thread. Its result goes to then(result) on the window's thread when given, else
         to the list or the status line; a ModError goes to failed(error) when that returns True, else to the status
-        line."""
+        line. changing: it writes to the mods folder, so the window waits for it."""
         if self.busy:
             return
-        self.busy = True
+        self.busy, self.changing = True, changing
         self.set_status(message)
         self.refresh_selection()
 
@@ -122,17 +139,23 @@ class ModsWindow:
         try:
             self.take_results()
         finally:   # whatever a result's handler raised, the window keeps reading results
-            if self.win.winfo_exists():
-                self.win.after(POLL_MS, self.poll)
+            if self.page.winfo_exists():
+                self.root.after(POLL_MS, self.poll)
 
     def take_results(self):
         try:
             while True:
                 kind, value = self.results.get_nowait()
                 self.busy = False
+                if kind not in ('progress', 'offline', 'notes') and self.status.text == self.cat('mods.busy_close'):
+                    self.set_status('')   # the change it asked to wait for is done
                 if kind == 'progress':
                     self.busy = True
                     self.set_status(self.cat('mods.downloading', done=value[0] >> 20, total=max(1, value[1] >> 20)))
+                    continue
+                if kind == 'offline':   # the installed mods are still being read
+                    self.busy = True
+                    self.set_status(self.cat('mods.offline'), error=True)
                     continue
                 if kind == 'notes':   # normalise's lines; shown once the list they belong to arrives
                     self.busy = True
@@ -153,6 +176,7 @@ class ModsWindow:
                 else:
                     self.show(value)
                 self.refresh_selection()
+                self.land()
         except queue.Empty:
             pass
 
@@ -164,7 +188,7 @@ class ModsWindow:
             if notes:
                 self.set_status('\n'.join(self.cat(i, **p) for i, p in notes),
                                 error=any(i != 'mods.moved' for i, _ in notes))
-            elif self.status.cget('foreground') != theme.ERROR:
+            elif self.status.tone != theme.CAUTION:
                 self.set_status('')   # the "reading" or "installing" line is done
         elif isinstance(value, str):
             self.set_status(value)
@@ -177,21 +201,37 @@ class ModsWindow:
         def work():
             try:
                 index = mods.fetch_index(self.index_source)
+                self.fetched = True
             except mods.ModError:
                 index = []   # offline: still list and switch the installed mods
-                self.results.put(('error', mods.ModError('mods.offline')))
+                self.results.put(('offline', None))
+            self.changing = True   # reading the folder can move mods in it (mods.normalise): the window waits for it
             return self.listed(index)
-        self.run(self.cat('mods.loading'), work)
+        self.run(self.cat('mods.loading'), work, changing=False)
+
+    def reopen(self):
+        """The page is opened again: mods may have been put in the folder, or an update changed what fits."""
+        if self.fetched:
+            self.run(self.cat('mods.loading'), self.reload_now)
+        else:
+            self.load()
 
     # ---- list ----------------------------------------------------------------------------------------------------
 
     def state_text(self, row):
         return mods.state_text(self.cat, row)
 
+    def tone(self, row):
+        """Green for on, the warning colour for on but left out by the game, else dim."""
+        if not row['installed'] or not row['enabled']:
+            return theme.DIM
+        return theme.CAUTION if row.get('needs') or row.get('unfit') else theme.GOOD
+
     def fill(self):
-        keep = self.selected_id()
-        self.tree.delete(*self.tree.get_children())
+        """Puts the entries in the list. Rows that stay are changed in place, so the cursor and the scroll position
+        stay where they are."""
         self.rows = {}
+        looks = []   # (row id, what its ListRow shows)
         for e in self.entries:
             parts = e.get('parts') or []
             state = self.state_text(e)
@@ -201,35 +241,79 @@ class ModsWindow:
                 # of the parts installed, as the game's Mods tab counts them (it knows only the installed ones)
                 state = self.cat('mods.state_parts', on=n_on, installed=n_in, total=n_in) if n_in else state
             # an entry with parts starts shut, so one with many optional pieces takes a row; the player's opening or
-            # shutting it lasts while the window is open
+            # shutting it lasts while the page is there
             # a row's id is its mod id, made unique when two rows have one (mods/<entry> left from before the entry
-            # came in parts lists beside it): Tk refuses an id twice
+            # came in parts lists beside it)
             iid = self.free_iid(e['id'])
-            self.tree.insert('', 'end', iid=iid, open=iid in self.opened, values=(
-                e.get('name') or e['id'], self.cat('mods.kind_' + e['kind']), e.get('author', ''), state))
             self.rows[iid] = e
+            sub = self.cat('mods.kind_' + e['kind'])
+            if e.get('author'):
+                sub += ' \u00b7 ' + self.cat('mods.by', author=e['author'])
+            looks.append((iid, dict(name=e.get('name') or e['id'], sub=sub, state=state, tone=self.tone(e),
+                                    opened=iid in self.opened if parts else None, indent=0)))
             for part in parts:
                 pid = self.free_iid(part['mid'])
-                self.tree.insert(iid, 'end', iid=pid,
-                                 values=('    ' + part['name'], '', '', self.state_text(part)))   # indented under the entry
                 self.rows[pid] = ('part', e, part)
-        if keep and self.tree.exists(keep):
-            parent = self.tree.parent(keep)
-            if parent:   # a picked part keeps its entry open
-                self.tree.item(parent, open=True)
-                self.opened.add(parent)
-            self.tree.selection_set(keep)
+                if iid in self.opened:
+                    looks.append((pid, dict(name=part['name'], sub='', state=self.state_text(part),
+                                            tone=self.tone(part), opened=None, indent=36)))
+        old = self.desk.at
+        here = next((i for i, w in self.shown.items() if w is old), None)
+        if [i for i, _ in looks] != list(self.shown):
+            self.desk.still()
+            for w in self.shown.values():
+                w.destroy()
+            self.shown = {}
+            for iid, look in looks:
+                w = ui.ListRow(self.list.inner, self.desk, lambda i=iid: self.pick(i),
+                               lambda on, i=iid: self.open_entry(i, on), tall=look['indent'] == 0,
+                               on_enter=self.to_buttons)
+                w.pack(fill='x', pady=(0, self.look.px(6)))
+                self.shown[iid] = w
+        for iid, look in looks:
+            self.shown[iid].set(**look, selected=iid == self.picked)
+        if self.picked not in self.shown:
+            self.picked = None
+            if self.shown:
+                self.pick(next(iter(self.shown)))
+        self.head.set(note=self.cat('mods.count_on', n=sum(1 for e in self.entries if e['enabled'])))
+        if self.app.screen == 'mods' and (old is None or not old.winfo_exists()) and not self.desk.dialog:
+            self.root.update_idletasks()   # the row with the cursor was made anew
+            self.desk.move_to(self.shown.get(here) or self.first())
+        self.refresh_selection()   # the selected mod's state may be another one now
+
+    def to_buttons(self):
+        """Enter on a row: to the first button that does something with it. The cursor picks each row it passes, so
+        walking down to the buttons would end with the last row picked. False when no button can be used."""
+        for key in ('install', 'toggle', 'remove', 'page'):
+            if self.buttons[key].enabled:
+                self.desk.move_to(self.buttons[key])
+                return True
+        return False
+
+    def pick(self, iid):
+        if iid != self.picked:
+            for i in (self.picked, iid):
+                if i in self.shown:
+                    self.shown[i].set(selected=i == iid)
+            self.picked = iid
+            self.refresh_selection()
+
+    def open_entry(self, iid, on):
+        (self.opened.add if on else self.opened.discard)(iid)
+        if not on and self.picked not in (None, iid) and self.picked not in self.shown:
+            self.picked = iid
+        self.fill()
 
     def free_iid(self, mid):
         iid, n = mid, 1
-        while self.tree.exists(iid):
+        while iid in self.rows:
             n += 1
             iid = f'{mid}#{n}'   # '#' is in no mod id
         return iid
 
     def selected_id(self):
-        sel = self.tree.selection()
-        return sel[0] if sel else None
+        return self.picked
 
     def selected(self):
         """(entry, part): the selected row's entry, and its part row when a part is selected (else None)."""
@@ -241,36 +325,36 @@ class ModsWindow:
     def refresh_selection(self):
         e, part = self.selected()
         b = self.buttons
-        state = lambda on: ['!disabled'] if on and not self.busy else ['disabled']
+        usable = lambda on: bool(on) and not self.busy
         in_library = bool(e and (e.get('url') or e.get('files') or e.get('parts') or mods.is_manual(e)))
         target = part or e   # the row Turn on / Remove act on
         many = bool(e and e.get('parts')) and part is None
         if many:   # an entry with parts: Install adds parts, switching and removing are per part
-            b['install'].configure(text=self.cat('mods.install_parts'))
-            b['install'].state(state(in_library))
-            b['toggle'].configure(text=self.cat('mods.turn_on'))
-            b['toggle'].state(state(False))
-            b['remove'].state(state(False))
+            b['install'].set(text=self.cat('mods.install_parts'))
+            b['install'].set(enabled=usable(in_library))
+            b['toggle'].set(text=self.cat('mods.turn_on'))
+            b['toggle'].set(enabled=usable(False))
+            b['remove'].set(enabled=usable(False))
         else:
-            b['install'].configure(text=self.cat('mods.update' if target and target['installed'] else 'mods.install'))
-            b['install'].state(state(target and in_library and (not target['installed'] or target.get('update'))))
-            b['toggle'].configure(text=self.cat('mods.turn_off' if target and target['enabled'] else 'mods.turn_on'))
-            b['toggle'].state(state(target and target['installed']))
-            b['remove'].state(state(target and target['installed'] and not target.get('builtin')))
-        b['add_zip'].state(state(True))
-        b['refresh'].state(state(True))
+            b['install'].set(text=self.cat('mods.update' if target and target['installed'] else 'mods.install'))
+            b['install'].set(enabled=usable(target and in_library and (not target['installed'] or target.get('update'))))
+            b['toggle'].set(text=self.cat('mods.turn_off' if target and target['enabled'] else 'mods.turn_on'))
+            b['toggle'].set(enabled=usable(target and target['installed']))
+            b['remove'].set(enabled=usable(target and target['installed'] and not target.get('builtin')))
+        b['add_zip'].set(enabled=usable(True))
+        b['refresh'].set(enabled=usable(True))
         if not e:
-            self.detail.configure(text=self.cat('mods.pick'))
-            self.page.pack_forget()
+            self.title.set(text=self.cat('mods.title'))
+            self.detail.set(text=self.cat('mods.pick'))
+            b['page'].set(enabled=False)
+            self.keep_cursor()
             return
         text = e.get('descriptions', {}).get(self.cat.lang) or e.get('description') or ''
         if part:
-            text = part['name'] + (': ' + part['description'] if part.get('description') else '')
+            text = part.get('description') or ''
             inside = [p['name'] for p in e['parts'] if p['id'] in part.get('includes', ())]
             if inside:
-                text += '\n' + self.cat('mods.part_includes', parts=', '.join(inside))
-        if e.get('author'):
-            text += ('\n' if text else '') + self.cat('mods.by', author=e['author'])
+                text += ('\n' if text else '') + self.cat('mods.part_includes', parts=', '.join(inside))
         if many:
             text += '\n' + self.cat('mods.has_parts', count=len(e['parts']))
         if e.get('notes'):
@@ -281,14 +365,20 @@ class ModsWindow:
             text += '\n' + self.cat('mods.builtin_note')
         if not many and (target.get('needs') or target.get('unfit')):   # the whole line: State may cut it short
             text += ('\n' if text else '') + self.state_text(target)
-        self.detail.configure(text=text)
-        if e.get('homepage'):
-            self.page.pack(anchor='w', pady=(6, 0))
-        else:
-            self.page.pack_forget()
+        self.title.set(text=target.get('name') or e['id'])
+        self.detail.set(text=text)
+        b['page'].set(enabled=str(e.get('homepage', '')).startswith('https://'))
+        self.keep_cursor()
+
+    def keep_cursor(self):
+        """A button that went grey under the cursor passes it to the selected row."""
+        at = self.desk.at
+        if at in self.buttons.values() and not at.enabled and not self.busy and self.app.screen == 'mods' \
+                and not self.desk.dialog:
+            self.desk.move_to(self.first())
 
     def set_status(self, text, error=False):
-        self.status.configure(text=text, foreground=theme.ERROR if error else '')
+        self.status.set(text=text, tone=theme.CAUTION if error else theme.TEXT)
 
     # ---- buttons -------------------------------------------------------------------------------------------------
 
@@ -307,7 +397,7 @@ class ModsWindow:
             return
         entry = self.bare(e)
         if mods.is_manual(e):
-            paths = ManualDialog(self, entry, part).result
+            paths = manual_dialog(self, entry, part)
             if paths:
                 self.check_manual(entry, paths)
             return
@@ -316,13 +406,12 @@ class ModsWindow:
             if part:
                 parts = [part['id']]
             else:
-                parts = PartsDialog(self, e).result
+                parts = parts_dialog(self, e)
                 if not parts:
                     return
         size = sum(int(p['size']) for p in mods.parts_of(entry) if parts is None or p['id'] in parts)
-        if e['kind'] == 'romfs' and not messagebox.askokcancel(
-                self.cat('mods.title'), self.cat('mods.confirm_download', name=e['name'], url=e['homepage'],
-                                                 size=size_text(self.cat, size)), parent=self.win):
+        if e['kind'] == 'romfs' and not self.ask('mods.download', name=e['name'], url=e['homepage'],
+                                                 size=size_text(self.cat, size)):
             return
         self.run(self.cat('mods.installing', name=e['name']),
                  lambda: (mods.install(self.dest, entry, self.progress, parts=parts), self.reload_now())[1])
@@ -352,9 +441,8 @@ class ModsWindow:
 
             def done(listing):
                 self.show(listing)
-                if unknown and messagebox.askyesno(
-                        self.cat('mods.title'), self.cat('mods.unknown_files', name=entry['name'],
-                                                         files=', '.join(p.name for p in unknown)), parent=self.win):
+                if unknown and self.ask('mods.add', 'mods.unknown_files', name=entry['name'],
+                                        files=', '.join(p.name for p in unknown)):
                     self.add_archives(list(unknown))
             self.run(self.cat('mods.installing', name=names), install, done)
         self.run(self.cat('mods.checking', name=', '.join(Path(p).name for p in paths)), work, then)
@@ -385,14 +473,13 @@ class ModsWindow:
     def on_remove(self):
         e, part = self.selected()
         target = part or e
-        if not target or not messagebox.askyesno(self.cat('mods.title'),
-                                                 self.cat('mods.confirm_remove', name=target['name']), parent=self.win):
+        if not target or not self.ask('mods.remove', 'mods.confirm_remove', safe=True, name=target['name']):
             return
         mid = part['mid'] if part else e['id']
         self.run('', lambda: (mods.remove(self.dest, mid), self.reload_now())[1])
 
     def on_add_zip(self):
-        path = filedialog.askopenfilename(parent=self.win, title=self.cat('mods.add_zip'),
+        path = filedialog.askopenfilename(parent=self.root, title=self.cat('mods.add_zip'),
                                           filetypes=[(self.cat('mods.type_zip'), ('*.zip', '*.rar')),
                                                      (self.cat('mods.type_all'), '*')])
         if path:
@@ -414,7 +501,7 @@ class ModsWindow:
         def failed(error):
             if error.id != 'layout.several':
                 return False
-            choice = PickDialog(self, error.params['tops']).result
+            choice = pick_dialog(self, error.params['tops'])
             if choice is not None:
                 self.add_archive(path, choice, after)
             elif after:
@@ -425,9 +512,11 @@ class ModsWindow:
 
     def confirm_layout(self, plan):
         lines = '\n'.join(mod_layout.describe(plan, self.cat))
-        return messagebox.askyesno(self.cat('mods.confirm_layout_title'),
-                                   self.cat('mods.confirm_layout' if plan.sure else 'mods.confirm_layout_unsure',
-                                            lines=lines), parent=self.win)
+        return self.ask('mods.install', 'mods.confirm_layout' if plan.sure else 'mods.confirm_layout_unsure',
+                        center=False, width=1100, lines=lines)
+
+    def ask(self, yes, text='mods.confirm_download', safe=False, center=True, width=800, **params):
+        return ui.ask(self.desk, self.cat(text, **params), self.cat(yes), self.cat('mods.cancel'), safe, center, width)
 
     def on_refresh(self):
         self.load()
@@ -436,13 +525,6 @@ class ModsWindow:
         e, _ = self.selected()
         if e and str(e.get('homepage', '')).startswith('https://'):
             webbrowser.open(e['homepage'])
-
-    def on_close(self):
-        if self.busy:   # an install or removal running on would race a new window's in the mods folder
-            self.win.bell()
-            self.set_status(self.cat('mods.busy_close'), error=True)
-            return
-        self.win.destroy()
 
     def reload_now(self):
         """The list after a change, on the worker thread (the library entries stay as they were)."""
@@ -459,136 +541,85 @@ class ModsWindow:
         return out
 
 
-class Dialog:
-    """A small modal window over the Mods window: text, then buttons; result is what the pressed button set."""
-
-    def __init__(self, owner, title):
-        self.owner, self.result = owner, None
-        w = self.win = tk.Toplevel(owner.win)
-        w.title(title)
-        w.transient(owner.win)
-        w.resizable(False, False)
-        w.configure(background=theme.BG)
-        theme.dark_title_bar(w)
-        self.body = ttk.Frame(w, padding=PAD)
-        self.body.pack(fill='both', expand=True)
-        w.protocol('WM_DELETE_WINDOW', self.close)
-        w.bind('<Escape>', lambda _e: self.close())
-
-    def show(self):
-        w = self.win
-        w.update_idletasks()
-        parent = self.owner.win
-        x = parent.winfo_rootx() + (parent.winfo_width() - w.winfo_reqwidth()) // 2
-        y = parent.winfo_rooty() + (parent.winfo_height() - w.winfo_reqheight()) // 2
-        w.geometry(f'+{max(0, x)}+{max(0, y)}')
-        w.grab_set()
-        w.wait_window()
-
-    def close(self):
-        self.win.grab_release()
-        self.win.destroy()
-
-
-class ManualDialog(Dialog):
+def manual_dialog(owner, entry, part=None):
     """How to get a mod whose site allows downloads only from its own page: the files to download there (each part
     of the entry, or the one part selected), a button that opens the page and one that picks the downloads.
-    result: the picked files' paths, or None."""
+    Returns the picked files' paths, or None."""
+    cat = owner.cat
+    parts = [p for p in mods.parts_of(entry) if part is None or p['mid'] == part['mid']]
+    pages = [p.get('page') for p in parts if str(p.get('page') or '').startswith('https://')]
+    site = urlparse(pages[0] if pages else entry.get('homepage') or '').hostname or ''
+    site = site[4:] if site.startswith('www.') else site
 
-    def __init__(self, owner, entry, part=None):
-        cat = owner.cat
-        super().__init__(owner, cat('mods.manual_title', name=entry['name']))
-        self.entry = entry
-        parts = [p for p in mods.parts_of(entry) if part is None or p['mid'] == part['mid']]
-        self.pages = [p.get('page') for p in parts if str(p.get('page') or '').startswith('https://')]
-        site = urlparse(self.pages[0] if self.pages else entry.get('homepage') or '').hostname or ''
-        site = site[4:] if site.startswith('www.') else site
-        size = lambda p: size_text(cat, int(p['size']))
-        if len(parts) == 1:
-            text = cat('mods.manual_intro', name=entry['name'], site=site or '?',
-                       file=parts[0].get('file') or parts[0]['name'], size=size(parts[0]))
-        else:
-            files = '\n'.join(cat('mods.manual_part_line', part=p['name'], file=p.get('file') or '', size=size(p))
-                              for p in parts)
-            text = cat('mods.manual_intro_parts', name=entry['name'], site=site or '?', files=files)
-        ttk.Label(self.body, text=text, wraplength=560, justify='left').pack(anchor='w')
-        bar = ttk.Frame(self.body)
-        bar.pack(fill='x', pady=(PAD, 0))
-        ttk.Button(bar, text=cat('mods.manual_open'), command=self.on_open).pack(side='left')
-        ttk.Button(bar, text=cat('mods.manual_pick' if len(parts) == 1 else 'mods.manual_pick_many'),
-                   command=self.on_pick).pack(side='left', padx=(8, 0))
-        ttk.Button(bar, text=cat('mods.cancel'), command=self.close).pack(side='right')
-        self.show()
+    def size(p):
+        return size_text(cat, int(p['size']))
+    if len(parts) == 1:
+        text = cat('mods.manual_intro', name=entry['name'], site=site or '?',
+                   file=parts[0].get('file') or parts[0]['name'], size=size(parts[0]))
+    else:
+        files = '\n'.join(cat('mods.manual_part_line', part=p['name'], file=p.get('file') or '', size=size(p))
+                          for p in parts)
+        text = cat('mods.manual_intro_parts', name=entry['name'], site=site or '?', files=files)
 
-    def on_open(self):
+    def on_open():
         # the files of one Nexus mod share one page; open each distinct page once
-        page = self.pages[0] if len(set(p.split('&file_id=')[0] for p in self.pages)) == 1 else None
-        for url in ([page] if page else dict.fromkeys(self.pages)) or [self.entry.get('homepage') or '']:
+        page = pages[0] if len(set(p.split('&file_id=')[0] for p in pages)) == 1 else None
+        for url in ([page] if page else dict.fromkeys(pages)) or [entry.get('homepage') or '']:
             if url.startswith('https://'):
                 webbrowser.open(url)
 
-    def on_pick(self):
-        kinds = sorted({'*' + Path(p.get('file') or '').suffix for p in mods.parts_of(self.entry)
+    def on_pick():
+        kinds = sorted({'*' + Path(p.get('file') or '').suffix for p in mods.parts_of(entry)
                         if Path(p.get('file') or '').suffix} or {'*.zip', '*.rar'})
-        paths = filedialog.askopenfilenames(parent=self.win, title=self.owner.cat('mods.manual_pick'),
+        paths = filedialog.askopenfilenames(parent=owner.root, title=cat('mods.manual_pick'),
                                             initialdir=str(Path.home() / 'Downloads'),
-                                            filetypes=[(self.owner.cat('mods.type_zip'), tuple(kinds)),
-                                                       (self.owner.cat('mods.type_all'), '*')])
+                                            filetypes=[(cat('mods.type_zip'), tuple(kinds)),
+                                                       (cat('mods.type_all'), '*')])
         if paths:
-            self.result = list(paths)
-            self.close()
+            d.close(list(paths))
+    d = ui.Dialog(owner.desk, text, width=1100, center=False)
+    d.answer(cat('mods.manual_open'), command=on_open)
+    d.answer(cat('mods.manual_pick' if len(parts) == 1 else 'mods.manual_pick_many'), command=on_pick)
+    d.answer(cat('mods.cancel'))
+    return d.run()
 
 
-class PartsDialog(Dialog):
-    """Which parts of an entry to download (entries whose parts the manager downloads itself). result: part ids."""
-
-    def __init__(self, owner, entry):
-        cat = owner.cat
-        super().__init__(owner, cat('mods.parts_title', name=entry['name']))
-        self.parts = entry['parts']
-        ttk.Label(self.body, text=cat('mods.parts_pick'), wraplength=460, justify='left').pack(anchor='w')
-        self.vars = []
-        for p in self.parts:
-            v = tk.BooleanVar(value=not p['installed'] and not any(p['id'] in q.get('includes', ()) for q in self.parts))
-            ttk.Checkbutton(self.body, text=f"{p['name']} ({max(1, int(p['size']) >> 20)} MB)", variable=v).pack(
-                anchor='w', pady=(4, 0))
-            self.vars.append(v)
-        bar = ttk.Frame(self.body)
-        bar.pack(fill='x', pady=(PAD, 0))
-        ttk.Button(bar, text=cat('mods.install'), command=self.on_ok).pack(side='left')
-        ttk.Button(bar, text=cat('mods.cancel'), command=self.close).pack(side='right')
-        self.show()
-
-    def on_ok(self):
-        self.result = [p['id'] for p, v in zip(self.parts, self.vars) if v.get()]
-        self.close()
+def long_list(d, count):
+    """Where a dialog's rows go: straight into it, or into a scrolling list when there are many."""
+    if count <= 6:
+        return d.middle
+    area = ui.Scroller(d.middle, d.desk, theme.DIALOG, lit=True, height=380)
+    area.pack(fill='x')
+    return area.inner
 
 
-class PickDialog(Dialog):
-    """Which of an archive's mod versions to install. result: the chosen folder, or None."""
+def parts_dialog(owner, entry):
+    """Which parts of an entry to download (entries whose parts the manager downloads itself): part ids, or None."""
+    cat, parts = owner.cat, entry['parts']
+    d = ui.Dialog(owner.desk, cat('mods.parts_title', name=entry['name']) + '\n' + cat('mods.parts_pick'), width=1000)
+    area, rows = long_list(d, len(parts)), []
+    for p in parts:
+        r = ui.ChoiceRow(area, d.desk, lit=True, share=.3)
+        r.under = theme.DIALOG
+        r.set(name=f"{p['name']} ({size_text(cat, int(p['size']))})",
+              values=((True, cat('ui.on')), (False, cat('ui.off'))),
+              key=not p['installed'] and not any(p['id'] in q.get('includes', ()) for q in parts))
+        r.pack(fill='x', pady=(owner.look.px(8), 0))
+        rows.append(r)
+    d.answer(cat('mods.install'), command=lambda: d.close([p['id'] for p, r in zip(parts, rows) if r.key]))
+    d.answer(cat('mods.cancel'))
+    return d.run()
 
-    def __init__(self, owner, tops):
-        cat = owner.cat
-        super().__init__(owner, cat('mods.pick_top_title'))
-        self.tops = list(tops)
-        ttk.Label(self.body, text=cat('mods.pick_top'), wraplength=460, justify='left').pack(anchor='w')
-        self.list = tk.Listbox(self.body, height=min(10, len(self.tops)), activestyle='none', exportselection=False,
-                               background=theme.PANEL, foreground=theme.TEXT, selectbackground=theme.SELECTED,
-                               selectforeground=theme.TEXT, highlightthickness=1, highlightbackground=theme.LINE,
-                               relief='flat')
-        for t in self.tops:
-            self.list.insert('end', t)
-        self.list.selection_set(0)
-        self.list.pack(fill='x', pady=(8, 0))
-        self.list.bind('<Double-Button-1>', lambda _e: self.on_ok())
-        bar = ttk.Frame(self.body)
-        bar.pack(fill='x', pady=(PAD, 0))
-        ttk.Button(bar, text=cat('mods.pick_top_ok'), command=self.on_ok).pack(side='left')
-        ttk.Button(bar, text=cat('mods.cancel'), command=self.close).pack(side='right')
-        self.show()
 
-    def on_ok(self):
-        sel = self.list.curselection()
-        if sel:
-            self.result = self.tops[sel[0]]
-            self.close()
+def pick_dialog(owner, tops):
+    """Which of an archive's mod versions to install: the chosen folder, or None."""
+    d = ui.Dialog(owner.desk, owner.cat('mods.pick_top'), width=1000)
+    tops = list(tops)
+    area, buttons = long_list(d, len(tops)), []
+    for top in tops:
+        b = ui.Button(area, d.desk, str(top), lambda t=top: d.close(t), under=theme.DIALOG, lit=True)
+        b.pack(fill='x', pady=(owner.look.px(8), 0))
+        buttons.append(b)
+    d.answer(owner.cat('mods.cancel'))
+    d.first = buttons[0] if buttons else d.first
+    return d.run()

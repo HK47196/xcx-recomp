@@ -20,6 +20,15 @@ typedef enum {
     UI_MENU_STYLE, UI_MENU_STYLE_DESC, UI_MENU_STYLE_GAME, UI_MENU_STYLE_CLASSIC,   // Menu style (Game tab)
     UI_MENU_HINT_CHANGE, UI_MENU_HINT_BACK, UI_MENU_HINT_TABS,   // the F1 menu's button hints, after the game's
     UI_QUIT_CONFIRM, UI_QUIT_YES, UI_QUIT_NO,   // the Quit Game prompt (L+R+ZL+ZR held)
+    // the prompt that asks which controller plays on which half of a split screen
+    UI_PADS_TITLE, UI_PADS_TOP, UI_PADS_BOTTOM, UI_PADS_ASK_TOP, UI_PADS_ASK_BOTTOM, UI_PADS_KEYBOARD, UI_PADS_KEYS,
+    UI_PADS_ADD, UI_PADS_USE, UI_PADS_CHOOSE, UI_PADS_CHOOSE_DESC, UI_PADS_ADD_FIRST, UI_PADS_TOP_ONLY,
+    UI_COUCH_GROUP,   // group heading over the Game tab's two rows for a second player on this PC
+    UI_COUCH_ADD, UI_COUCH_ADD_DESC, UI_COUCH_NO_SPLIT, UI_COUCH_IN_ROOM, UI_COUCH_THERE,
+    UI_COUCH_FAILED, UI_COUCH_NO_START, UI_COUCH_REOPEN, UI_COUCH_REOPEN_DESC,   // Add a player on this PC
+    UI_COUCH_OWN,     // the setting couch_player names the first player's own folder
+    UI_COUCH_UPDATES, // the second game's Check for updates row
+    UI_COUCH_FIXED,   // why a half of the split screen has no window size or display mode
     UI_DECK_DESKTOP_KEYS,   // the Steam Deck Desktop Layout tip (runtime/deck_keys.h)
     UI_MENU_ON, UI_MENU_OFF, UI_MENU_AUTO, UI_MENU_DEFAULT_MARK,      // "default" beside the default value
     UI_MENU_AFTER_RESTART,    // note on a setting that is read at start
@@ -46,6 +55,7 @@ typedef enum {
     UI_MENU_ANISO_16X,
     UI_MENU_UPSCALER, UI_MENU_UPSCALER_DESC, UI_MENU_UPSCALER_FSR, UI_MENU_UPSCALER_BILINEAR, UI_MENU_UPSCALER_DLSS,
     UI_MENU_UPSCALER_FSR4, UI_MENU_UPSCALER_FSR3, UI_MENU_UPSCALER_RCAS,
+    UI_MENU_UPSCALER_OFF_NGX, UI_MENU_UPSCALER_OFF_LIBRARY, UI_MENU_UPSCALER_OFF_FOREIGN, UI_MENU_UPSCALER_OFF_LOG,
     UI_MENU_PICTURE_FIT, UI_MENU_PICTURE_FIT_DESC, UI_MENU_PICTURE_FIT_KEEP, UI_MENU_PICTURE_FIT_STRETCH,
     UI_MENU_WORLD_GROUP,      // group heading over the world detail rows of the Graphics tab
     UI_MENU_EFFECTS_GROUP,    // group heading over the effect rows of the Graphics tab
@@ -55,11 +65,13 @@ typedef enum {
     UI_MENU_BOKEH, UI_MENU_BOKEH_DESC, UI_MENU_BOKEH_HORIZON, UI_MENU_BOKEH_VISTA, UI_MENU_BOKEH_PORTRAIT,
     UI_MENU_BOKEH_SKY, UI_MENU_BOKEH_SKY_DESC, UI_MENU_BOKEH_SKY_SHARP, UI_MENU_BOKEH_SKY_SOFT,
     UI_MENU_BOKEH_CLOUDS, UI_MENU_BOKEH_CLOUDS_DESC, UI_MENU_BOKEH_CLOUDS_SHARP, UI_MENU_BOKEH_CLOUDS_SOFT,
+    UI_MENU_WATER_REFL, UI_MENU_WATER_REFL_DESC, UI_MENU_WATER_REFL_INLAND, UI_MENU_WATER_REFL_ALL,   // Effects: Water reflections (Off / Lakes and rivers / All water)
     UI_MENU_SIM_ONLINE_GROUP,  // group heading over the Game tab's simulated online rows
     UI_MENU_SIM_ONLINE, UI_MENU_SIM_ONLINE_DESC,   // the Online mode row
     UI_MENU_ONLINE_OFF, UI_MENU_ONLINE_SIMULATED, UI_MENU_ONLINE_COOP, UI_MENU_ONLINE_HYBRID, UI_MENU_ONLINE_SOON,
     UI_MENU_SIM_ACTIVITY, UI_MENU_SIM_ACTIVITY_DESC, UI_MENU_SIM_ACTIVITY_QUIET, UI_MENU_SIM_ACTIVITY_STEADY,
     UI_MENU_SIM_ACTIVITY_LIVELY, UI_MENU_SIM_ACTIVITY_OFF, UI_MENU_SIM_COOP_NOTE,
+    UI_MENU_COOP_PLAYERS, UI_MENU_COOP_PLAYERS_DESC, UI_MENU_COOP_PLAYERS_NOTE,
     UI_MENU_GRASS, UI_MENU_GRASS_DESC, UI_MENU_GRASS_ORIGINAL, UI_MENU_GRASS_15, UI_MENU_GRASS_2, UI_MENU_GRASS_3,
     UI_MENU_GRASS_FAR, UI_MENU_GRASS_FAR_DESC, UI_MENU_GRASS_FAR_FULL, UI_MENU_GRASS_FAR_LIGHTER, UI_MENU_GRASS_FAR_ORIGINAL,
     UI_MENU_GRASS_BEND, UI_MENU_GRASS_BEND_DESC,
@@ -82,16 +94,13 @@ typedef enum {
     UI_MENU_FPS_72, UI_MENU_FPS_80, UI_MENU_FPS_90, UI_MENU_FPS_120, UI_MENU_FPS_144,
     UI_MENU_FPS_DISPLAY, UI_MENU_FPS_DISPLAY_HZ, UI_MENU_FPS_UNLOCK_OFF,
     UI_MENU_CUTSCENE_FPS, UI_MENU_CUTSCENE_FPS_DESC, UI_MENU_CUTSCENE_30, UI_MENU_CUTSCENE_MIXED, UI_MENU_CUTSCENE_LIMIT,
-    UI_MENU_REALTIME, UI_MENU_REALTIME_DESC,
-    UI_MENU_CLOTH_REALTIME, UI_MENU_CLOTH_REALTIME_DESC,
-    UI_MENU_HIGHFPS_FIX, UI_MENU_HIGHFPS_FIX_DESC,
     UI_MENU_GAME_LANG, UI_MENU_GAME_LANG_DESC, UI_MENU_GAME_LANG_AUTO,
     UI_MENU_VOICE_LANG, UI_MENU_VOICE_LANG_DESC, UI_MENU_VOICE_JA, UI_MENU_VOICE_EN,
     UI_MENU_BATTLE_MUSIC, UI_MENU_BATTLE_MUSIC_DESC, UI_MENU_BATTLE_MUSIC_BIG,
     UI_MENU_OVERDRIVE_MUSIC, UI_MENU_OVERDRIVE_MUSIC_DESC, UI_MENU_OVERDRIVE_MUSIC_KEEP,
     UI_MENU_OPERATION_MODE, UI_MENU_OPERATION_MODE_DESC, UI_MENU_MODE_DOCKED, UI_MENU_MODE_HANDHELD,
     UI_MENU_DAY_NIGHT_GROUP, UI_MENU_DAY_LENGTH, UI_MENU_DAY_LENGTH_DESC, UI_MENU_DAY_ORIGINAL, UI_MENU_DAY_STOPPED, UI_MENU_DAY_STEP,
-    UI_MENU_NEEDS_GAME_200, UI_MENU_NEEDS_GAME_121, UI_MENU_DAY_NO_CLOCK,
+    UI_MENU_NEEDS_GAME_200, UI_MENU_DAY_NO_CLOCK,
     UI_MENU_DAWN_DUSK, UI_MENU_DAWN_DUSK_DESC, UI_MENU_DAWN_DUSK_SMOOTHED, UI_MENU_DAWN_DUSK_EXTENDED,
     UI_MENU_DARK_NIGHTS, UI_MENU_DARK_NIGHTS_DESC, UI_MENU_DARK_NIGHTS_DARKER, UI_MENU_DARK_NIGHTS_DARKEST,
     UI_MENU_BATTLE_GROUP, UI_MENU_BATTLE_RESULTS, UI_MENU_BATTLE_RESULTS_DESC, UI_MENU_BATTLE_RESULTS_STREAMLINED,
@@ -108,6 +117,11 @@ typedef enum {
     UI_MENU_RUMBLE_STRENGTH, UI_MENU_RUMBLE_STRENGTH_DESC,
     UI_MENU_RUMBLE_CURVE, UI_MENU_RUMBLE_CURVE_DESC,
     UI_MENU_RUMBLE_TRIGGERS, UI_MENU_RUMBLE_TRIGGERS_DESC,
+    UI_MENU_GLYPH_GROUP, UI_MENU_WALK_GROUP,   // group headings of the Controls tab
+    // the Controls tab's two devices (a pane on its first page, then the page's name): the name, what is on the page,
+    // and the description while the pane is selected
+    UI_MENU_PAD_GROUP, UI_MENU_PAD_ABOUT, UI_MENU_PAD_DESC, UI_MENU_KEYBOARD_GROUP, UI_MENU_KEYBOARD_ABOUT, UI_MENU_KEYBOARD_DESC,
+    UI_MENU_DEVICE_IN_USE,   // on the pane of the device used last
     UI_MENU_GLYPH_STYLE, UI_MENU_GLYPH_STYLE_DESC, UI_MENU_GLYPH_UNSUPPORTED, UI_MENU_GLYPH_APPEARANCE, UI_MENU_GLYPH_APPEARANCE_DESC,
     UI_MENU_GLYPH_AUTOMATIC, UI_MENU_GLYPH_STEAM, UI_MENU_GLYPH_KEYBOARD,   // Controls: the button icon type list
     UI_MENU_GLYPH_COLORED, UI_MENU_GLYPH_STANDARD,                           // Controls: the button appearance list
@@ -120,36 +134,41 @@ typedef enum {
     UI_MENU_STICK_DEAD_L, UI_MENU_STICK_DEAD_L_DESC, UI_MENU_STICK_DEAD_R, UI_MENU_STICK_DEAD_R_DESC,
     UI_MENU_STICK_SHAPE, UI_MENU_STICK_SHAPE_DESC, UI_MENU_STICK_SHAPE_AXIS, UI_MENU_STICK_SHAPE_ROUND,
     UI_MENU_STICK_CALIBRATE, UI_MENU_STICK_CALIBRATE_DESC, UI_MENU_STICK_CALIBRATING, UI_MENU_STICK_CALIBRATED,
-    UI_MENU_STICK_MOVED, UI_MENU_STICK_NO_PAD, UI_MENU_STICK_CLEAR, UI_MENU_STICK_CLEAR_DESC, UI_MENU_STICK_LEGEND,
+    UI_MENU_STICK_MOVED, UI_MENU_STICK_NO_PAD, UI_MENU_STICK_CLEAR, UI_MENU_STICK_CLEAR_DESC, UI_MENU_STICK_CLEAR_NONE,
+    UI_MENU_STICK_LEGEND,
 
     // Controls tab: the remapping rows (ui/binds_page.cpp)
     UI_BINDS_HELP, UI_BINDS_COL_KEY1, UI_BINDS_COL_KEY2, UI_BINDS_COL_PAD,
-    UI_BINDS_GROUP_BUTTONS, UI_BINDS_GROUP_MOVE, UI_BINDS_GROUP_CAMERA,
+    UI_BINDS_GROUP_BUTTONS, UI_BINDS_GROUP_MOVE, UI_BINDS_GROUP_CAMERA, UI_BINDS_GROUP_OTHER,
     UI_BINDS_PRESS_KEY,       // "Press a key or mouse button for %s"
     UI_BINDS_PRESS_PAD,       // "Press a controller button for %s"
     UI_BINDS_CANCEL_HINT,     // "Esc cancels, or wait %d s"
     UI_BINDS_TAKEN,           // "%s was taken from %s": the key, the action that lost it
+    UI_BINDS_NEEDED,          // "This menu needs %s, ...": the controller button that stays where it is
     UI_BINDS_SWAPPED,         // "%s swapped with %s": the two actions
-    UI_BINDS_RESET, UI_BINDS_RESET_DESC,
-    // the actions, in action order (input_map.h B_A .. B_SR_DOWN)
+    UI_BINDS_RESET_KEYS, UI_BINDS_RESET_KEYS_DESC, UI_BINDS_RESET_PAD, UI_BINDS_RESET_PAD_DESC,
+    UI_BINDS_RESET_SURE, UI_BINDS_NO_PAD,
+    UI_BINDS_GROUP_PAD, UI_BINDS_HELP_PAD,   // %s: the controller button that clears a cell
+    // the actions, in action order (input_map.h B_A .. B_SCREENSHOT)
     UI_BIND_A, UI_BIND_B, UI_BIND_X, UI_BIND_Y, UI_BIND_LCLICK, UI_BIND_RCLICK, UI_BIND_L, UI_BIND_R, UI_BIND_ZL,
     UI_BIND_ZR, UI_BIND_PLUS, UI_BIND_MINUS, UI_BIND_LEFT, UI_BIND_UP, UI_BIND_RIGHT, UI_BIND_DOWN,
     UI_BIND_LSTICK_LEFT, UI_BIND_LSTICK_UP, UI_BIND_LSTICK_RIGHT, UI_BIND_LSTICK_DOWN,
     UI_BIND_RSTICK_LEFT, UI_BIND_RSTICK_UP, UI_BIND_RSTICK_RIGHT, UI_BIND_RSTICK_DOWN,
+    UI_BIND_SCREENSHOT,
     // what an action does in the world, in action order up to Minus
     UI_BIND_DESC_A, UI_BIND_DESC_B, UI_BIND_DESC_X, UI_BIND_DESC_Y, UI_BIND_DESC_LCLICK, UI_BIND_DESC_RCLICK,
     UI_BIND_DESC_L, UI_BIND_DESC_R, UI_BIND_DESC_ZL, UI_BIND_DESC_ZR, UI_BIND_DESC_PLUS, UI_BIND_DESC_MINUS,
-    UI_BIND_DESC_DPAD, UI_BIND_DESC_MOVE, UI_BIND_DESC_CAMERA,
+    UI_BIND_DESC_DPAD, UI_BIND_DESC_MOVE, UI_BIND_DESC_CAMERA, UI_BIND_DESC_SCREENSHOT,
     // key names, in key id order KEY_SPACE .. KEY_PAGEDOWN (letters, digits, F keys and punctuation show as themselves)
     UI_KEY_SPACE, UI_KEY_TAB, UI_KEY_LSHIFT, UI_KEY_LCTRL, UI_KEY_UP, UI_KEY_DOWN, UI_KEY_LEFT, UI_KEY_RIGHT,
     UI_KEY_MOUSE_L, UI_KEY_MOUSE_R, UI_KEY_MOUSE_M, UI_KEY_MOUSE_X1, UI_KEY_MOUSE_X2,
     UI_KEY_ENTER, UI_KEY_BACKSPACE, UI_KEY_RSHIFT, UI_KEY_RCTRL, UI_KEY_LALT, UI_KEY_CAPSLOCK, UI_KEY_INSERT,
     UI_KEY_DELETE, UI_KEY_HOME, UI_KEY_END, UI_KEY_PAGEUP, UI_KEY_PAGEDOWN,
     UI_KEY_NUM_FMT,           // "Num %s": a numpad key
-    // gamepad buttons, in pad id order PAD_SOUTH .. PAD_ZR, then the PlayStation face labels
+    // gamepad buttons, in pad id order PAD_SOUTH .. PAD_TOUCHPAD, then the PlayStation face labels
     UI_PAD_SOUTH, UI_PAD_EAST, UI_PAD_WEST, UI_PAD_NORTH, UI_PAD_LSTICK, UI_PAD_RSTICK, UI_PAD_L, UI_PAD_R,
     UI_PAD_START, UI_PAD_BACK, UI_PAD_DPAD_LEFT, UI_PAD_DPAD_UP, UI_PAD_DPAD_RIGHT, UI_PAD_DPAD_DOWN, UI_PAD_ZL,
-    UI_PAD_ZR,
+    UI_PAD_ZR, UI_PAD_SHARE, UI_PAD_PADDLE_R1, UI_PAD_PADDLE_L1, UI_PAD_PADDLE_R2, UI_PAD_PADDLE_L2, UI_PAD_TOUCHPAD,
     UI_PAD_CROSS, UI_PAD_CIRCLE, UI_PAD_SQUARE, UI_PAD_TRIANGLE,
 
     // Game tab, Language group: its heading, then the menu's own language (the game and voice language ids are above)
@@ -158,7 +177,7 @@ typedef enum {
 
     // Language names, each in its own language and the same in every row (game language and menu language lists)
     UI_MENU_LANGNAME_EN, UI_MENU_LANGNAME_JA, UI_MENU_LANGNAME_FR, UI_MENU_LANGNAME_DE, UI_MENU_LANGNAME_IT,
-    UI_MENU_LANGNAME_ES, UI_MENU_LANGNAME_NL, UI_MENU_LANGNAME_PT, UI_MENU_LANGNAME_RU, UI_MENU_LANGNAME_ZH_HANS,
+    UI_MENU_LANGNAME_ES, UI_MENU_LANGNAME_NL, UI_MENU_LANGNAME_PT, UI_MENU_LANGNAME_ZH_HANS,
     UI_MENU_LANGNAME_ZH_HANT, UI_MENU_LANGNAME_KO,
 
     // Advanced
@@ -188,12 +207,10 @@ typedef enum {
     UI_MENU_SHADER_CLEAR, UI_MENU_SHADER_CLEAR_DESC, UI_MENU_SHADER_CLEAR_PENDING, UI_MENU_SHADER_CLEAR_CONFIRM,
     UI_MENU_SHADER_CLEAR_YES,
     UI_MENU_GPL, UI_MENU_GPL_DESC,
-    UI_MENU_ASTC, UI_MENU_ASTC_DESC, UI_MENU_ASTC_AUTO, UI_MENU_ASTC_GPU, UI_MENU_ASTC_NATIVE, UI_MENU_ASTC_CPU,
     UI_MENU_MEMORY, UI_MENU_MEMORY_DESC, UI_MENU_MEMORY_AUTO, UI_MENU_MEMORY_IMPORT, UI_MENU_MEMORY_MIRROR,
     UI_MENU_MEMORY_VERIFY,
     UI_MENU_TEX_VRAM_PRESSURE, UI_MENU_TEX_VRAM_PRESSURE_DESC,
     UI_MENU_TEX_ALIAS, UI_MENU_TEX_ALIAS_DESC,
-    UI_MENU_LOD_GUARD, UI_MENU_LOD_GUARD_DESC,
     UI_MENU_FIX_C0, UI_MENU_FIX_C0_DESC,
     UI_MENU_FIX_ZERO, UI_MENU_FIX_ZERO_DESC,
     UI_MENU_BIND_SKIP, UI_MENU_BIND_SKIP_DESC,
@@ -221,6 +238,7 @@ typedef enum {
     UI_MENU_BUG_REPORT_BUSY,  // beside the button while the zip is written
     UI_MENU_BUG_REPORT_DONE,  // "Saved to %s": the zip's path, under the button after it was written
     UI_MENU_BUG_REPORT_SAVE, UI_MENU_BUG_REPORT_SAVE_DESC,   // the opt-in row: the save goes into the zip too
+    UI_MENU_SHOT_SAVED, UI_MENU_SHOT_FAILED,   // the F12 note: "%s" the file's name
     UI_MENU_RESET, UI_MENU_RESET_DESC, UI_MENU_RESET_CONFIRM, UI_MENU_RESET_YES, UI_MENU_RESET_NO,
 
     // Performance overlay
@@ -261,6 +279,14 @@ typedef enum {
     UI_MODS_EMPTY, UI_MODS_LUA, UI_MODS_NO_LUA, UI_MODS_STATE_PARTS, UI_MODS_HIDDEN,
     // A mod's settings page (docs/mod-settings.md)
     UI_MODS_SETTINGS, UI_MODS_SETTINGS_OFF, UI_MODS_SETTINGS_NEXT_START, UI_MODS_SETTINGS_CHANGED, UI_MODS_SETTINGS_REFUSED,
+    // a page's note about its stored settings (runtime/mod_settings.h, MOD_NOTE_*)
+    UI_MODS_SETTINGS_SAVED,
+    UI_MODS_SETTINGS_SAVED_COPY,   // saved, and the file as it was kept beside it (%s: its name)
+    UI_MODS_SETTINGS_SAVE_FAILED,
+    UI_MODS_SETTINGS_NO_PLACE,     // no settings folder: the values last until the game closes
+    UI_MODS_SETTINGS_UNFIT,        // stored values the page no longer allows (%d: how many)
+    UI_MODS_SETTINGS_UNREADABLE,   // the file can't be read
+    UI_MODS_SETTINGS_REJECTED,     // the file is no settings file this build understands
     // Credits (credits.h): the line under a setting's description (ui/option_rows.cpp) and the Credits tab
     UI_MENU_TAB_CREDITS,
     UI_CREDIT_ADDED,          // "Added by %s": the row's credit (the names)
@@ -298,6 +324,11 @@ typedef enum {
     UI_NATIVE_JOIN_CODE_PROMPT,
     // The in-squad details screen's timer label when the add-on sends none (it must fit the label's 13 bytes)
     UI_NATIVE_IN_SQUAD_LABEL,
+    // The co-op add-on's words on the game's squad screens (runtime/coop_addon.c), in the game's language: the failure
+    // window's text, the two toasts, the details screen's label and its field's text for a copied passcode. Each must
+    // fit the row it borrows in that language (runtime/message_text.h; tests/native_ui/message_text_test.c checks it).
+    UI_COOP_SQUAD_FULL, UI_COOP_REMOVED, UI_COOP_ENDED, UI_COOP_PLAYERS, UI_COOP_COPIED, UI_COOP_RESTARTING,
+    UI_COOP_YOURS,
     UI_MENU_UI_FIT, UI_MENU_UI_FIT_DESC,
     // In-game updates (runtime/ui/update_ui.cpp). Menu text: the title strip's version plate, the update window, the
     // Game tab's row.
@@ -364,7 +395,7 @@ typedef enum {
 
 // UTF-8 text for id in the language of ov_language(); English when the catalog has no row for that language.
 const char *ui_text(UiTextId id);
-// The same for an explicit catalog language ("en", "ja", "fr", "de", "it", "es", "nl", "pt", "ru", "zh-Hans",
+// The same for an explicit catalog language ("en", "ja", "fr", "de", "it", "es", "nl", "pt", "zh-Hans",
 // "zh-Hant", "ko"); an empty entry gives the English text.
 const char *ui_text_in(const char *lang, UiTextId id);
 // 1 when the row of lang has its own text for id (no fallback to English), for the probe.

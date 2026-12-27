@@ -45,6 +45,7 @@ class ModState(unittest.TestCase):
                         f'-I{rt / "platform"}', str(ROOT / 'tests/mod_state_check.c'), str(rt / 'collect_box.c'),
                         # "@setting:" options read the mod's settings page (runtime/mod_data_pages.c)
                         str(rt / 'mod_data_pages.c'), str(rt / 'mod_page.c'), str(rt / 'mod_settings.c'),
+                        str(rt / 'mod_was.c'), str(rt / 'folder_json.c'),
                         str(rt / f'platform/{plat}.c'), str(rt / 'platform/common.c'), *libs, '-o', str(cls.exe)],
                        check=True)
 
@@ -455,6 +456,63 @@ class ModState(unittest.TestCase):
         self.assertEqual(self.state()['save_time'], 1800)
         self.assertEqual(sum('the mod state follows' in line for line in out), 2)
 
+    def test_a_fast_travel_is_the_same_play_and_a_load_is_not(self):
+        # the rules of mods run on while the state waits to follow a save time the game moved itself, not over a title
+        self.run_script(f'set 1 {FLAG} 7', *self.save())
+        out = self.run_script(*self.load(), 'play', 'time 1500', 'play', 'present 5', 'play', 'present 600', 'play',
+                              'title', 'time 2000', 'present 5', 'play', 'world', 'play', 'present 5', 'play',
+                              'present 600', 'play')
+        self.assertEqual(self.answers(out, 'play'), [['1', '1'], ['0', '1'], ['0', '1'], ['1', '1'], ['0', '0'],
+                                                     ['0', '0'], ['0', '0'], ['1', '1']])
+
+    def test_another_save_picked_at_the_title_is_not_the_same_play(self):
+        # after a fresh start the newest save's state is held for the world about to load; the save picked instead has no
+        # state file. Its time comes with title updates after it, or right before the world.
+        self.run_script(f'set 1 {FLAG} 7', *self.save())
+        for wait in (['present 5'], []):
+            out = self.run_script(*self.start(), 'time 500', *wait, 'world', 'play', 'present 5', 'play', 'present 600',
+                                  'play')
+            self.assertEqual(self.answers(out, 'play'), [['0', '0'], ['0', '0'], ['1', '1']], wait)
+
+    def test_a_save_time_moved_by_a_save_is_the_same_play(self):
+        self.run_script(f'set 1 {FLAG} 7', *self.save())
+        out = self.run_script(*self.load(), 'time 1500', 'busy 1', 'present 5', 'play', 'busy 0', 'written gamedata01',
+                              'commit', 'present 5', 'play')
+        self.assertEqual(self.answers(out, 'play'), [['0', '1'], ['1', '1']])
+
+    def test_a_menu_load_is_not_the_same_play_before_its_state_is_applied(self):
+        # The game data can hold the loaded save while the last world is still up. The game watch looks at it before the
+        # mod state does that present, and the other save's play statistics are no fast travel.
+        self.run_script(f'set 1 {FLAG} 5', *self.save('gamedata02', 2000))
+        self.run_script(f'set 1 {FLAG} 7', *self.save('gamedata01', 1000))
+        # A save with a state file is ready one present later, the screen still up: save.loaded fires then. One with none
+        # is once the request has ended.
+        for slot, time, applied in (('gamedata02', 2000, '1'), ('gamedata03', 5000, '0')):
+            out = self.run_script(*self.load(), 'loadscreen 1', *self.reads(slot), f'time {time}', 'play', 'present 1',
+                                  'play', 'menuload', 'loadscreen 0', 'present 10', 'world', 'present 300', 'play',
+                                  'time 5500', 'play')
+            self.assertEqual([same for _, same in self.answers(out, 'play')], ['0', applied, '1', '1'], slot)
+
+    def test_a_menu_load_whose_save_time_comes_after_the_world_is_not_the_same_play(self):
+        self.run_script(f'set 1 {FLAG} 5', *self.save('gamedata02', 2000))
+        self.run_script(f'set 1 {FLAG} 7', *self.save('gamedata01', 1000))
+        out = self.run_script(*self.load(), 'loadscreen 1', *self.reads('gamedata02'), 'menuload', 'loadscreen 0',
+                              'present 10', 'world', 'present 10', 'time 2000', 'play', 'present 1', 'play')
+        self.assertEqual(self.answers(out, 'play'), [['0', '0'], ['1', '1']])
+
+    def test_a_fast_travel_after_a_cancelled_menu_load_is_the_same_play(self):
+        self.run_script(f'set 1 {FLAG} 5', *self.save('gamedata02', 2000))
+        self.run_script(f'set 1 {FLAG} 7', *self.save('gamedata01', 1000))
+        out = self.run_script(*self.load(), 'loadscreen 1', *self.reads('gamedata02'), 'loadscreen 0', 'present 5',
+                              'time 1500', 'play')
+        self.assertEqual(self.answers(out, 'play'), [['0', '1']])
+
+    @staticmethod
+    def reads(slot):
+        # the in-game Load screen reads every slot to list them, then the chosen one again
+        return [f'read {s}' for s in ('gamedataa', 'gamedata01', 'gamedata02', 'gamedata03')] + \
+            ['present 30', f'read {slot}', 'present 5']
+
     def start(self, slot='gamedata01', time=1000):
         # at start-up the game puts the newest save's data in place by itself, before it reads the title's files
         return ['fresh', 'present 5', f'read {slot}', 'present 5', f'time {time}', 'present 5', 'title', 'present 30',
@@ -718,7 +776,11 @@ class ModState(unittest.TestCase):
                               f'get 1 {FLAG + 10}', 'cap globe 1', 'present 30', f'get 1 {FLAG + 10}')
         self.assertEqual(self.answers(out, 'get'), [['1', '2'], ['1', '0'], ['1', '2']])
 
-    # ---- what XCX Setup's Mods window reads (installer/mods.py)
+    # ---- what XCX Setup's Mods tab reads (installer/mods.py)
+
+    def test_ready_once_published(self):
+        out = self.run_script('ready', 'cap wasm-mods 1', 'ready', 'publish', 'ready')
+        self.assertEqual(self.answers(out, 'ready'), [['0'], ['0'], ['1']])
 
     def test_the_capabilities_are_written_for_setup_once_published(self):
         caps = self.mods / 'capabilities.txt'

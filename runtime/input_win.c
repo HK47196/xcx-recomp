@@ -76,6 +76,22 @@ static int key_vk(int key) {
     return 0;
 }
 
+int input_key_of_msg(uintptr_t wparam, intptr_t lparam) {
+    UINT vk = (UINT)wparam;
+    const UINT scan = (UINT)(lparam >> 16) & 0xff, extended = lparam & (1 << 24) ? 0xe000 : 0;
+    if (vk == VK_SHIFT) vk = MapVirtualKeyW(scan, MAPVK_VSC_TO_VK_EX);   // left or right
+    if (vk == VK_PROCESSKEY) {   // an input method took the key; its place on the keyboard still names it
+        static const uint8_t numpad[13] = {VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, VK_SUBTRACT, VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6,
+                                           VK_ADD, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD0, VK_DECIMAL};
+        vk = !extended && scan >= 0x47 && scan <= 0x53 ? numpad[scan - 0x47] : MapVirtualKeyW(scan | extended, MAPVK_VSC_TO_VK_EX);
+    }
+    if (vk == VK_CONTROL) vk = lparam & (1 << 24) ? VK_RCONTROL : VK_LCONTROL;
+    if (vk == VK_MENU) vk = lparam & (1 << 24) ? VK_RMENU : VK_LMENU;
+    for (int k = KEY_NONE + 1; k < KEY_COUNT; k++)
+        if ((UINT)key_vk(k) == vk) return k;
+    return KEY_NONE;
+}
+
 uint32_t input_key_char(int key) {
     if (key < KEY_MINUS || key > KEY_GRAVE) return 0;
     return MapVirtualKeyW((UINT)key_vk(key), MAPVK_VK_TO_CHAR) & 0x7fffffffu;   // the top bit marks a dead key
@@ -121,6 +137,8 @@ static void cursor_update(HWND h) {
         InterlockedExchange(&cur_captured, 0);
     }
     ReleaseSRWLockExclusive(&cur_lock);
+    // split screen: a half played on a controller does not stay in front of the keyboard player's
+    if (h && input_keys_off() && !menu_is_open() && GetForegroundWindow() == h) gfx_window_give_focus();
 }
 
 int input_cursor_released(void) { return (cur_rel & CUR_REL) != 0; }
@@ -223,6 +241,8 @@ void ikb_mouse_take(int32_t *dx, int32_t *dy) {
 void ikb_cursor_update(void) { cursor_update(gfx_window_handle()); }
 
 void ikb_menu_closed(void) { cur_rel_update(rel_menu_closed); }
+
+void ikb_cursor_claim(void) { cur_rel_update(rel_clear); }
 
 void ikb_intent_mouse_take(int32_t *dx, int32_t *dy) {
     *dx = InterlockedExchange(&intent_dx, 0); *dy = InterlockedExchange(&intent_dy, 0);

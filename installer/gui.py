@@ -2,10 +2,10 @@
 
 A front end over the CLI (docs/installer.md): it collects the game files, the keys file path, the game language and the
 install folder, runs `python -m installer ...` as a subprocess and shows its JSON events. Decisions live in guilogic.py;
-this file only draws. The window text is in installer/text/<en|ru>.json under "ui.*" and "launcher.*" ids.
+this file only puts installer/widgets.py's controls on the pages. The window text is in installer/text/en.json under "ui.*" and "launcher.*" ids.
 
-    --selftest [--shots DIR]   build every screen in both languages and close by itself (PNG per screen with --shots)
-    --lang en|ru               window language (default: the Windows display language)
+    --selftest [--shots DIR]   build every screen and close by itself (PNG per screen with --shots)
+    --lang LANG                accepted for older shortcuts; the window is in English
     --dest DIR                 the install folder to show (default: the one Setup finds, installer/play.py)
     --play                     start the game when this release built it in that folder, without a window; else open
                                the window there and start the game once the setup has finished
@@ -13,16 +13,20 @@ this file only draws. The window text is in installer/text/<en|ru>.json under "u
 
 On start, a finished build of this release in --dest, the remembered install folder (installer/recent.py) or
 beside Setup (installer/play.py find) opens the Play screen: Play starts
-the game, hides the window and waits for the game; Update / reinstall opens the form for that folder.
+the game, hides the window and waits for the game; Update / Reinstall opens the form for that folder.
+
+The tabs are the screens: Setup (form), Build (run, and finish once it ended), Mods (gui_mods.py) and Play.
 """
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
+import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog
 
 try:
     from PIL import ImageGrab   # only the screenshots of --selftest --shots need it; the release has no PIL
@@ -32,19 +36,28 @@ except ImportError:
 from . import ini
 from . import play as plays
 from . import theme
+from . import widgets as ui
 from .events import GAME_EXE
-from .gui_mods import ModsWindow
+from .gui_mods import ModsPage
 from . import layout as layouts
 from . import recent
 from .shaders import CHOICES as SHADER_CHOICES   # the shader box's entries, in order
-from .guilogic import (DONE, FAILED, PENDING, RUNNING, SKIPPED, UI_LANGUAGES, Catalog, Form, Model, Process,
-                       amount, default_game_language, describe_event, has_shaders, parse_line, time_left,
+from .guilogic import (DONE, FAILED, PENDING, RUNNING, SKIPPED, STEP_ORDER, Catalog, Form, Model, Process,
+                       amount, default_game_language, describe_event, has_shaders, parse_line, skip_text, time_left,
                        windows_ui_language)
 
 POLL_MS = 100
-GLYPH = {PENDING: '\u25cb', RUNNING: '\u25b6', DONE: '\u2714', SKIPPED: '\u2013', FAILED: '\u2716'}
-COLOR = {PENDING: theme.DIM, RUNNING: theme.RUN, DONE: theme.OK, SKIPPED: theme.DIM, FAILED: theme.ERROR}
-PAD = 14
+KILL_AFTER = 10   # seconds a canceled run gets to clean up before closing the window again ends it by force
+TONE = {PENDING: theme.DISABLED, RUNNING: theme.TEXT, DONE: theme.GOOD, SKIPPED: theme.DIM, FAILED: theme.CAUTION}
+WIDTH, LINES = 1720, 900          # the window's smallest size in units (installer/theme.py)
+TABS = ('form', 'run', 'mods', 'play')
+FILES = ('base', 'update', 'dlc', 'keys', 'dest')
+
+
+def prepare_tk(layout):
+    """What has to happen before the first window: real pixels, and the F1 menu's font."""
+    theme.dpi_aware()
+    theme.load_font(layout.runtime / 'ui' / 'fonts' / 'Roboto-Medium.ttf')
 
 
 def fix_tcl_paths():
@@ -56,6 +69,18 @@ def fix_tcl_paths():
                 os.environ[var] = str(tcl / lib)
 
 
+def free_space(folder):
+    """Free bytes on the disk folder is or will be on, or None."""
+    if not folder or not os.path.isabs(folder):
+        return None
+    for p in (Path(folder), *Path(folder).parents):
+        try:
+            return shutil.disk_usage(p).free
+        except (OSError, ValueError):
+            continue
+    return None
+
+
 class App:
     def __init__(self, root, ui_lang, layout, run_args=None, remember=True, game_args=(), dest=None, auto_play=False):
         self.root, self.layout = root, layout
@@ -63,12 +88,10 @@ class App:
         self.cat = Catalog(ui_lang)
         self.model = Model()
         self.process = None
-        self.closing = False
+        self.closing = None              # when the player closed the window during a run, which is canceled first
         self.run_args = run_args or {}   # extra options: temp and verify for tests, mods_index (--mods-index)
-        self.log_entries = []            # events and raw lines of the run, rendered by render_log
-        self.bound = []                  # (widget, option, id, params) retranslated on a language switch
+        self.bound = []                  # (widget, option, id, params) of each fixed text (bind_text, rename)
         self.vars = {n: tk.StringVar() for n in ('base', 'update', 'dlc', 'keys', 'dest')}
-        self.vars['lang'] = tk.StringVar()
         self.lang_code = default_game_language(ui_lang)
         self.screen = None
         self.fitted = None               # the (width, height) fit last gave the window
@@ -86,38 +109,53 @@ class App:
             self.icon = tk.PhotoImage(file=str(png))
             root.iconphoto(True, self.icon)
         root.protocol('WM_DELETE_WINDOW', self.on_close)
-        self.ui_font = 'Segoe UI' if os.name == 'nt' else 'DejaVu Sans'
-        style = theme.apply(root, self.ui_font)
-        style.configure('Title.TLabel', font=(self.ui_font, 15, 'bold'), foreground=theme.CYAN)
-        style.configure('Notice.TLabel', background=theme.NOTICE_BG, foreground=theme.NOTICE_FG, padding=8)
-        style.configure('Err.TLabel', foreground=theme.ERROR)
-        style.configure('Version.TLabel', foreground=theme.DIM)
+        self.look = theme.Look(root, LINES)
+        root.configure(background=theme.BODY)
         theme.dark_title_bar(root)
+        self.desk = ui.Desk(root, self.look, self.marked)
+        self.mods = None                 # the Mods page, made when it is first opened for a folder
+        self.dots = 0
+        p = self.look.px
 
-        top = ttk.Frame(root, padding=(PAD, PAD, PAD, 0))
-        top.pack(fill='x')
-        self.title = self.label(top, 'ui.title', style='Title.TLabel')
-        self.title.pack(side='left')
-        version = ttk.Label(top, style='Version.TLabel')
-        self.bind_text(version, 'text', 'ui.version', version=layout.release)
-        version.pack(side='left', padx=(10, 0), pady=(6, 0))
-        sw = ttk.Frame(top)
-        sw.pack(side='right')
-        self.ui_var = tk.StringVar(value=self.cat.lang)
-        for code in UI_LANGUAGES:
-            ttk.Radiobutton(sw, text=code.upper(), value=code, variable=self.ui_var, style='Toolbutton',
-                            command=self.switch_language).pack(side='left', padx=1)
-        self.body = ttk.Frame(root, padding=PAD)
-        self.body.pack(fill='both', expand=True)
-        self.frames = {'form': self.build_form(), 'run': self.build_run(), 'finish': self.build_finish(),
-                       'play': self.build_play()}
-        self.vars['lang'].set(self.lang_label(self.lang_code))
+        # behind every page, so the glass style's backdrop also shows between them
+        ui.Box(root, self.desk).place(relwidth=1, relheight=1)
+        self.title = ui.Title(root, self.desk)
+        self.title.pack(fill='x')
+        self.bind_text(self.title, 'text', 'ui.title')
+        self.bind_text(self.title, 'version', 'ui.version', version=layout.release)
+
+        band = ui.Box(root, self.desk, theme.BAND)
+        band.pack(fill='x', padx=p(28), pady=(p(20), 0))
+        self.tabs = {}
+        for i, (name, id) in enumerate(zip(TABS, ('ui.tab_setup', 'ui.tab_build', 'ui.mods', 'ui.tab_play'))):
+            t = self.tabs[name] = ui.Tab(band, self.desk, lambda n=name: self.open_tab(n),
+                                         self.need_install if name == 'mods' else None)
+            self.bind_text(t, 'text', id)
+            t.grid(row=0, column=i, sticky='ew')
+            band.columnconfigure(i, weight=1, uniform='tab')
+        self.foot = ui.Box(root, self.desk)
+        self.foot.pack(side='bottom', fill='x', padx=p(28), pady=(0, p(16)))
+        ui.Line(self.foot, self.desk).pack(fill='x', pady=(0, p(12)))
+        for keys, id in ((('up', 'down'), 'ui.key_move'), (('left', 'right'), 'ui.key_change'),
+                         (('Enter',), 'ui.key_select')):
+            h = ui.Hint(self.foot, self.desk, keys)
+            self.bind_text(h, 'text', id)
+            h.pack(side='left', padx=(0, p(24)))
+        self.bars = {}                   # the footer's buttons, by screen
+        self.body = ui.Box(root, self.desk)
+        self.body.pack(fill='both', expand=True, padx=p(28), pady=(p(10), p(12)))
+        self.frames = {'form': self.build_form(), 'run': self.build_run(), 'play': self.build_play()}
+        self.frames['finish'] = self.frames['run']
+        self.bars['finish'] = self.build_finish_bar()
+        self.show_words()
         self.vars['dest'].trace_add('write', lambda *_: self.fill_from_folder())
         self.vars['dest'].trace_add('write', lambda *_: self.refresh_form())
-        self.vars['base'].trace_add('write', lambda *_: self.refresh_form())
+        for name in ('base', 'update', 'dlc', 'keys'):
+            self.vars[name].trace_add('write', lambda *_: self.refresh_form())
         # The remembered install (installer/recent.py) fills the form, and a finished build of this release in it, in
         # --dest or beside Setup (installer/play.py find) opens the Play screen instead
         last = recent.load_bounded() if remember else {}
+        self.set_style(recent.read().get('style') if remember else None)
         for name in recent.SOURCES:
             if name in last:
                 self.vars[name].set(last[name])
@@ -135,242 +173,298 @@ class App:
 
     def bind_text(self, widget, option, id, **params):
         self.bound.append((widget, option, id, params))
-        widget.configure(**{option: self.cat(id, **params)})
-
-    def label(self, parent, id, **kw):
-        w = ttk.Label(parent, **kw)
-        self.bind_text(w, 'text', id)
-        return w
+        widget.set(**{option: self.cat(id, **params)})
 
     def button(self, parent, id, command, **kw):
-        w = ttk.Button(parent, command=command, **kw)
+        w = ui.Button(parent, self.desk, '', command, **kw)
         self.bind_text(w, 'text', id)
         return w
 
-    def retext(self):
-        self.root.title(self.cat('ui.title'))
-        for widget, option, id, params in self.bound:
-            widget.configure(**{option: self.cat(id, **params)})
-        self.fill_languages()
-        self.fill_shaders()
-        self.refresh_form()
-        self.refresh_run()
-        self.refresh_finish()
-        self.refresh_play()
-        self.render_log()
+    def group(self, parent, id):
+        w = ui.Group(parent, self.desk)
+        self.bind_text(w, 'text', id)
+        w.pack(fill='x')
+        return w
 
-    def switch_language(self):
-        self.cat.set_language(self.ui_var.get())
-        code = self.selected_lang()
-        self.retext()
-        self.vars['lang'].set(self.lang_label(code))
+    def row(self, parent, id, sub=None, buttons=()):
+        """A row with a second line and buttons, for things to open."""
+        w = ui.Row(parent, self.desk, tall=True)
+        self.bind_text(w, 'name', id)
+        if sub:
+            self.bind_text(w, 'sub', sub)
+        for text, command in buttons:
+            self.bind_text(w.button('', command), 'text', text)
+        w.pack(fill='x', pady=(0, self.look.px(5)))
+        return w
+
+    def set_style(self, style):
+        """One of theme.STYLES, else the first one. The player's pick is saved (pick_style), not what was only read."""
+        self.look.style = style if style in theme.STYLES else theme.STYLES[0]
+        self.desk.still()
+        self.desk.restyle(self.look.style)
+        self.style_row.set(key=self.look.style)
+        self.show_words()
         self.fit()
 
-    def lang_label(self, code):
-        return self.cat('lang.' + code)
+    def pick_style(self, style):
+        self.set_style(style)
+        if self.remember:
+            recent.save_style(self.look.style)
 
-    def fill_languages(self):
-        code = self.selected_lang()
-        self.lang_box.configure(values=[self.lang_label(c) for c in ini.PLAYABLE])
-        self.vars['lang'].set(self.lang_label(code))
+    def show_words(self):
+        """Keep room at the right of the title for the version label."""
+        right = self.look.px(48) + self.look.fonts['small'].measure(self.title.version)
+        self.title.set(side=right)
+
+    def fill_choices(self):
+        on_off = ((True, self.cat('ui.on')), (False, self.cat('ui.off')))
+        self.lang_row.set(values=tuple((c, self.cat('lang.' + c)) for c in ini.PLAYABLE))
+        self.shader_row.set(values=tuple((v, self.cat(f'ui.prepare_shaders_{v}')) for v in SHADER_CHOICES))
+        for r in (self.again_row, self.dlss_row, self.fsr4_row):
+            r.set(values=on_off)
+        self.style_row.set(values=tuple((v, self.cat('ui.style_' + v)) for v in theme.STYLES))
 
     def fill_shaders(self):
-        """The shader choices in the window language, the box showing prepare_var's. Rebuild is always there, so a
-        player knows it exists, but greyed out (and unticked) until the install folder has shaders, and with off."""
-        if not hasattr(self, 'shader_box'):
-            return
-        self.shader_box.configure(values=[self.cat(f'ui.prepare_shaders_{v}') for v in SHADER_CHOICES])
-        value = self.prepare_var.get()
-        self.shader_shown.set(self.cat(f'ui.prepare_shaders_{value}'))
-        if value != 'off' and has_shaders(self.vars['dest'].get()):
-            self.again_box.state(['!disabled'])
+        """Rebuild is always there, so a player knows it exists, but grey (and off) until the install folder has
+        shaders, and while they are not prepared at all."""
+        if self.shader_row.key != 'off' and has_shaders(self.vars['dest'].get()):
+            self.again_row.set(enabled=True)
         else:
-            self.again_var.set(False)
-            self.again_box.state(['disabled'])
+            self.again_row.set(key=False, enabled=False)
 
     def selected_lang(self):
-        """The game language code behind the combobox text (kept when it is not one of the labels)."""
-        shown = self.vars['lang'].get()
-        for code in ini.LANGUAGES:
-            for lang in UI_LANGUAGES:
-                if shown == Catalog(lang)('lang.' + code):
-                    return code
-        return self.lang_code
+        return self.lang_row.key
 
     # ---- screens --------------------------------------------------------------------------------------------------
 
     def show(self, name):
-        for f in self.frames.values():
+        self.desk.still()
+        for f in set(self.frames.values()):
             f.pack_forget()
+        for b in self.bars.values():
+            b.pack_forget()
         self.frames[name].pack(fill='both', expand=True)
+        self.bars[name].pack(side='right')
         self.screen = name
+        self.refresh_tabs()
         self.fit()
+        for part in self.frames[name].winfo_children():   # Tk can leave the columns of a page shown again unmapped
+            if part.winfo_manager() == 'grid':
+                part.grid()
+        self.desk.refresh()
+        start = self.first_control(name)
+        if start is not None:
+            self.desk.move_to(start)
+
+    def first_control(self, name):
+        """Where the cursor starts: what the player most likely does next."""
+        if name == 'form':
+            missing = self.problem_rows()
+            return missing[0].entry if missing else self.start_button
+        if name == 'finish':
+            return self.finish_play if self.finish_play.winfo_ismapped() else self.back_button
+        if name == 'mods':
+            return self.mods.first()
+        return self.cancel_button if name == 'run' else self.play_button
+
+    def refresh_tabs(self):
+        """Which tabs can be opened: only Build while the setup runs; Build once something ran; Mods and Play with a
+        game in the install folder."""
+        busy = self.process is not None
+        dest = self.vars['dest'].get().strip()
+        can = {'form': not busy, 'run': busy or self.model.result is not None,
+               'mods': not busy and bool(dest) and (Path(dest) / GAME_EXE).is_file(),
+               'play': not busy and bool(dest) and plays.playable(dest, self.layout.release)}
+        shown = 'run' if self.screen == 'finish' else self.screen
+        for name, tab in self.tabs.items():
+            tab.set(on=name == shown, enabled=can[name] or name == shown)
+
+    def open_tab(self, name):
+        if name == 'mods':
+            self.open_mods()
+        elif name == 'run':
+            self.show('run' if self.process else 'finish')
+        else:
+            if name == 'play':
+                self.refresh_play()
+            self.show(name)
+
+    def marked(self, widget):
+        """The control with the cursor changed: its help goes into the help pane."""
+        row = getattr(widget, 'row', None) or (widget.master if widget.in_row else widget)
+        id = getattr(row, 'help', None)
+        if id and self.screen == 'form':
+            self.form_error.set(text='')
+            self.help_text.set(text=self.cat(id))
+            self.help_id = id
+        if hasattr(row, 'on_pick'):
+            row.on_pick()
 
     def fit(self):
-        """Size the window to its largest screen (an unpacked frame still reports the size its children ask for), so
-        a screen or language switch neither cuts text nor moves the buttons. The window only grows: opening the log
-        makes it taller, and a size the user dragged it to stays. Every text change that can add lines calls it again,
-        or pack takes the missing height from the button bars."""
+        """Size the window to its largest screen (an unpacked page still reports the size its content asks for), so a
+        screen switch neither cuts text nor moves the buttons. The window only grows, and a size the user
+        dragged it to stays. Every text change that can add lines calls it again."""
         self.root.update_idletasks()
-        sizes = [(f.winfo_reqwidth(), f.winfo_reqheight()) for f in self.frames.values()]
-        chrome = self.root.winfo_reqheight() - self.body.winfo_reqheight()   # the title row above the body
-        w = max(self.root.winfo_reqwidth(), max(s[0] for s in sizes) + 2 * PAD)
-        h = chrome + max(s[1] for s in sizes) + 2 * PAD
+        chrome = self.root.winfo_reqheight() - self.body.winfo_reqheight()
+        need = max(f.winfo_reqheight() for f in self.frames.values())
+        w = min(self.look.px(WIDTH), self.root.winfo_screenwidth())
+        h = min(max(self.look.px(LINES), chrome + need), self.root.winfo_screenheight() - 60)
         if (w, h) == self.fitted:   # refresh_run calls it on every poll: leave the window alone while nothing grew
             return
         self.fitted = (w, h)
         self.root.minsize(w, h)
         self.root.geometry(f'{max(w, self.root.winfo_width())}x{max(h, self.root.winfo_height())}')
 
-    def notice(self, parent):
-        w = ttk.Label(parent, style='Notice.TLabel', wraplength=620, justify='left')
-        self.bind_text(w, 'text', 'ui.notice')
-        return w
+    def columns(self, page, left=115, right=100):
+        """Two panels side by side that share the page's width."""
+        p = self.look.px
+        a, b = ui.Panel(page, self.desk), ui.Panel(page, self.desk)
+        a.grid(row=0, column=0, sticky='nsew', padx=(0, p(11)))
+        b.grid(row=0, column=1, sticky='nsew', padx=(p(11), 0))
+        page.rowconfigure(0, weight=1)
+        page.columnconfigure(0, weight=left, uniform='c')
+        page.columnconfigure(1, weight=right, uniform='c')
+        return a.inner, b.inner
 
     def build_form(self):
-        f = ttk.Frame(self.body)
-        bar = ttk.Frame(f)   # packed first so pack shrinks the text above it, never the buttons
-        bar.pack(side='bottom', fill='x', pady=(12, 0))
+        f = ui.Box(self.body, self.desk)
+        p, gap = self.look.px, (0, self.look.px(5))
+        left, right = self.columns(f)
+        bar = self.bars['form'] = ui.Box(self.foot, self.desk)
         self.start_button = self.button(bar, 'ui.start', self.start)
         self.start_button.pack(side='right')
-        self.button(bar, 'ui.mods', self.open_mods).pack(side='left')
-        self.form_intro = self.label(f, 'ui.intro', wraplength=620, justify='left')
-        self.form_intro.pack(anchor='w', pady=(0, 8))
-        self.notice(f).pack(fill='x', pady=(0, 10))
-        grid = ttk.Frame(f)
-        grid.pack(fill='x')
-        grid.columnconfigure(1, weight=1)
-        rows = (('base', 'ui.base', 'ui.pick_game'), ('update', 'ui.update', 'ui.pick_update'),
-                ('dlc', 'ui.dlc', 'ui.pick_dlc'), ('keys', 'ui.keys', 'ui.pick_keys'))
+
+        self.group(left, 'ui.files')
         self.form_rows = {}
-        for i, (name, label_id, pick_id) in enumerate(rows):
-            lab = self.label(grid, label_id)
-            lab.grid(row=i, column=0, sticky='w', pady=4, padx=(0, 10))
-            ttk.Entry(grid, textvariable=self.vars[name]).grid(row=i, column=1, sticky='ew', pady=4)
-            b = self.button(grid, 'ui.browse', lambda n=name, p=pick_id: self.pick_file(n, p))
-            b.grid(row=i, column=2, padx=(8, 0))
+        for name in FILES:
+            r = self.form_rows[name] = ui.FileRow(left, self.desk, self.vars[name],
+                                                  'ui.keys_private' if name == 'keys' else f'ui.{name}_help')
+            self.bind_text(r, 'name', 'ui.' + name)
+            self.bind_text(r, 'hint', 'ui.hint_' + name)
+            pick = self.pick_dest if name == 'dest' else lambda n=name: self.pick_file(n)
+            self.bind_text(r.button('', pick), 'text', 'ui.browse')
             if name == 'base':   # an extracted game folder instead of the base game file (issue #175)
-                self.button(grid, 'ui.browse_folder', self.pick_game_folder).grid(row=i, column=3, padx=(4, 0))
-            self.form_rows[name] = lab
-        i = len(rows)
-        self.label(grid, 'ui.game_language').grid(row=i, column=0, sticky='w', pady=4)
-        self.lang_box = ttk.Combobox(grid, textvariable=self.vars['lang'], state='readonly', width=30)
-        self.lang_box.grid(row=i, column=1, sticky='w', pady=4)
+                self.bind_text(r.button('', self.pick_game_folder), 'text', 'ui.browse_folder')
+            r.pack(fill='x', pady=gap)
+
+        self.group(right, 'ui.options')
         self.lang_touched = False
-        self.lang_box.bind('<<ComboboxSelected>>', lambda _e: setattr(self, 'lang_touched', True))
-        self.fill_languages()
-        self.label(grid, 'ui.dest').grid(row=i + 1, column=0, sticky='w', pady=4)
-        ttk.Entry(grid, textvariable=self.vars['dest']).grid(row=i + 1, column=1, sticky='ew', pady=4)
-        self.button(grid, 'ui.browse', self.pick_dest).grid(row=i + 1, column=2, padx=(8, 0))
-        # the game's shaders (installer/steps.py Prepare): one row like the game language, so the window stays as low
-        # as it was; now is the default. Rebuild (--prepare-again) beside it, greyed out with off.
-        self.prepare_var = tk.StringVar(value='now')
-        self.shader_shown = tk.StringVar()
-        self.label(grid, 'ui.prepare_shaders').grid(row=i + 2, column=0, sticky='w', pady=4)
-        self.shader_box = ttk.Combobox(grid, textvariable=self.shader_shown, state='readonly')
-        self.shader_box.grid(row=i + 2, column=1, sticky='ew', pady=4)
-        self.shader_box.bind('<<ComboboxSelected>>', lambda _e: self.prepare_var.set(
-            SHADER_CHOICES[self.shader_box.current()]))
-        self.again_var = tk.BooleanVar(value=False)
-        self.again_box = ttk.Checkbutton(grid, variable=self.again_var)
-        self.bind_text(self.again_box, 'text', 'ui.prepare_again')
-        self.again_box.grid(row=i + 2, column=2, columnspan=2, sticky='w', padx=(8, 0))
-        self.prepare_var.trace_add('write', lambda *_: self.fill_shaders())
+        rows = {}
+        # Windows: AMD's DLLs hold FSR 3.1 too, for most cards. Linux: the row is FSR 4 alone, for AMD's
+        ffx = 'ui.ffx' if layouts.ffx_windows() else 'ui.fsr4'
+        for name, id, help_id, key, command in (
+                ('lang', 'ui.game_language', 'ui.lang_help', self.lang_code,
+                 lambda _k: setattr(self, 'lang_touched', True)),
+                ('shader', 'ui.prepare_shaders', 'ui.shaders_help', 'now', lambda _k: self.fill_shaders()),
+                ('again', 'ui.prepare_again', 'ui.again_help', False, None),
+                ('dlss', 'ui.dlss', 'ui.dlss_help', True, None),
+                ('fsr4', ffx, ffx + '_help', True, None),
+                ('style', 'ui.style', 'ui.style_help', self.look.style, self.pick_style)):
+            r = rows[name] = ui.ChoiceRow(right, self.desk, command, help_id)
+            r.key = key
+            self.bind_text(r, 'name', id)
+            r.pack(fill='x', pady=gap)
+        self.lang_row, self.shader_row, self.again_row = rows['lang'], rows['shader'], rows['again']
+        self.dlss_row, self.fsr4_row, self.style_row = rows['dlss'], rows['fsr4'], rows['style']
+        self.fill_choices()
         self.fill_shaders()
-        self.extracted_hint = ttk.Label(f, wraplength=620, justify='left')
-        self.dlss_var = tk.BooleanVar(value=True)
-        dlss = ttk.Checkbutton(f, variable=self.dlss_var)
-        self.bind_text(dlss, 'text', 'ui.dlss')
-        dlss.pack(anchor='w', pady=(8, 0))
-        self.label(f, 'ui.dlss_help', wraplength=600, justify='left').pack(anchor='w', padx=(22, 0))
-        self.fsr4_var = tk.BooleanVar(value=True)
-        fsr4 = ttk.Checkbutton(f, variable=self.fsr4_var)
-        self.bind_text(fsr4, 'text', 'ui.fsr4')
-        fsr4.pack(anchor='w', pady=(8, 0))
-        self.label(f, 'ui.fsr4_help', wraplength=600, justify='left').pack(anchor='w', padx=(22, 0))
-        self.update_hint = ttk.Label(f, wraplength=620, justify='left')
-        self.update_hint.pack(anchor='w', pady=(8, 0))
-        self.extracted_hint.pack(anchor='w', pady=(8, 0))
-        self.form_error = ttk.Label(f, style='Err.TLabel', wraplength=620, justify='left')
-        self.form_error.pack(anchor='w', pady=(8, 0))
-        self.label(f, 'ui.keys_private', wraplength=620, justify='left').pack(anchor='w', pady=(8, 0))
+        # what Setup noticed about the folder or the game; else what it does
+        self.about_group = ui.Group(right, self.desk)
+        self.about_text = ui.Words(right, self.desk, font='button')
+        self.about_text.pack(fill='x', pady=(p(12), 0))
+
+        help_pane = ui.Panel(f, self.desk)
+        help_pane.grid(row=1, column=0, columnspan=2, sticky='nsew', pady=(p(18), 0))
+        f.rowconfigure(0, weight=0)
+        f.rowconfigure(1, weight=1)
+        self.form_error = ui.Words(help_pane.inner, self.desk, tone=theme.CAUTION)
+        self.form_error.pack(fill='x', pady=(p(8), 0))
+        self.help_id = 'ui.base_help'
+        self.help_text = ui.Words(help_pane.inner, self.desk, self.cat(self.help_id))
+        self.help_text.pack(fill='x')
+        notice = ui.Words(help_pane.inner, self.desk, tone=theme.DIM, font='small')
+        self.bind_text(notice, 'text', 'ui.notice')
+        notice.pack(fill='x', pady=(p(8), 0))
         return f
 
     def build_run(self):
-        f = ttk.Frame(self.body)
-        bar = ttk.Frame(f)
-        bar.pack(side='bottom', fill='x', pady=(8, 0))
-        self.cancel_button = self.button(bar, 'ui.cancel', self.cancel)
+        """The Build page: the steps and the progress beside the log; once the run ended, its result over the log."""
+        f = ui.Box(self.body, self.desk)
+        p = self.look.px
+        left, right = self.columns(f)
+        bar = self.bars['run'] = ui.Box(self.foot, self.desk)
+        self.cancel_button = self.button(bar, 'ui.cancel', self.ask_cancel)
         self.cancel_button.pack(side='right')
-        self.log_toggle = self.button(bar, 'ui.show_log', self.toggle_log)
-        self.log_toggle.pack(side='left')
-        self.run_header = ttk.Label(f, font=(self.ui_font, 11, 'bold'))
-        self.run_header.pack(anchor='w')
+
+        self.run_header = ui.Group(left, self.desk)
+        self.run_header.pack(fill='x')
         self.step_rows = {}
-        self.steps_box = ttk.Frame(f)
-        self.steps_box.pack(fill='x', pady=(8, 8))
-        self.phase_label = ttk.Label(f, wraplength=620, justify='left')
-        self.phase_label.pack(anchor='w')
-        self.bar = ttk.Progressbar(f, mode='determinate', maximum=1000)
-        self.bar.pack(fill='x', pady=(4, 6))
-        self.space_label = ttk.Label(f, wraplength=620, justify='left')
-        self.space_label.pack(anchor='w')
-        self.warn_label = ttk.Label(f, wraplength=620, justify='left', foreground=theme.WARN)
-        self.warn_label.pack(anchor='w')
-        self.log_frame = ttk.Frame(f)
-        self.log = tk.Text(self.log_frame, height=10, wrap='word', state='disabled', font=('Consolas' if os.name == 'nt' else 'DejaVu Sans Mono', 9))
-        theme.text_widget(self.log)
-        scroll = ttk.Scrollbar(self.log_frame, command=self.log.yview)
-        self.log.configure(yscrollcommand=scroll.set)
+        self.steps_box = ui.Box(left, self.desk)
+        self.steps_box.pack(fill='x')
+        self.bar = ui.Progress(left, self.desk)
+        self.bar.pack(fill='x', pady=(p(4), p(10)))
+        self.space_label = ui.Words(left, self.desk, tone=theme.DIM, font='small')
+        self.space_label.pack(fill='x')
+        self.warn_label = ui.Words(left, self.desk, tone=theme.CAUTION, font='small')
+        self.warn_label.pack(fill='x')
+
+        self.finish_title = ui.Group(right, self.desk)
+        self.finish_text = ui.Words(right, self.desk, font='button')
+        self.finish_text.pack(fill='x', pady=(p(12), p(6)))
+        self.log_group = self.group(right, 'ui.log')
+        frame = ui.Box(right, self.desk, theme.LOG)
+        frame.pack(fill='both', expand=True)
+        self.log = ui.Log(frame, self.desk, height=8, width=20, wrap='word', state='disabled', font=self.look.fonts['log'],
+                          relief='flat', borderwidth=0, highlightthickness=0, padx=p(16), pady=p(12), spacing3=p(4), takefocus=0)
+        self.log.bind('<Button-1>', lambda _e: self.log.focus_set())   # so Ctrl+C copies what is selected
+        for key, by in (('<Prior>', -1), ('<Next>', 1)):
+            self.root.bind(key, lambda _e, n=by: self.scroll_log(n))
+        scroll = ui.Bar(frame, self.desk, self.log)
+        scroll.under = theme.LOG
+        self.log.configure(yscrollcommand=scroll.put)
         scroll.pack(side='right', fill='y')
         self.log.pack(side='left', fill='both', expand=True)
-        self.log_open = False
+        self.finish_notice = ui.Words(right, self.desk, tone=theme.DIM, font='small')
+        self.bind_text(self.finish_notice, 'text', 'ui.notice')
         return f
+
+    def build_finish_bar(self):
+        bar, gap = ui.Box(self.foot, self.desk), (self.look.px(12), 0)
+        self.back_button = self.button(bar, 'ui.back', lambda: self.show('form'))
+        self.back_button.pack(side='left')
+        self.open_button = self.button(bar, 'ui.open_folder', self.open_folder)
+        self.open_button.pack(side='left', padx=gap)
+        self.finish_close = self.button(bar, 'ui.close', self.on_close)
+        self.finish_close.pack(side='left', padx=gap)
+        self.finish_play = self.button(bar, 'ui.play', self.play)
+        self.finish_play.pack(side='left', padx=gap)
+        return bar
 
     def build_play(self):
         """The first screen when the folder holds a finished build of this release (installer/play.py)."""
-        f = ttk.Frame(self.body)
-        bar = ttk.Frame(f)
-        bar.pack(side='bottom', fill='x', pady=(12, 0))
+        f = ui.Box(self.body, self.desk)
+        p = self.look.px
+        left, right = self.columns(f)
+        bar = self.bars['play'] = ui.Box(self.foot, self.desk)
+        self.button(bar, 'ui.close', self.on_close).pack(side='left')
         self.play_button = self.button(bar, 'ui.play', self.play)
-        self.play_button.pack(side='right')
-        self.button(bar, 'ui.close', self.on_close).pack(side='right', padx=(0, 8))
-        self.button(bar, 'ui.reinstall', lambda: self.show('form')).pack(side='left')
-        self.button(bar, 'ui.mods', self.open_mods).pack(side='left', padx=(8, 0))
-        self.label(f, 'ui.play_title', style='Title.TLabel').pack(anchor='w')
-        self.play_text = ttk.Label(f, wraplength=620, justify='left')
-        self.play_text.pack(anchor='w', pady=(8, 8))
-        self.play_error = ttk.Label(f, style='Err.TLabel', wraplength=620, justify='left')
-        self.play_error.pack(anchor='w')
-        self.label(f, 'ui.play_hint', wraplength=620, justify='left').pack(anchor='w', pady=(8, 0))
+        self.play_button.pack(side='left', padx=(p(12), 0))
+        self.group(left, 'ui.play_title')
+        self.play_row = self.row(left, 'ui.dest', buttons=[('ui.open_folder', self.open_folder)])
+        self.play_row.set(tone=theme.GOOD, sub_end=True)
+        self.bind_text(self.play_row, 'state', 'ui.ready')
+        self.row(left, 'ui.reinstall', 'ui.reinstall_sub', [('ui.open', lambda: self.show('form'))])
+        self.row(left, 'ui.mods', 'ui.mods_sub', [('ui.open', self.open_mods)])
         if sys.platform == 'linux':
-            self.shortcut_buttons(f).pack(anchor='w', pady=(12, 0))
-        return f
-
-    def build_finish(self):
-        f = ttk.Frame(self.body)
-        bar = ttk.Frame(f)
-        bar.pack(side='bottom', fill='x', pady=(12, 0))
-        self.finish_play = self.button(bar, 'ui.play', self.play)
-        self.finish_play.pack(side='right')
-        self.finish_close = self.button(bar, 'ui.close', self.on_close)
-        self.finish_close.pack(side='right', padx=(0, 8))
-        self.open_button = self.button(bar, 'ui.open_folder', self.open_folder)
-        self.open_button.pack(side='right', padx=(0, 8))
-        self.back_button = self.button(bar, 'ui.back', lambda: self.show('form'))
-        self.back_button.pack(side='left')
-        self.finish_mods = self.button(bar, 'ui.mods', self.open_mods)
-        self.finish_mods.pack(side='left', padx=(8, 0))
-        self.finish_title = ttk.Label(f, style='Title.TLabel', wraplength=620, justify='left')
-        self.finish_title.pack(anchor='w')
-        self.finish_text = ttk.Label(f, wraplength=620, justify='left')
-        self.finish_text.pack(anchor='w', pady=(8, 8))
-        self.finish_steps = ttk.Frame(f)
-        self.finish_steps.pack(fill='x', pady=(0, 8))
-        if sys.platform == 'linux':
-            self.finish_shortcuts = self.shortcut_buttons(f)
-        self.finish_notice = self.notice(f)
-        self.finish_notice.pack(fill='x', pady=(8, 0))
+            self.group(left, 'ui.shortcuts')
+            self.shortcut_buttons(left).pack(anchor='w')
+        self.play_text = ui.Words(right, self.desk)
+        self.play_text.pack(fill='x', pady=(p(14), 0))
+        self.play_error = ui.Words(right, self.desk, tone=theme.CAUTION)
+        self.play_error.pack(fill='x', pady=(p(12), 0))
+        hint = ui.Words(right, self.desk, tone=theme.DIM, font='button')
+        self.bind_text(hint, 'text', 'ui.play_hint')
+        hint.pack(fill='x', pady=(p(12), 0))
         return f
 
     # ---- form -----------------------------------------------------------------------------------------------------
@@ -378,22 +472,53 @@ class App:
     def form(self):
         return Form(base=self.vars['base'].get(), update=self.vars['update'].get(), dlc=self.vars['dlc'].get(),
                     keys=self.vars['keys'].get(), lang=self.selected_lang(), dest=self.vars['dest'].get(),
-                    dlss=self.dlss_var.get(), fsr4=self.fsr4_var.get(), prepare_shaders=self.prepare_var.get(),
-                    prepare_again=self.again_var.get())
+                    dlss=self.dlss_row.key, fsr4=self.fsr4_row.key, prepare_shaders=self.shader_row.key,
+                    prepare_again=self.again_row.key)
 
     def refresh_form(self):
         form = self.form()
-        state = form.installed_state()
-        if state is not None:
-            self.update_hint.configure(text=self.cat('ui.update_mode'))
-            if state.get('lang') in ini.PLAYABLE and not self.lang_touched:
-                self.vars['lang'].set(self.lang_label(state['lang']))
+        state, game, nup = form.installed_state(), form.extracted_game(), form.nup_game()
+        if state is not None and state.get('lang') in ini.PLAYABLE and not self.lang_touched:
+            self.lang_row.set(key=state['lang'])
+        notes = [(id, text) for id, text, on in (('ui.earlier', 'ui.update_mode', state is not None),
+                                                 ('ui.extracted', 'ui.extracted_game', game),
+                                                 ('ui.nup', 'ui.nup_game', nup)) if on]
+        self.about_text.set(text='\n'.join(self.cat(text) for _, text in notes) or self.cat('ui.intro'),
+                            tone=theme.TEXT if notes else theme.DIM)
+        if notes:
+            self.about_group.set(text=self.cat(notes[0][0]))
+            self.about_group.pack(fill='x', before=self.about_text)
+            self.about_text.pack_configure(pady=0)
         else:
-            self.update_hint.configure(text='')
-        hint = 'ui.extracted_game' if form.extracted_game() else 'ui.nup_game' if form.nup_game() else None
-        self.extracted_hint.configure(text=self.cat(hint) if hint else '')
+            self.about_group.pack_forget()
+            self.about_text.pack_configure(pady=(self.look.px(12), 0))
+        problems = form.problems()
+        for name in FILES:
+            word, tone = self.file_state(name, getattr(form, name).strip(), problems, game or nup, form.dlc.strip())
+            self.form_rows[name].set(state=word, tone=tone)
+        self.form_error.set(text='')   # it was about the form as it was
+        self.help_text.set(text=self.cat(self.help_id))
         self.fill_shaders()   # Rebuild follows the install folder
+        self.refresh_tabs()
         self.fit()
+
+    def file_state(self, name, value, problems, whole, dlc):
+        """The word at the end of a file's row, and its colour. whole: the base game is an extracted one or a .nup,
+        which needs no update file, and the keys only for add-on content."""
+        if any(id in problems for id in (f'ui.need_{name}', f'ui.missing_{name}')) or \
+                name == 'base' and 'ui.base_not_extracted' in problems:
+            return self.cat('ui.file_missing'), theme.CAUTION
+        if name == 'dest':
+            free = free_space(value)
+            return (self.cat('ui.free', n=round(free / 1e9)) if free is not None else ''), theme.DIM
+        if whole and (name == 'update' or name == 'keys' and not dlc):
+            return self.cat('ui.file_unneeded'), theme.DIM
+        return (self.cat('ui.file_found') if value else ''), theme.GOOD
+
+    def problem_rows(self):
+        problems = self.form().problems()
+        return [self.form_rows[n] for n in FILES if f'ui.need_{n}' in problems or f'ui.missing_{n}' in problems
+                or n == 'base' and 'ui.base_not_extracted' in problems]
 
     def fill_from_folder(self):
         """An install folder typed or picked fills the empty file fields with the paths it recorded (xcx-install.json
@@ -405,16 +530,17 @@ class App:
             if not self.vars[name].get().strip():
                 self.vars[name].set(value)
         shaders = recent.recorded_shaders(dest)   # a rerun keeps the shader choice the folder was set up with
-        if shaders and hasattr(self, 'prepare_var'):
-            self.prepare_var.set(shaders)
+        if shaders:
+            self.shader_row.set(key=shaders)
+            self.fill_shaders()
 
-    def pick_file(self, name, pick_id):
+    def pick_file(self, name):
         types = [(self.cat('ui.type_game'), '*.nup *.nsp *.xci *.nsz *.xcz'), (self.cat('ui.type_all'), '*.*')]
         if name in ('update', 'dlc'):
             types = [(self.cat('ui.type_nsp'), '*.nsp *.nsz'), (self.cat('ui.type_all'), '*.*')]
         if name == 'keys':
             types = [(self.cat('ui.type_keys'), '*.keys'), (self.cat('ui.type_all'), '*.*')]
-        path = filedialog.askopenfilename(title=self.cat(pick_id), filetypes=types)
+        path = filedialog.askopenfilename(title=self.cat('ui.pick_game' if name == 'base' else 'ui.pick_' + name), filetypes=types)
         if path:
             self.vars[name].set(os.path.normpath(path))
 
@@ -431,18 +557,25 @@ class App:
     # ---- run ------------------------------------------------------------------------------------------------------
 
     def start(self):
+        if self.mods_busy():
+            return
         form = self.form()
         problems = form.problems()
         if problems:
-            self.form_error.configure(text=' '.join(self.cat(p) for p in problems))
+            self.refresh_form()   # a window just opened shows no "Missing" yet
+            rows = self.problem_rows()
+            if rows:
+                self.desk.move_to(rows[0].entry)
+            self.help_text.set(text='')
+            self.form_error.set(text=' '.join(self.cat(p) for p in problems))
             self.fit()
             return
-        self.form_error.configure(text='')
+        self.form_error.set(text='')
         if self.remember:
             recent.save(form.dest, {name: getattr(form, name) for name in recent.SOURCES})
         command = form.command(self.layout.python, root=self.layout.root if self.layout.dev else None,
                                temp=self.run_args.get('temp'), verify=self.run_args.get('verify', False))
-        self.again_var.set(False)   # once: a second Start in this window does not delete the shaders again
+        self.again_row.set(key=False)   # once: a second Start in this window does not delete the shaders again
         self.begin(command, self.layout.root)
 
     def begin(self, command, cwd):
@@ -450,12 +583,12 @@ class App:
         self.model.dest = self.vars['dest'].get().strip()
         self.clear_log()
         self.build_step_rows(self.model.steps)
-        self.cancel_button.configure(state='normal')
-        self.bound = [b for b in self.bound if b[0] is not self.cancel_button]
-        self.bind_text(self.cancel_button, 'text', 'ui.cancel')
-        self.show('run')
-        self.refresh_run()
+        self.cancel_button.set(enabled=True)
+        self.rename(self.cancel_button, 'ui.cancel')
         self.process = Process(command, cwd=cwd, helper_python=self.layout.python)
+        self.refresh_run()
+        self.refresh_finish()
+        self.show('run')
         self.root.after(POLL_MS, self.poll)
 
     def build_step_rows(self, steps):
@@ -463,13 +596,12 @@ class App:
             w.destroy()
         self.step_rows = {}
         for s in steps:
-            row = ttk.Frame(self.steps_box)
-            row.pack(fill='x', pady=1)
-            glyph = ttk.Label(row, width=3)
-            glyph.pack(side='left')
-            name = ttk.Label(row)
-            name.pack(side='left')
-            self.step_rows[s] = (glyph, name)
+            row = self.step_rows[s] = ui.Row(self.steps_box, self.desk)
+            row.pack(fill='x', pady=(0, self.look.px(5)))
+
+    def rename(self, widget, id):
+        self.bound = [b for b in self.bound if b[0] is not widget]
+        self.bind_text(widget, 'text', id)
 
     def poll(self):
         if self.process is None:
@@ -483,13 +615,16 @@ class App:
             pass
         code = self.process.poll()
         self.refresh_run()
-        if code is None:
+        if code is None or self.desk.dialog:
+            if code is not None:   # the open question is about a run that is over: it closes before the page changes
+                self.desk.dialog.close()
             self.root.after(POLL_MS, self.poll)
             return
         self.model.finish(code)
         self.process = None
         self.refresh_run()
         self.refresh_finish()
+        self.refresh_play()
         self.show('finish')
         if self.closing:
             self.root.destroy()
@@ -501,27 +636,29 @@ class App:
         event = parse_line(line)
         if event is None:
             if line.strip():
-                self.log_entries.append(line.rstrip())
                 self.append_log(line.rstrip())
             return
         before = list(self.model.steps)
         self.model.apply(event)
         if self.model.steps != before:
             self.build_step_rows(self.model.steps)
-        self.log_entries.append(event)
         self.append_log(describe_event(self.cat, event))
 
     def refresh_run(self):
         m = self.model
-        for s, (glyph, name) in self.step_rows.items():
+        for s, row in self.step_rows.items():
             state = m.states.get(s, PENDING)
-            glyph.configure(text=GLYPH[state], foreground=COLOR[state])
-            name.configure(text=self.cat('step.' + s) + (f'  ({self.cat("ui.state_" + state)})'
-                                                          if state in (SKIPPED, FAILED) else ''),
-                           font=(self.ui_font, 10, 'bold') if state == RUNNING else (self.ui_font, 10))
+            word = self.cat('ui.state_' + state)
+            tone, why = TONE[state], m.reasons.get(s) if state == SKIPPED else ''
+            if why == 'failed':   # it ran and only warned: neither done nor left out on purpose
+                word, tone = skip_text(self.cat, why), theme.CAUTION
+            elif why:
+                word += ': ' + skip_text(self.cat, why)
+            row.set(name=self.cat('step.' + s), state=word[:1].upper() + word[1:], tone=tone,
+                    enabled=state != PENDING)
         mode = m.mode or 'install'
-        self.run_header.configure(text=self.cat('ui.running_' + mode if mode in ('install', 'resume', 'update')
-                                                else 'ui.running_install'))
+        self.run_header.set(text=self.cat('ui.running_' + mode if mode in ('install', 'resume', 'update')
+                                          else 'ui.running_install'))
         if m.current and m.phase:
             text = self.cat(f'phase.{m.current}.{m.phase}')
             if m.total:
@@ -532,67 +669,62 @@ class App:
             text = self.cat('step.' + m.current)
         else:
             text = ''
-        self.phase_label.configure(text=text)
-        frac = m.fraction()
-        if frac is None:
-            if str(self.bar.cget('mode')) != 'indeterminate':
-                self.bar.configure(mode='indeterminate')
-                self.bar.start(15)
-        else:
-            if str(self.bar.cget('mode')) == 'indeterminate':
-                self.bar.stop()
-                self.bar.configure(mode='determinate')
-            self.bar.configure(value=frac * 1000)
-        self.space_label.configure(text=m.need_text(self.cat))
-        self.warn_label.configure(text='\n'.join(self.cat(i, **p) for i, p in m.warnings))
+        share = m.fraction()
+        if self.process and text and share is None:   # no known size: moving dots show that it still runs
+            self.dots = (self.dots + 1) % 24
+            text = text.rstrip('.') + ' ' + ('.' * (self.dots // 6)).ljust(3)
+        self.bar.set(text=text if m.result is None else self.cat('ui.result_' + m.result),
+                     share=1.0 if m.result == 'ok' else share)
+        self.space_label.set(text=m.need_text(self.cat))
+        self.warn_label.set(text='\n'.join(self.cat(i, **p) for i, p in m.warnings))
         self.fit()   # new step rows and warnings make the screen taller
 
-    def toggle_log(self):
-        self.log_open = not self.log_open
-        if self.log_open:
-            self.log_frame.pack(fill='both', expand=True, pady=(8, 0))
-        else:
-            self.log_frame.pack_forget()
-        self.bound = [b for b in self.bound if b[0] is not self.log_toggle]
-        self.bind_text(self.log_toggle, 'text', 'ui.hide_log' if self.log_open else 'ui.show_log')
-        self.fit()
-
     def clear_log(self):
-        self.log_entries = []
-        self.render_log()
-
-    def render_log(self):
-        """The whole log from the kept events in the current language (raw CLI lines stay as they are)."""
         self.log.configure(state='normal')
         self.log.delete('1.0', 'end')
-        for entry in self.log_entries:
-            text = entry if isinstance(entry, str) else describe_event(self.cat, entry)
-            if text:
-                self.log.insert('end', text + '\n')
-        self.log.see('end')
+        self.log.follow = True
         self.log.configure(state='disabled')
 
     def append_log(self, text):
         if text:
             self.log.configure(state='normal')
-            self.log.insert('end', text + '\n')
-            self.log.see('end')
+            self.log.add(text + '\n')
             self.log.configure(state='disabled')
+
+    def scroll_log(self, by):
+        """Page Up and Page Down on the Build tab; a log with the focus scrolls by itself."""
+        if self.screen in ('run', 'finish') and not self.desk.dialog and self.root.focus_get() is not self.log:
+            self.log.yview_scroll(by, 'pages')
+
+    def ask_cancel(self):
+        if ui.ask(self.desk, self.cat('ui.confirm_stop'), self.cat('ui.stop_setup'), self.cat('ui.keep_running'),
+                  safe=True):
+            self.cancel()
 
     def cancel(self):
         if self.process:
-            self.cancel_button.configure(state='disabled')
-            self.bound = [b for b in self.bound if b[0] is not self.cancel_button]
-            self.bind_text(self.cancel_button, 'text', 'ui.cancelling')
+            self.cancel_button.set(enabled=False)
+            self.rename(self.cancel_button, 'ui.cancelling')
             self.process.cancel()
 
     def on_close(self):
-        if self.process:
-            if not messagebox.askyesno(self.cat('ui.title'), self.cat('ui.confirm_cancel')):
-                return
-            self.closing = True
-            self.cancel()
+        if self.desk.dialog:   # closing the window answers an open question with no
+            self.desk.dialog.close()
             return
+        if self.mods_busy():
+            return
+        if self.closing:   # the run is being canceled, and the window goes with it; one that hangs is ended by force
+            if self.process and time.monotonic() - self.closing > KILL_AFTER:
+                self.process.kill()
+            return
+        if self.process:
+            if not ui.ask(self.desk, self.cat('ui.confirm_cancel'), self.cat('ui.stop_setup'),
+                          self.cat('ui.keep_running'), safe=True):
+                return
+            if self.process:   # it can have ended while the question was open
+                self.closing = time.monotonic()
+                self.cancel()
+                return
         self.root.destroy()
 
     # ---- finish ---------------------------------------------------------------------------------------------------
@@ -600,7 +732,14 @@ class App:
     def refresh_finish(self):
         m = self.model
         result = m.result or 'ok'
-        self.finish_title.configure(text=self.cat('ui.result_' + result))
+        if m.result is None:
+            self.finish_title.pack_forget()
+            self.finish_notice.pack_forget()
+            self.finish_text.set(text=self.cat('ui.run_help'), tone=theme.TEXT)
+            return
+        self.finish_title.set(text=self.cat('ui.result_' + result))
+        self.finish_title.pack(fill='x', before=self.finish_text)
+        self.finish_notice.pack(fill='x', pady=(self.look.px(12), 0))
         if result == 'ok':
             text = self.cat('ui.done_text', dest=m.dest)
         elif result == 'cancelled':
@@ -610,37 +749,30 @@ class App:
             text = self.cat(err[0], **err[1])
             if m.log_path:
                 text += '\n\n' + self.cat('ui.log_file', path=m.log_path)
-        self.finish_text.configure(text=text)
-        for w in self.finish_steps.winfo_children():
-            w.destroy()
-        for s in m.steps:
-            state = m.states.get(s, PENDING)
-            ttk.Label(self.finish_steps, text=f'{GLYPH[state]}  {self.cat("step." + s)}',
-                      foreground=COLOR[state]).pack(anchor='w')
-        if result == 'ok':
-            self.open_button.state(['!disabled'])
-        else:
-            self.open_button.state(['disabled' if not Path(m.dest or '.').is_dir() else '!disabled'])
+        self.finish_text.set(text=text, tone=theme.CAUTION if result == 'failed' else theme.TEXT)
+        self.open_button.set(enabled=Path(m.dest or '.').is_dir())
         if result == 'ok' and m.dest and plays.playable(m.dest, self.layout.release):
-            self.finish_play.pack(side='right', before=self.finish_close)
-            if sys.platform == 'linux':
-                self.finish_shortcuts.pack(anchor='w', before=self.finish_notice)
+            self.finish_play.pack(side='left', padx=(self.look.px(12), 0))
         else:
             self.finish_play.pack_forget()
-            if sys.platform == 'linux':
-                self.finish_shortcuts.pack_forget()
+        self.fit()
 
     # ---- play -----------------------------------------------------------------------------------------------------
 
     def refresh_play(self):
-        self.play_text.configure(text=self.cat('ui.play_text', release=self.layout.release,
-                                               dest=self.vars['dest'].get().strip()))
+        dest = self.vars['dest'].get().strip()
+        self.play_text.set(text=self.cat('ui.play_text', release=self.layout.release, dest=dest))
+        self.play_row.set(sub=dest)
 
     def shortcut_buttons(self, parent):
-        bar = ttk.Frame(parent)
+        bar = ui.Box(parent, self.desk)
         self.button(bar, 'ui.shortcut_desktop', lambda: self.add_shortcut(True)).pack(side='left')
-        self.button(bar, 'ui.shortcut_menu', lambda: self.add_shortcut(False)).pack(side='left', padx=(8, 0))
+        self.button(bar, 'ui.shortcut_menu', lambda: self.add_shortcut(False)).pack(side='left',
+                                                                                   padx=(self.look.px(12), 0))
         return bar
+
+    def say(self, id, **params):
+        ui.say(self.desk, self.cat(id, **params), self.cat('ui.ok'))
 
     def add_shortcut(self, desktop):
         from . import shortcuts
@@ -648,24 +780,26 @@ class App:
         try:
             path = shortcuts.create(dest, desktop, self.layout.runtime / 'xcx.png')
         except shortcuts.NoDesktopError:
-            messagebox.showerror(self.cat('ui.title'), self.cat('ui.shortcut_no_desktop'), parent=self.root)
+            self.say('ui.shortcut_no_desktop')
         except FileExistsError as e:
-            messagebox.showinfo(self.cat('ui.title'), self.cat('ui.shortcut_exists', path=e.filename), parent=self.root)
+            self.say('ui.shortcut_exists', path=e.filename)
         except (OSError, ValueError, subprocess.SubprocessError) as e:
-            messagebox.showerror(self.cat('ui.title'), self.cat('ui.shortcut_failed', detail=str(e)), parent=self.root)
+            self.say('ui.shortcut_failed', detail=str(e))
         else:
-            messagebox.showinfo(self.cat('ui.title'), self.cat('ui.shortcut_created', path=str(path)), parent=self.root)
+            self.say('ui.shortcut_created', path=str(path))
 
     def play(self):
         """Start the game in the install folder with the arguments Setup did not know, hide the window and wait for the
         game: Setup ends with it, with its exit code."""
         dest = self.model.dest if self.screen == 'finish' and self.model.dest else self.vars['dest'].get().strip()
+        if self.mods_busy():
+            return
         try:
             self.game = plays.start(dest, self.game_args)
         except OSError as e:
             self.vars['dest'].set(dest)
             self.refresh_play()
-            self.play_error.configure(text=self.cat('ui.play_failed', path=str(Path(dest) / GAME_EXE),
+            self.play_error.set(text=self.cat('ui.play_failed', path=str(Path(dest) / GAME_EXE),
                                                     detail=str(e)))
             self.show('play')
             return
@@ -680,16 +814,40 @@ class App:
         self.exit_code = code
         self.root.destroy()
 
+    def need_install(self):
+        self.say('ui.mods_need_install')
+
     def open_mods(self):
-        """The Mods window (installer/gui_mods.py) for the install folder in the form, which must hold the game."""
+        """The Mods page (installer/gui_mods.py) for the install folder in the form, which must hold the game."""
         dest = self.vars['dest'].get().strip()
         if not dest or not (Path(dest) / GAME_EXE).is_file():
-            messagebox.showinfo(self.cat('ui.title'), self.cat('ui.mods_need_install'), parent=self.root)
+            self.need_install()
             return
-        ModsWindow(self.root, self.cat, dest, self.ui_font, index=self.run_args.get('mods_index'))
+        if self.mods is None or str(self.mods.dest) != str(Path(dest)):
+            if self.mods_busy():   # the page of the other folder still installs: it stays until that is done
+                return
+            self.put_mods(ModsPage(self, dest, index=self.run_args.get('mods_index')))
+        else:
+            self.mods.reopen()
+        self.show('mods')
+
+    def put_mods(self, page):
+        if self.mods:
+            self.mods.close()
+        self.mods = page
+        self.frames['mods'], self.bars['mods'] = page.page, page.bar
+
+    def mods_busy(self):
+        """True, with the Mods page saying so, while a mod is being installed or removed: starting, playing or closing
+        now would race it in the mods folder."""
+        if self.mods and self.mods.busy_changing():
+            if self.screen != 'mods':
+                self.show('mods')
+            return True
+        return False
 
     def open_folder(self):
-        dest = self.model.dest
+        dest = self.model.dest if self.screen == 'finish' else self.vars['dest'].get().strip()
         if dest and Path(dest).is_dir():
             if os.name == 'nt':
                 os.startfile(dest)
@@ -701,7 +859,7 @@ class App:
 # ---- self test ---------------------------------------------------------------------------------------------------
 
 SAMPLE_START = {'type': 'start', 'release': 'selftest', 'mode': 'install', 'dest': 'Z:/selftest/XCX', 'log': 'D:\\log.txt',
-                'steps': ['check', 'extract', 'lift', 'compile', 'prepare', 'dlss', 'ffx', 'cleanup']}
+                'steps': list(STEP_ORDER)}
 SAMPLE_RUN = [
     SAMPLE_START,
     {'type': 'plan', 'run': ['check', 'extract'], 'skip': {}},
@@ -726,94 +884,157 @@ SAMPLE_OK = [SAMPLE_START, {'type': 'plan', 'run': ['check', 'extract'], 'skip':
              {'type': 'step', 'step': 'lift', 'state': 'skipped', 'reason': 'current'},
              {'type': 'step', 'step': 'compile', 'state': 'skipped', 'reason': 'current'},
              {'type': 'step', 'step': 'prepare', 'state': 'skipped', 'reason': 'current'},
+             {'type': 'step', 'step': 'dlss', 'state': 'started'},
+             {'type': 'step', 'step': 'dlss', 'state': 'skipped', 'reason': 'off'},
+             {'type': 'step', 'step': 'ffx', 'state': 'started'},
+             {'type': 'step', 'step': 'ffx', 'state': 'skipped', 'reason': 'no_amd'},
              {'type': 'step', 'step': 'cleanup', 'state': 'done', 'seconds': 0.1},
              {'type': 'end', 'result': 'ok', 'seconds': 3}]
 
 
+SAMPLE_MODS = [
+    {'id': 'cut', 'name': 'Example Mod', 'kind': 'romfs', 'author': 'someone', 'installed': True, 'enabled': True,
+     'homepage': 'https://example.org', 'description': 'What the mod changes.', 'url': 'https://example.org/a.zip'},
+    {'id': 'set', 'name': 'Mod in Parts', 'kind': 'romfs', 'author': 'someone else', 'installed': True,
+     'enabled': True, 'homepage': 'https://example.org', 'description': 'Comes in parts.', 'parts': [
+         {'id': 'a', 'mid': 'set.a', 'name': 'First part', 'size': 5 << 20, 'installed': True, 'enabled': True},
+         {'id': 'b', 'mid': 'set.b', 'name': 'Second part', 'size': 5 << 20, 'installed': False, 'enabled': False}]},
+    {'id': 'lua', 'name': 'Script Mod', 'kind': 'lua', 'author': 'XCX Recomp', 'installed': False, 'enabled': False,
+     'homepage': '', 'description': 'A Lua mod.', 'files': []},
+]
+
+
 def grab(root, path):
+    """A picture of the window. On Windows it asks the window to draw itself, so it can stay behind others."""
     if ImageGrab is None:
         raise SystemExit('--shots needs Pillow')
-    root.attributes('-topmost', True)
     root.update()
-    x, y, w, h = root.winfo_rootx(), root.winfo_rooty(), root.winfo_width(), root.winfo_height()
-    ImageGrab.grab(bbox=(x, y, x + w, y + h), all_screens=True).save(path)
+    w, h = root.winfo_width(), root.winfo_height()
+    if os.name == 'nt':
+        import ctypes
+        from PIL import Image
+        user, gdi = ctypes.WinDLL('user32'), ctypes.WinDLL('gdi32')
+        handle = ctypes.c_void_p
+        for f, args in ((user.GetDC, [handle]), (gdi.CreateCompatibleDC, [handle]),
+                        (gdi.CreateCompatibleBitmap, [handle, ctypes.c_int, ctypes.c_int]),
+                        (gdi.SelectObject, [handle, handle])):
+            f.restype, f.argtypes = handle, args
+        hwnd = root.winfo_id()
+        screen = user.GetDC(None)
+        dc = gdi.CreateCompatibleDC(screen)
+        bitmap = gdi.CreateCompatibleBitmap(screen, w, h)
+        gdi.SelectObject(dc, bitmap)
+        user.PrintWindow(handle(hwnd), handle(dc), 2)   # PW_RENDERFULLCONTENT: Tk draws outside WM_PAINT
+        head = (ctypes.c_uint32 * 10)(40, w, 2 ** 32 - h, 1 | 32 << 16)   # BITMAPINFOHEADER: top down, 32 bits
+        data = ctypes.create_string_buffer(w * h * 4)
+        gdi.GetDIBits(handle(dc), handle(bitmap), 0, h, data, head, 0)
+        gdi.DeleteDC(handle(dc))
+        gdi.DeleteObject(handle(bitmap))
+        user.ReleaseDC(None, handle(screen))
+        Image.frombuffer('RGB', (w, h), data, 'raw', 'BGRX', 0, 1).save(path)
+        return
+    x, y = root.winfo_rootx(), root.winfo_rooty()
+    ImageGrab.grab(bbox=(x, y, x + w, y + h)).save(path)
+
+
+def unmapped(widget):
+    """The parts of a shown page that have a place on it but are not on screen."""
+    out = []
+    for c in widget.winfo_children():
+        if c.winfo_manager() and not c.winfo_ismapped():
+            out.append(str(c))
+        elif c.winfo_ismapped():
+            out += unmapped(c)
+    return out
 
 
 def selftest(layout, shots=None):
-    """Every screen in both languages; the window closes itself. Returns 0 when nothing raised."""
+    """Every screen in every style; the window closes itself. Returns 0 when nothing raised."""
     fix_tcl_paths()
+    prepare_tk(layout)
     root = tk.Tk()
     root.geometry('+60+40')
     app = App(root, 'en', layout, remember=False)   # the screenshots show no path of the player's
-    steps, mixed = [], []
+    steps, raised = [], []
+
+    def failed(kind, value, trace):
+        import traceback
+        raised.append(kind)
+        traceback.print_exception(kind, value, trace)
+        root.after_idle(root.destroy)
+    root.report_callback_exception = failed
 
     def shot(name):
         root.update()
+        while app.desk.cover:   # the change is still being drawn
+            root.update()
+        gone = unmapped(app.frames[app.screen])
+        if gone:
+            print(f'{name}: not on screen: {gone}', file=sys.stderr)
+            raised.append(name)
         if shots:
             Path(shots).mkdir(parents=True, exist_ok=True)
             grab(root, Path(shots) / f'{name}.png')
 
+    def question(tag):
+        """The question over the window: a picture of it, then its safe answer."""
+        root.after(50, lambda: (shot(f'question-{tag}'), app.desk.dialog.close()))
+        app.ask_cancel()
+
     def run_all():
-        for lang in UI_LANGUAGES:
-            app.ui_var.set(lang)
-            app.switch_language()
-            tag = lang
-            app.vars['dest'].set('Z:/selftest/XCX')
-            app.vars['base'].set('Z:/selftest/xcx.nsp')
-            app.vars['update'].set('Z:/selftest/xcx-2.0.0.nsp')
-            app.vars['keys'].set('Z:/selftest/prod.keys')
-            app.show('form')
-            app.start()   # missing files: shows the problems
-            steps.append(app.form_error.cget('text'))
-            shot(f'form-{tag}')
-            app.model = Model()
-            app.clear_log()
-            app.build_step_rows(app.model.steps)
-            app.show('run')
-            for e in SAMPLE_RUN:
-                app.feed(json.dumps(e))
-            app.log_open = False
-            app.toggle_log()
-            app.refresh_run()
-            shot(f'run-{tag}')
-            if lang == 'en':   # the log follows the window language: no English line may remain after the switch
-                app.ui_var.set('ru')
-                app.switch_language()
-                text = app.log.get('1.0', 'end')
-                mixed.append('Checking' in text or 'Extracting' not in text and 'Распаковка' not in text)
-                app.ui_var.set('en')
-                app.switch_language()
-            app.model = Model()
-            for e in SAMPLE_OK:
-                app.model.apply(e)
-            app.model.dest = 'Z:/selftest/XCX'
-            app.model.finish(0)
-            app.refresh_finish()
-            app.show('finish')
-            shot(f'finish-ok-{tag}')
-            app.model = Model()
-            for e in SAMPLE_RUN[:3] + [{'type': 'error', 'id': 'check.disk_space', 'step': 'check',
-                                        'params': {'path': 'Z:/selftest/XCX', 'need_gb': 36.4, 'free_gb': 20.1}},
-                                       {'type': 'end', 'result': 'failed', 'seconds': 3}]:
-                app.model.apply(e)
-            app.model.finish(1)
-            app.refresh_finish()
-            shot(f'finish-failed-{tag}')
-            app.model = Model()
-            app.model.finish(3)
-            app.refresh_finish()
-            shot(f'finish-cancelled-{tag}')
-            app.vars['dest'].set('Z:/selftest/XCX')
-            app.refresh_play()
-            app.show('play')
-            shot(f'play-{tag}')
-            app.toggle_log()
+        for style in theme.STYLES:
+            app.set_style(style)
+            screens(style)
         root.destroy()
 
+    def screens(tag):
+        app.vars['dest'].set('Z:/selftest/XCX')
+        app.vars['base'].set('Z:/selftest/xcx.nsp')
+        app.vars['update'].set('Z:/selftest/xcx-2.0.0.nsp')
+        app.vars['keys'].set('Z:/selftest/prod.keys')
+        app.model = Model()
+        app.show('form')
+        app.desk.move_to(app.dlss_row)
+        shot(f'form-{tag}')
+        app.start()   # missing files: shows the problems
+        shot(f'problems-{tag}')
+        steps.append(app.form_error.text)   # after shot(): the events of the cursor's move must not clear it
+        app.clear_log()
+        app.build_step_rows(app.model.steps)
+        app.refresh_finish()
+        app.show('run')
+        for e in SAMPLE_RUN:
+            app.feed(json.dumps(e))
+        app.refresh_run()
+        shot(f'run-{tag}')
+        question(tag)
+        error = {'type': 'error', 'id': 'check.disk_space', 'step': 'check',
+                 'params': {'path': 'Z:/selftest/XCX', 'need_gb': 36.4, 'free_gb': 20.1}}
+        for name, events, code in (('ok', SAMPLE_OK, 0), ('cancelled', [], 3),
+                                   ('failed', SAMPLE_RUN[:3] + [error, {'type': 'end', 'result': 'failed'}], 1)):
+            app.model = Model()
+            for e in events:
+                app.model.apply(e)
+            app.model.dest = 'Z:/selftest/XCX'
+            app.model.finish(code)
+            app.build_step_rows(app.model.steps)
+            app.refresh_run()
+            app.refresh_finish()
+            app.show('finish')
+            shot(f'finish-{name}-{tag}')
+        app.refresh_play()
+        app.show('play')
+        shot(f'play-{tag}')
+        app.put_mods(ModsPage(app, 'Z:/selftest/XCX', load=False))
+        app.mods.show(SAMPLE_MODS)
+        app.mods.open_entry('set', True)
+        app.show('mods')
+        shot(f'mods-{tag}')
+
     root.after(200, run_all)
-    root.after(60000, root.destroy)   # never leaves a window open
+    root.after(120000, root.destroy)   # never leaves a window open
     root.mainloop()
-    return 0 if len(steps) == len(UI_LANGUAGES) and all(steps) and mixed == [False] else 1
+    return 0 if not raised and len(steps) == len(theme.STYLES) and all(steps) else 1
 
 
 def split_args(argv):
@@ -830,7 +1051,7 @@ def parse(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     ap.add_argument('--selftest', action='store_true')
     ap.add_argument('--shots', type=Path)
-    ap.add_argument('--lang', choices=UI_LANGUAGES)
+    ap.add_argument('--lang', help='accepted for older shortcuts (en, ru); the window is in English')
     ap.add_argument('--root', type=Path)
     ap.add_argument('--dest', type=Path, help='install folder')
     ap.add_argument('--play', action='store_true', help='start the game (after the setup, when it is needed)')
@@ -852,7 +1073,10 @@ def main(argv=None):
         if ready is not None:
             return plays.run(ready, game_args)
     fix_tcl_paths()
+    prepare_tk(layout)
     root = tk.Tk()
+    root.attributes('-alpha', 0)   # not visible until the first page is drawn
+    root.after(1, lambda: root.after_idle(root.attributes, '-alpha', 1))
     app = App(root, args.lang or windows_ui_language(), layout, game_args=game_args, dest=args.dest,
               auto_play=args.play, run_args={'mods_index': args.mods_index} if args.mods_index else None)
     root.mainloop()

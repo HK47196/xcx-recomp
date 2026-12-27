@@ -1,0 +1,13 @@
+{
+  "name": "fields-ch08",
+  "about": "After chapter 8 with every game data field set: funds, Miranium, tickets, division, affinity hearts and Affinity Chart links, a chosen party, Cross in a promoted class",
+  "after": "8",
+  "funds": 2500000,
+  "miranium": 40000,
+  "tickets": 1500,
+  "division": 6,
+  "affinity": {"Elma": 3, "Lin": 2.5, "Gwin": 1},
+  "links": [1, 2, 5],
+  "party": ["Elma", "Gwin", "Doug"],
+  "class": {"cross": 8, "cross_rank": 4, "Lin": 20}
+}

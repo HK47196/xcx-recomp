@@ -26,7 +26,6 @@ static int fails, checks;
 
 uint64_t rt_guest_start_ns = 1000000000ull;
 unsigned rt_trace = 0;
-const int rt_game_version = 0;   // tools/build_game.py sets 0 for upd (2.0.0)
 
 const char *cfg_get(const char *name) {
     if (!strcmp(name, "XCX_FPS_LIMIT")) return test_cfg_fps_limit;
@@ -42,11 +41,9 @@ int movie_playing(void) { return 0; }
 void rt_log(const char *fmt, ...) { (void)fmt; }
 int rt_patch_set(const char *name) {
     if (!test_use_page) return -1;
-    return !strcmp(name, "xcx60") ? 0 : !strcmp(name, "fps60") ? 1 : -1;
+    return !strcmp(name, "xcx60") ? 0 : -1;
 }
 int rt_patch_enabled(int set) { return test_use_page && set == 0 && test_xcx60_on; }
-void rt_patch_disable(int set) { if (set == 0) test_xcx60_on = 0; }
-void rt_patch_switch(int set, int on) { (void)set; (void)on; }
 void *rt_patch_page(void) { return test_use_page ? test_page : NULL; }
 
 int plat_mem_read(uint64_t addr, void *out, size_t n) {
@@ -408,13 +405,87 @@ static void test_restart_only(void) {
 static void test_no_page(void) {
     test_use_page = 0;
     test_xcx60_on = 0;
+    test_cfg_fps_limit = NULL;
+    test_cfg_fps60 = "0";
+    CHECK(frame_step_limit_hz() == 0.0, "limit_hz before init must be 0");
+    CHECK(frame_step_world_us() == -1, "world_us before first present must be -1");
     frame_step_init();
-    for (int i = 0; i < 3; i++) {
-        frame_step_cap_ns();
-        frame_step_present(1000000000ull + (uint64_t)(i + 1) * 16666667ull, 1);
-        frame_step_game_tick();
-    }
+    frame_step_cap_ns();
+    CHECK(frame_step_limit_hz() == 30.0, "unpatched unset fps_limit with XCX_FPS60=0 must be 30, got %.1f",
+          frame_step_limit_hz());
+
+    test_cfg_fps60 = "1";
+    test_cfg_ver++;
+    frame_step_cap_ns();
+    CHECK(frame_step_limit_hz() == 60.0, "unpatched unset fps_limit with XCX_FPS60=1 must be 60, got %.1f",
+          frame_step_limit_hz());
+
+    test_cfg_fps_limit = "120";
+    test_cfg_ver++;
+    frame_step_cap_ns();
+    CHECK(frame_step_limit_hz() == 60.0, "unpatched fps_limit=120 must cap to 60, got %.1f", frame_step_limit_hz());
+
+    test_cfg_fps_limit = "display";
+    test_cfg_ver++;
+    frame_step_cap_ns();
+    CHECK(frame_step_limit_hz() == 60.0, "unpatched fps_limit=display must cap to 60, got %.1f", frame_step_limit_hz());
+
+    // First present sets world_us to 0 while still counting interval/60 s in game_us (1 tick at interval=1).
+    uint64_t t = 1000000000ull;
+    frame_step_present(t, 1);
+    CHECK(frame_step_world_us() == 0, "first present must set world_us=0, got %lld", (long long)frame_step_world_us());
+    CHECK(frame_step_ticks() == 1ull, "first present interval=1 must yield 1 tick, got %llu",
+          (unsigned long long)frame_step_ticks());
+    // Second present with interval=2 and a 200 ms hitch: world_us clamps to STEP_MAX_S (66667 us), game_us adds 2 ticks.
+    t += 200000000ull;
+    frame_step_present(t, 2);
+    CHECK(frame_step_world_us() == 66667, "hitch must clamp world_us to STEP_MAX_S (66667 us), got %lld",
+          (long long)frame_step_world_us());
+    CHECK(frame_step_ticks() == 3ull, "interval=2 after interval=1 must yield 3 ticks, got %llu",
+          (unsigned long long)frame_step_ticks());
+    frame_step_game_tick();
     CHECK(!xcx_words && !xcx_tick30_word && !xcx_render_timer_words, "null page left pointers non-null");
+}
+
+static void test_clocks(void) {
+    seed_sentinels();
+    test_cfg_fps_limit = "120";
+    CHECK(frame_step_limit_hz() == 0.0, "limit_hz before init must be 0");
+    CHECK(frame_step_world_us() == -1, "world_us before first present must be -1");
+    frame_step_init();
+    CHECK(frame_step_limit_hz() == 120.0, "paced limit_hz at 120 must be 120, got %.1f", frame_step_limit_hz());
+    test_cfg_fps_limit = "360";
+    test_cfg_ver++;
+    frame_step_cap_ns();
+    CHECK(frame_step_limit_hz() == 360.0, "paced limit_hz at 360 must be 360, got %.1f", frame_step_limit_hz());
+
+    // First present starts world_us at 0 while game_us already counts step_now (1/360 s here).
+    uint64_t t = 1000000000ull;
+    frame_step_present(t, 1);
+    CHECK(frame_step_world_us() == 0, "first present world_us expected 0, got %lld", (long long)frame_step_world_us());
+    CHECK(atomic_load_explicit(&game_us, memory_order_relaxed) == 2778ull,
+          "first present game_us at 360 fps expected 2778, got %llu",
+          (unsigned long long)atomic_load_explicit(&game_us, memory_order_relaxed));
+
+    // A 500 ms gap resets the step average (keeps step_now) and clamps world_us delta to STEP_MAX_S (66667 us).
+    t += 500000000ull;
+    frame_step_present(t, 1);
+    CHECK(frame_step_world_us() == 66667, "500ms hitch world_us expected 66667, got %lld",
+          (long long)frame_step_world_us());
+    CHECK(atomic_load_explicit(&game_us, memory_order_relaxed) == 5556ull,
+          "game_us must keep step_now across reset, got %llu",
+          (unsigned long long)atomic_load_explicit(&game_us, memory_order_relaxed));
+
+    // Switch to 60 fps and verify ticks reach 6 after 6 frames (first two presents contributed 2/360 s).
+    test_cfg_fps_limit = "60";
+    test_cfg_ver++;
+    for (int i = 0; i < 6; i++) {
+        t += 16666667ull;
+        frame_step_present(t, 1);
+    }
+    CHECK(frame_step_ticks() == 6ull, "expected 6 ticks after 6 frames at 60 fps, got %llu",
+          (unsigned long long)frame_step_ticks());
+    check_sentinels("clocks");
 }
 
 int main(int argc, char **argv) {
@@ -430,6 +501,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(name, "off")) test_off();
     else if (!strcmp(name, "restart_only")) test_restart_only();
     else if (!strcmp(name, "no_page")) test_no_page();
+    else if (!strcmp(name, "clocks")) test_clocks();
     else { printf("unknown scenario: %s\n", name); return 2; }
     free(test_main_mem);
     if (fails) { printf("%s: %d failure(s) in %d checks\n", name, fails, checks); return 1; }

@@ -34,9 +34,13 @@ void mod_game_delivered(const ModGameEvent *e);   // the mod worker, after its h
                                                   // logs how long after it fired
 
 // For a package (owner = its id). 1 done or queued; 0 refused (logged by the runtime).
+int mod_game_answer(const char *owner, const char *name, uint32_t value);   // -1: the game asks no such question
 int mod_game_flag(const char *owner, const char *name, uint32_t value);
 int mod_game_give(const char *owner, uint32_t type, uint32_t id, uint32_t count);
 int mod_game_toast(const char *owner, const char *text);
+
+int mod_game_question(const char *name);           // 1 when the game asks it ("chest-bonus")
+void mod_game_answers_drop(const char *owner);     // its script stopped, or starts again: its answers go
 
 // A package's own flag, read back (host.flag). 1 with *value set; 0 when it declares no such flag (or the mod is off).
 // A flag set by host.action.flag reads its new value from the frame it is applied.
@@ -50,7 +54,8 @@ int mod_game_value_get(const char *owner, const char *name, uint32_t *value);
 int mod_game_saved_version(const char *owner, char *out, int cap);
 
 // Whether a package described by mod.json is let in as a data mod (romfs_mods_unmet: its requires, game_versions, all
-// or nothing). A mod left out hears no game event and gets no action taken, as its data is left out. Remembered until the mods change (romfs_mods_generation).
+// or nothing). A mod left out hears no game event and gets no answer or action taken, as its data is left out;
+// nor does one switched off since the start. Remembered until the mods change (mod_rules_mods_generation).
 int mod_game_let_in(const char *owner);
 // Changes whenever mod_game_let_in may answer differently (the mods changed); never 0. The Lua runtime asks
 // mod_game_let_in again only then (runtime/mod_runtime.c, let_in).

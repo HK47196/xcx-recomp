@@ -1,7 +1,7 @@
 # Adapted from LAS Recomp tools/gen.py @ da35b83 (MIT, Copyright (c) 2026 Peiikai).
 """Generate C for the ExeFS modules: function discovery, then parallel emission into chunked C files.
 
-Usage: gen.py --exefs build/extracted/v121/exefs --out generated/v121 [--modules main,subsdk0,sdk] [--jobs N]
+Usage: gen.py --exefs build/extracted/upd/exefs --out generated/upd [--modules main,subsdk0,sdk] [--jobs N]
               [--limit N] [--chunk-fns N] [--chunk-bytes B] [--big-fn B] [--patches FILE] [--emit-cache]
 
 Output, under --out:
@@ -81,7 +81,7 @@ import regs  # noqa: E402
 import vlocals  # noqa: E402
 from check_content import GENERATED_MARKER  # noqa: E402
 from layout import layout, write as write_layout  # noqa: E402
-from lifter import hx  # noqa: E402
+from lifter import Insn, hx  # noqa: E402
 from module import Module  # noqa: E402
 
 TERMINATORS = ('b', 'br', 'ret', 'trap')
@@ -262,12 +262,12 @@ class Emitter:
     """C for the functions of one module. starts is the set of every function start of the module."""
 
     def __init__(self, mod, starts, patched=None, reg_locals=regs.LOCALS, callee_saved=True, spins=None, mod_menu_hook=False,
-                 avatar_hair_hook=False, v_locals=vlocals.LOCALS):
+                 v_locals=vlocals.LOCALS):
         # Everything the emitted text depends on is also in the --emit-cache keys (generator_key, module_key,
         # chunk_key): a new argument goes into opts in main(), or into chunk_key.
         self.mod_menu_hook = mod_menu_hook and mod.name == "main"
-        self.avatar_hair = avatar_hair_hook and avatar_hair.verified(mod)
-        self.avatar_beard = avatar_hair_hook and avatar_beard.verified(mod)
+        self.avatar_hair = avatar_hair.verified(mod)
+        self.avatar_beard = avatar_beard.verified(mod)
         self.mod = mod
         self.battle_results = battle_results.verified(mod)
         self.battle_spoils = battle_spoils.verified(mod)
@@ -296,6 +296,7 @@ class Emitter:
         self.kept = regs.CALLEE_SAVED if callee_saved else frozenset()   # not reloaded after a call
         self.v_locals = v_locals   # recomp/vlocals.py: V registers per function in C locals (0: all in c->v)
         self.uses_patches = False
+        self.uses_patch_math = False
         self.stats = Counter()
         self.unsupported = Counter()
 
@@ -346,7 +347,9 @@ class Emitter:
         for _, words in self.patched[a]:
             lifted = []
             for w in words:
-                if isinstance(w, tuple):   # ('to', word, index)
+                if isinstance(w, tuple) and w[0] == 'call':
+                    lifted.append(Insn('op', code=patches.emit_call_c(w)))
+                elif isinstance(w, tuple):   # ('to', word, index)
                     r = self.mod.lifter.lift(w[1], a)
                     if r.kind not in ('b', 'bcond'):
                         raise patches.PatchError(f'{a:#x}: replacement word {w[1]:08x}@{w[2]} is a {r.kind}')
@@ -684,6 +687,8 @@ class Emitter:
                     text += f' {out}'
                 line += f' if (rt_patch_on[{k}]) {{ {text} }} else'
             self.uses_patches = True
+            if any(isinstance(w, tuple) and w[0] == 'call' for _, raw in self.patched[a] for w in raw):
+                self.uses_patch_math = True
             self.stats['patched_sites'] += 1
             orig = one(i, ins, a, None, out)
             if on_f and ins.kind != 'b':
@@ -804,6 +809,7 @@ def chunk_text(name, number, emitter, fns):
     """C text of one chunk. fns: [(entry, end)]."""
     body, refs = [], set()
     emitter.uses_patches = False
+    emitter.uses_patch_math = False
     for entry, end in fns:
         lines, r = emitter.function(entry, end)
         body.append('\n'.join(lines))
@@ -831,6 +837,8 @@ def chunk_text(name, number, emitter, fns):
         hook_header += '#include "avatar_beard.h"\n'
     if any('grass_empty_' in s for s in body):
         hook_header += '#include "grass_empty.h"\n'
+    if emitter.uses_patch_math:
+        hook_header += '#include "patch_math.h"\n'
     vdef = '#define RT_VLOCALS 1\n' if emitter.v_locals else ''   # runtime/simd.h: the V-locals accessors
     return (header(f'{name} chunk {number:04d}') + vdef + '#include "cpu.h"\n#include "simd.h"\n' + hook_header + '\n'
             + protos + '\n' + '\n\n'.join(body) + '\n')
@@ -1121,14 +1129,14 @@ def main():
                          f'ones (recomp/vlocals.py; default {vlocals.LOCALS}, 0: all in the Cpu)')
     ap.add_argument("--mod-menu-hook", action="store_true", help="validated XCX 2.0.0 registered Online-child insertion")
     ap.add_argument('--avatar-hair-hook', action='store_true',
-                    help='validated XCX 2.0.0 character creator hooks: every hairstyle of both genders on every face, the '
-                         "other gender's fitted to the head (docs/character-creator.md)")
+                    help='does nothing: every lift of the 2.0.0 main has the character creator hooks '
+                         '(docs/character-creator.md). Still accepted so that older commands work')
     ap.add_argument('--emit-cache', action='store_true',
                     help=f'skip chunks whose inputs are unchanged since the last run into --out (<mod>/{EMIT_CACHE}); '
                          'for development builds that keep --out between runs')
     args = ap.parse_args()
     opts = {'reg_locals': args.reg_locals, 'callee_saved': not args.no_callee_saved_trust, 'mod_menu_hook': args.mod_menu_hook,
-            'avatar_hair_hook': args.avatar_hair_hook, 'v_locals': args.v_locals}
+            'v_locals': args.v_locals}
 
     t0 = time.perf_counter()
     mods = layout(args.exefs)
@@ -1157,14 +1165,10 @@ def main():
     native_ui.validate_patches(table)
     if args.mod_menu_hook:
         mod_menu.validate_patches(table)
-    if args.avatar_hair_hook:
-        avatar_hair.validate_patches(table)
-        avatar_beard.validate_patches(table)
+    avatar_hair.validate_patches(table)
+    avatar_beard.validate_patches(table)
     write_if_changed(args.out / 'patches.h', patches.header_text(table, GENERATED_MARKER))
     want = args.modules.split(',')
-    if args.avatar_hair_hook and 'main' not in want:
-        print('avatar beard: main is not in --modules: main_table.c keeps what the last lift of main wrote about the '
-              'Mustache and Beard hooks', file=sys.stderr, flush=True)
     unknown = set(want) - {n for n, _, _ in mods}
     if unknown:
         raise SystemExit(f'not in {args.exefs}: {", ".join(sorted(unknown))}')
@@ -1179,10 +1183,7 @@ def main():
         path = args.exefs / name
         mod = Module(name, path, base, 'c')
         # runtime/romfs_mods.c serves a facial hair head mod only in a build whose main_table.c says it has the hooks
-        beard_hooks = args.avatar_hair_hook and name == 'main' and avatar_beard.verified(mod)
-        if args.avatar_hair_hook and name == 'main' and not beard_hooks:
-            print('avatar beard: main is not the verified 2.0.0 build: no Mustache and Beard hooks, and facial hair head '
-                  'mods are not served', file=sys.stderr, flush=True)
+        beard_hooks = avatar_beard.verified(mod)
         patches.check(table, mod, name)
         starts, dstats = discover(mod, patches.call_targets(table, name, base))
         est = estimate_sizes(mod, starts)

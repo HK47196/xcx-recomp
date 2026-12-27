@@ -14,6 +14,8 @@ int mod_data_page(const char *folder, ModView *out);
 // saved now; done 0: a slider still moving, kept and saved when a done change comes, or by mod_data_page a second
 // after the last change. 0 when there is no such page or field, or the value is out of its range.
 int mod_data_page_set(const char *folder, const char *field, int value, int done);
+// Another number after each change of any page or value: a caller that keeps values reads them again then.
+uint32_t mod_data_pages_version(void);
 // Saves every change not saved yet: the menu calls it when the Mods tab is not shown (a slider held while the tab
 // changed or the menu closed is never let go).
 void mod_data_pages_flush(void);

@@ -88,8 +88,8 @@ def readme_with(text, sec):
 
 
 CHANGELOG = ROOT / 'changelog'
-# The credit at the end of a changelog entry: "(#12, by a, b and c)" or "(by a)".
-_BY = re.compile(r'\((?:#\d+, )?by ([^()]+)\)\s*$')
+# The credit at the end of a changelog entry: "(#12, by a)" or "(#12, #7, by a, b and c)".
+_BY = re.compile(r'\((?:#\d+, )*by ([^()]+)\)\s*$')
 
 
 def problems(runtime=ROOT / 'runtime', readme=README, inc=INC, changelog=CHANGELOG):
@@ -144,7 +144,7 @@ def problems(runtime=ROOT / 'runtime', readme=README, inc=INC, changelog=CHANGEL
             continue
         for n, line in enumerate(entry.read_text(encoding='utf-8-sig').splitlines(), 1):
             m = _BY.search(line) if line.startswith('- ') else None
-            for name in re.split(r',\s*|\s+and\s+', m.group(1)) if m else []:
+            for name in re.split(r',\s*(?:and\s+)?|\s+and\s+', m.group(1)) if m else []:
                 if name not in names:
                     out.append(f'changelog/{entry.name}:{n}: "{name}" built this but is not a collaborator or contributor '
                                f'in runtime/credits.inc: {unknown(name, "add a CREDIT_CONTRIBUTOR line for them")}')

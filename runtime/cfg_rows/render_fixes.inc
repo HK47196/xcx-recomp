@@ -1,7 +1,5 @@
 // Advanced: render fixes and per-draw savings.
 // Rows: runtime/cfg_rows/README.md.
-CFG_ROW("LOD_GUARD", NULL, "1", "0|1", RESTART)
-CFG_CREDIT("LOD_GUARD", NULL, "jmars125", "TotK Recomp")
 CFG_ROW("SUBMIT_WAIT", NULL, "0", "0|1", RESTART)
 CFG_CREDIT("SUBMIT_WAIT", NULL, "jmars125", NULL)
 CFG_ROW("SWAPCHAIN_IMAGES", NULL, "0", "0..8", RESTART)

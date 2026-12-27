@@ -321,6 +321,7 @@ static void test_idle(void) {
     CHECK(coop_session_state(s) == COOP_SESSION_IDLE && !coop_roster_count(s) && !coop_roster_mask(s), "idle: empty");
     CHECK(!coop_session_self(s) && !coop_session_creator(s) && !coop_session_generation(s), "idle: no ids");
     CHECK(!coop_peer(s, 1) && !coop_peer_at_station(s, 1), "idle: no peers");
+    CHECK(!coop_session_capacity(s), "idle: no seats");
     CHECK(!coop_auth_owner(s, COOP_DOMAIN_WORLD) && !coop_auth_is_mine(s, COOP_DOMAIN_ENEMY), "idle: nobody owns");
     CHECK(!coop_session_send(s, 1, COOP_WIRE_STATE, "x", 1) && !coop_session_budget(s, 1), "idle: nothing is sent");
     coop_session_leave(s);
@@ -351,6 +352,7 @@ static void test_join(void) {
     CoopSession *a = game[0].s;
     STORY(&game[0], "S");
     CHECK(coop_session_state(a) == COOP_SESSION_ACTIVE && coop_roster_count(a) == 1, "a room of one is a session");
+    CHECK(coop_session_capacity(a) == COOP_MAX_PEERS, "a transport that names no seats gives the largest room");
     CHECK(coop_session_self(a) == 1 && coop_session_creator(a) == 1 && coop_session_generation(a) == 0x4000,
           "the creator knows itself and the generation");
     CHECK(game[0].log[0].roster_then == 1, "at the start the roster is this game alone");
@@ -495,7 +497,16 @@ static void test_creator_leaves(void) {
               "game %d: idle, nothing kept", i);
         CHECK(coop_session_last_end(s) == (i ? COOP_HUB_CLOSED : COOP_HUB_LEFT), "game %d: why", i);
         CHECK(coop_session_last_generation(s) == 0x4000, "game %d: the generation that ended", i);
+        // what the game that makes the room again needs: who was there, though they are told as left before the end
+        CoopSessionLast last = coop_session_last(s);
+        CHECK(last.self == i + 1 && last.creator == 1 && last.roster == 15 && last.capacity == 4,
+              "game %d: the room that ended: peer %u, creator %u, members %#x, %u seats", i, last.self, last.creator,
+              last.roster, last.capacity);
     }
+    // the lowest peer id left creates the room again; every member works it out alike
+    CHECK(coop_next_creator(15, 1) == 2 && coop_next_creator(13, 1) == 3 && coop_next_creator(9, 1) == 4 &&
+              coop_next_creator(7, 2) == 1 && !coop_next_creator(1, 1) && !coop_next_creator(0, 1),
+          "the next in line");
     int n = game[1].n;
     poll_all();
     CHECK(game[1].n == n, "nothing more is told");

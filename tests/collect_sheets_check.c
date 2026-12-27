@@ -287,6 +287,37 @@ int main(void) {
         free(b);
     }
     free(pg);
+    // a small sheet, as the game's facial hair icon sheets: the footer in the data's last page, no page of its own. It
+    // parses, grows (the grown one has the footer page) and keeps its cells; one whose footer would lie on texture data
+    // or whose section counts neither form is refused.
+    {
+        uint8_t *sl[1];
+        size_t sn = 0, so = 0;
+        uint8_t *big = make_sheet(16, 8, 2, 1, 8, 8, 1, &sn, sl);
+        uint32_t ssize = sn - 2 * 0x1000, sec2 = rd32(big + 0x24);
+        size_t small_n = sn - 0x1000;
+        uint8_t *sm = malloc(small_n);
+        memcpy(sm, big, small_n);
+        memcpy(sm + small_n - 40, big + sn - 40, 40);
+        wr32(sm + sec2 + 0x20, ssize);
+        CollectSheetInfo mi;
+        if (collect_sheet_parse(sm, small_n, &mi) || mi.base != 0x1000 || mi.size != ssize || mi.count != 2)
+            FAIL("a small sheet doesn't parse");
+        wr32(sm + sec2 + 0x20, ssize + 0x800);
+        if (!collect_sheet_parse(sm, small_n, &mi)) FAIL("a section length of neither form is taken");
+        wr32(sm + sec2 + 0x20, ssize);
+        uint8_t *gs = collect_sheet_grow(sm, small_n, 6, NULL, 0, &so);
+        if (!gs || collect_sheet_parse(gs, so, &mi) || mi.h != 24 || mi.count != 6 ||
+            rd32(gs + mi.sec + 0x20) != mi.size + 0x1000 || so != mi.base + mi.size + 0x1000)
+            FAIL("the small sheet doesn't grow");
+        nvn_texdesc sd;
+        memset(&sd, 0, sizeof sd);
+        sd.target = 1, sd.format = 77, sd.width = 16, sd.height = 24, sd.depth = 1, sd.levels = 1;
+        uint8_t lin[64 * 6];
+        nvn_deswizzle(&sd, 0, 0, gs + mi.base, lin, 64);
+        if (memcmp(lin, sl[0], 64 * 2)) FAIL("the small sheet's cells changed");
+        free(gs), free(sm), free(big), free(sl[0]);
+    }
     // the banner plan: mod regions (24 and up) with a banner get 5, 6, ... in the order given, the others the plain
     // cell after those; a region under 24 gets none, and with no mod region there is no plain cell (no sheet to grow)
     {

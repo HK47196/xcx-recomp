@@ -127,7 +127,20 @@ the kill, as offline a party member who stood by does, and the enemy can attack 
 such a kill too, so a kill mission can be done on the owner's game without the owner having fought for it. The battle counter is
 left as the game keeps it; it returned to 0 on both games in every run, and the unit test checks that the owner's row
 counts once however often the enemy takes the fight up, and that the counter is 0 once the dead enemy's list is cleared.
-A Skell's row (the owner riding) comes with step 11.
+**The owner's Skell.** Offline the propagation gives each member two rows, its character (main+0x174eec) and its Skell
+(main+0x1751f8). The step does the same for the owner: after the character's row it adds the Skell of party entry 0
+(main+0x1df58d0, +0x10) with the same call, when there is one. The game's append skips a handle that is already there.
+Without that row a joiner fighting from its Skell beside a riding owner had the enemy released on the owner's game. The
+earlier split-screen mod did the same (its V238, played).
+
+In the game (the Skell save on both games, both riding; the owner 80 m from a level 65 tyrant with 923673 HP; the
+joiner warped 22 m from it, fighting alone with its Skell's Arts; a temporary readout every 2 s on the owner of its
+character's and its Skell's battle counters and of its combat manager):
+
+| Run | Owner |
+|---|---|
+| `s11dn4`, without the Skell's row | Skell counter 0 throughout, combat manager 0 throughout; the character's counter 1 now and then |
+| `s11d5`, with it | character and Skell counters 1 and combat manager 1 for 68 s without a break, until the joiner killed the tyrant; the owner's Battle Spoils window lists its drops |
 
 **A world that goes down.** A joiner's battle counter changes only by the owner's records: the joined game never adds
 a row itself, and each of its counter changes comes from the record reader (the call at main+0x441550 of
@@ -155,6 +168,12 @@ the counter is not 0. A world that goes down on either game parts the two counts
   call at main+0x441550 on this game's player only); a release that would take the counter below 0 is left out too,
   since on a joined game it can only be for a row whose +1 went to a character or a world that is gone. The owner's
   world going down forgets those rows as well.
+- **The room's end** (the owner leaves, or the room closes, while the joiner fights): the owner's releases never come,
+  and the retirement of the copies at the end takes no count away, since their lists do not hold the joiner's player.
+  The joiner stayed in battle to the end of its run, with its battle view and without its minimap, its player's and
+  its Skell's counters at 2 and its combat manager still counting it in (`bl3`). At the session's end the joined game
+  takes the counts left of its player and its Skell (party entry 0) away with the same call
+  (`coop_enemies.c`, `coop_enemies_end`), logged as `this game's player left the owner's battles: the session ended`.
 
 Runs with the warp made once the player is in battle (a temporary plan line): `r10dg`, the owner warps 600 m: the
 joiner logged `left the owner's battles: the owner's world went down (1)` and its counter stayed 0 to the end; `r10dh`,
@@ -163,7 +182,8 @@ end; `r10dj`, the owner's game over: `the owner's world went down (1)` before th
 0 after it, and the next fight counted 1 and 0 again. `r13f`, the joiner alone in two fights, the owner 80 m away and in
 them only through the added row, warps 600 m: the owner's load took 3.0 s (counter 2), and on the joiner `left the
 owner's battles: the owner's world went down (2)` and `the copies here of the owner's party left its battles: the owner's
-world went down (4)`, all counters 0 after it.
+world went down (4)`, all counters 0 after it. `bl4`, the owner's game ends while the joiner fights (counters 3): `the session ended (6)`, all counters 0 and
+the combat manager out of battle right after, the minimap back. No cheats in these runs.
 
 ### A copy defeated (10d)
 
