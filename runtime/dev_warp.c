@@ -48,6 +48,7 @@
 #include "battle_actors.h"
 #include "dev_warp.h"
 #include "mod_events.h"
+#include "hooks.h"
 #include "host.h"
 #include "platform/platform.h"
 #include "test_hooks.h"

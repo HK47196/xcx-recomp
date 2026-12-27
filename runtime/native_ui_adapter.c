@@ -3,6 +3,7 @@
 // exact call site named below and the Online mode asks for it (the connect entry: Co-op or Hybrid; the squad screen: an
 // add-on owns a card). Otherwise the original function runs. Guest access is synchronous on the calling guest thread and
 // no guest pointer is kept.
+#include "hooks.h"
 #include "host.h"
 #include "input.h"
 #include "platform/platform.h"

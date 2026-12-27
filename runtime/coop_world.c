@@ -11,6 +11,7 @@
 // together for hours, so the owner's game sends the values as the adapter's own message for as long as the room is
 // there (coop_game.c), and this file reads and applies them with the same two routines.
 #include "coop_world.h"
+#include "hooks.h"
 
 #include <math.h>
 #include <stdatomic.h>

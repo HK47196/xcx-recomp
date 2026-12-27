@@ -6,6 +6,7 @@
 // follows it (main+0x79e590, main+0x40e600), then step 21, the window's own closing. What was taken is kept for the
 // panel that lists it (spoils_list.h, ui/spoils_panel.cpp).
 #include "cfg.h"
+#include "hooks.h"
 #include "host.h"
 #include "mod_state.h"
 #include "ov.h"

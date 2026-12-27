@@ -1,5 +1,6 @@
 // Starting and ending the game's play session on the co-op provider (coop_start.h).
 #include "coop_start.h"
+#include "hooks.h"
 
 #include <stdatomic.h>
 #include <string.h>

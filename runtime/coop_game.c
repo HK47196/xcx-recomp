@@ -1,5 +1,6 @@
 // The co-op game adapter (coop_game.h, docs/sim-online/provider.md).
 #include "coop_game.h"
+#include "hooks.h"
 
 #include <math.h>
 #include <stdatomic.h>

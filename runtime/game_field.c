@@ -4,6 +4,7 @@
 #include "cfg.h"
 #include "game_field.h"
 #include "game_watch.h"
+#include "hooks.h"
 #include "host.h"
 #include "mod_events.h"
 #include <stdatomic.h>

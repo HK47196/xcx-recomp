@@ -37,6 +37,7 @@
 //
 // Rows are appended, never removed; an owner whose rows should stop applying gives them a when(). Registration may
 // happen at any time from any thread; readers see a row once its count is published.
+#include "hooks.h"
 #include "host.h"
 #include <stdint.h>
 #include <string.h>

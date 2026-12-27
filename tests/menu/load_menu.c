@@ -1,6 +1,7 @@
 // Host test of runtime/load_menu.c on synthetic memory: the row table, the handler hook and the guest calls it makes.
 // No game bytes and no generated code. Build: tests/menu/load_menu_check.py (once with the game name 2.0.0, once with another).
 #define _GNU_SOURCE
+#include "hooks.h"
 #include "host.h"
 #include <assert.h>
 #include <stdarg.h>

@@ -1,4 +1,5 @@
 // One checked XCX DE 2.0.0 Online-child adapter; all guest access is synchronous on its original thread.
+#include "hooks.h"
 #include "host.h"
 #include "mod_menu.h"
 #include "test_hooks.h"

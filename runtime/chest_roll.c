@@ -5,6 +5,7 @@
 // points, added to every rank's chance from DRP_LotRankTable: a chance stops at 100 and one of 0 stays 0. The hook
 // (recomp/field.py) runs before it and adds what the mods answer to "chest-bonus" to w2, so mods only shift the odds the
 // game already rolls: an enemy never leaves a rank it can't drop. With no answer w2 is not touched.
+#include "hooks.h"
 #include "host.h"
 #include "mod_events.h"
 #include "mod_rules.h"

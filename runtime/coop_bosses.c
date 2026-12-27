@@ -26,6 +26,7 @@
 // enabled it) is not asked again: its removal queues the enemy again itself (main+0x382e48..0x382ed8). A copy that died
 // (its HP at 0) is left as the game has it.
 #include "coop_bosses.h"
+#include "hooks.h"
 
 #include <stdatomic.h>
 

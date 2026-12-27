@@ -20,6 +20,7 @@
 // (main+0x26e1950) is not used: only the script commands change it, and a lock also ends without them. Locks without an
 // id are barriers of the area, on from its load; no fight belongs to them, so they don't count.
 #include "cfg.h"
+#include "hooks.h"
 #include "host.h"
 #include "romfs_mods.h"
 #include <stdint.h>

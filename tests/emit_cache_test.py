@@ -168,6 +168,8 @@ class EmitCacheTest(unittest.TestCase):
         """A @c: helper call re-emits only its chunk and only that chunk includes patch_math.h."""
         base = patch_file(self.tmp / 'base.txt')
         self.check('cold', base, FUNCS)
+        for p in sorted((self.cached / 'main').glob('main_0*.c')):
+            self.assertNotIn('#include "hooks.h"', p.read_text(), p.name)
         ema_p = self.tmp / 'ema.txt'
         ema_p.write_text('\n'.join([
             'set a XCX_TEST_A 0',
@@ -187,6 +189,117 @@ class EmitCacheTest(unittest.TestCase):
         inc_after = [p.name for p in sorted((self.cached / 'main').glob('main_0*.c'))
                      if '#include "patch_math.h"' in p.read_text()]
         self.assertEqual(inc_after, [])
+
+    def test_hooks_header_only_when_needed(self):
+        """chunk_text emits #include "hooks.h" for every hooks.h-backed emission path and omits it otherwise."""
+        from types import SimpleNamespace
+        sys.path.insert(0, str(ROOT / 'recomp'))
+        import gen
+        import regions
+        import mod_menu
+        import battle_results
+        import battle_spoils
+        import field
+        import battle_music
+        import file_cancel
+        import load_menu
+        import tutorials
+        import dev_warp
+        import render_lists
+        import layout_files
+        import session_test
+        import coop_hooks
+        import native_ui
+        from lifter import Insn
+
+        base = 0x7000000000
+
+        class StubMod:
+            name, hi = 'main', base + 0x2000000
+            nso = SimpleNamespace(build_id='0' * 40)
+
+            def __init__(self):
+                self.base = base
+                self.insns = {}
+
+            def lift(self, addr):
+                return self.insns.get(addr, Insn('ret'))
+
+        stub = StubMod()
+        e = gen.Emitter(stub, set())
+        plain = gen.chunk_text('main', 0, e, [(base, base + 4)])
+        self.assertNotIn('#include "hooks.h"', plain)
+
+        # A per-feature-header hook (not hooks.h) omits #include "hooks.h".
+        orig_regions = regions.entry
+        try:
+            e.regions = True
+            regions.entry = lambda m, a: 'region_set_current(c);' if a == base else ''
+            feat = gen.chunk_text('main', 0, e, [(base, base + 4)])
+            self.assertIn('#include "regions.h"', feat)
+            self.assertNotIn('#include "hooks.h"', feat)
+        finally:
+            e.regions = False
+            regions.entry = orig_regions
+
+        # All 13 hooks.h-backed entry hook modules.
+        entry_mods = (battle_results, battle_spoils, field, battle_music, file_cancel, load_menu,
+                      tutorials, dev_warp, render_lists, layout_files, session_test, coop_hooks, native_ui)
+        for hm in entry_mods:
+            with self.subTest(module=hm.__name__):
+                table = hm.ENTRIES if hm is native_ui else hm.HOOKS
+                off = next(iter(table))
+                addr = base + off
+                setattr(e, hm.__name__, True)
+                try:
+                    hooked = gen.chunk_text('main', 0, e, [(addr, addr + 4)])
+                    self.assertIn('#include "hooks.h"', hooked)
+                    self.assertIn(hm.entry(stub, addr), hooked)
+                finally:
+                    setattr(e, hm.__name__, False)
+                after = gen.chunk_text('main', 1, e, [(base, base + 4)])
+                self.assertNotIn('#include "hooks.h"', after)
+
+        # coop_hooks.call BL replacement.
+        call_addr = base + coop_hooks.UPDATE_CALL
+        tgt = base + coop_hooks.UPDATE_TARGET
+        e.starts.add(tgt)
+        stub.insns = {call_addr: Insn('bl', target=tgt)}
+        e.coop_hooks = True
+        try:
+            hooked = gen.chunk_text('main', 0, e, [(call_addr, call_addr + 8)])
+            self.assertIn('#include "hooks.h"', hooked)
+            self.assertIn('rt_coop_controller_update', hooked)
+        finally:
+            e.coop_hooks = False
+            stub.insns.clear()
+            e.starts.clear()
+
+        # All 6 mod_menu_hook emission sites.
+        e.mod_menu_hook = True
+        try:
+            for addr, sym in (
+                (mod_menu.ROW_HANDLER, 'rt_mod_menu_row'),
+                (min(mod_menu.LIFETIME), 'rt_mod_menu_invalidate'),
+                (mod_menu.LABEL_ENTRY, 'rt_mod_menu_label'),
+                (mod_menu.BUILD_LABEL, 'rt_mod_menu_message'),
+                (mod_menu.INSTALL, 'rt_mod_menu_install'),
+            ):
+                with self.subTest(mod_menu=sym):
+                    hooked = gen.chunk_text('main', 0, e, [(addr, addr + 4)])
+                    self.assertIn('#include "hooks.h"', hooked)
+                    self.assertIn(sym, hooked)
+            with self.subTest(mod_menu='rt_mod_menu_select'):
+                stub.insns = {a: Insn('op', code='') for a in range(mod_menu.ENTRY, mod_menu.SITE, 4)}
+                hooked = gen.chunk_text('main', 0, e, [(mod_menu.ENTRY, mod_menu.SITE + 4)])
+                self.assertIn('#include "hooks.h"', hooked)
+                self.assertIn('rt_mod_menu_select', hooked)
+        finally:
+            stub.insns.clear()
+            e.mod_menu_hook = False
+
+        after = gen.chunk_text('main', 1, e, [(base, base + 4)])
+        self.assertNotIn('#include "hooks.h"', after)
 
 
 if __name__ == '__main__':

@@ -1,5 +1,6 @@
 // The players of a co-op session in each other's world (coop_players.h, docs/sim-online/players.md).
 #include "coop_players.h"
+#include "hooks.h"
 
 #include <math.h>
 #include <stdarg.h>

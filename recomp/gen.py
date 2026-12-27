@@ -297,6 +297,7 @@ class Emitter:
         self.v_locals = v_locals   # recomp/vlocals.py: V registers per function in C locals (0: all in c->v)
         self.uses_patches = False
         self.uses_patch_math = False
+        self.uses_hooks = False
         self.stats = Counter()
         self.unsupported = Counter()
 
@@ -561,28 +562,38 @@ class Emitter:
             redispatch = f'{MUSTTAIL} rt_dispatch(c);'
             out = [fn_head(fname(entry)), f'    FN_ENTER({hx(entry)});']
             if self.battle_results and (hook := battle_results.entry(mod, entry)):
+                self.uses_hooks = True
                 out.append('    ' + hook)
             if self.battle_spoils and (hook := battle_spoils.entry(mod, entry)):
+                self.uses_hooks = True
                 out.append('    ' + hook)
             if self.field and (hook := field.entry(mod, entry)):
+                self.uses_hooks = True
                 out.append('    ' + hook)
             if self.battle_music and (hook := battle_music.entry(mod, entry)):
+                self.uses_hooks = True
                 out.append('    ' + hook)
             if self.appendage and (hook := appendage.entry(mod, entry)):
                 out.append('    ' + hook)
             if self.save_pages and (hook := save_pages.entry(mod, entry)):
                 out.append('    ' + hook)
             if self.file_cancel and (hook := file_cancel.entry(mod, entry)):
+                self.uses_hooks = True
                 out.append('    ' + hook)
             if self.load_menu and (hook := load_menu.entry(mod, entry)):
+                self.uses_hooks = True
                 out.append('    ' + hook)
             if self.tutorials and (hook := tutorials.entry(mod, entry)):
+                self.uses_hooks = True
                 out.append('    ' + hook)
             if self.dev_warp and (hook := dev_warp.entry(mod, entry)):
+                self.uses_hooks = True
                 out.append('    ' + hook)
             if self.render_lists and (hook := render_lists.entry(mod, entry)):
+                self.uses_hooks = True
                 out.append('    ' + hook)
             if self.layout_files and (hook := layout_files.entry(mod, entry)):
+                self.uses_hooks = True
                 out.append('    ' + hook)
             if self.mod_state and (hook := mod_state.entry(mod, entry)):
                 out.append('    ' + hook)
@@ -593,19 +604,25 @@ class Emitter:
             if self.avatar_beard and (hook := avatar_beard.entry(mod, entry)):
                 out.append('    ' + hook)
             if self.session_test and (hook := session_test.entry(mod, entry)):
+                self.uses_hooks = True
                 out.append('    ' + hook)
             if self.coop_hooks and (hook := coop_hooks.entry(mod, entry)):
+                self.uses_hooks = True
                 out.append('    ' + hook)
             if self.native_ui and (hook := native_ui.entry(mod, entry)):
+                self.uses_hooks = True
                 out.append('    ' + hook)
             if fp.used:
                 out.append('    ' + fp.decl())
 
         if self.mod_menu_hook and entry == mod_menu.ROW_HANDLER:
+            self.uses_hooks = True
             out.append('    if (rt_mod_menu_row(c)) return;')
         if self.mod_menu_hook and entry in mod_menu.LIFETIME:
+            self.uses_hooks = True
             out.append('    rt_mod_menu_invalidate();')
         if self.mod_menu_hook and entry == mod_menu.LABEL_ENTRY:
+            self.uses_hooks = True
             out.append('    uint64_t menu_label = rt_mod_menu_label(c->x[0], c->x[1], c->x[2], c->x[3]);')
 
         def call(t, a):
@@ -615,6 +632,7 @@ class Emitter:
                 if self.regions and (hook := regions.call(mod, a, t)):
                     invoke = hook
                 if self.coop_hooks and (hook := coop_hooks.call(mod, a, t)):
+                    self.uses_hooks = True
                     invoke = hook
                 return f'c->x[30] = {hx(a + 4)}; {spill}{invoke}{reload_call}'
             self.stats['external_calls'] += 1
@@ -722,11 +740,14 @@ class Emitter:
                 emit(None, f'L_{a:x}:;')
             if self.mod_menu_hook and a == mod_menu.SITE:
                 # Read X19 through the register planner; the borrowed pointer never leaves this call.
+                self.uses_hooks = True
                 emit(i, f'    if (rt_mod_menu_select(c->x[19])) goto L_{mod_menu.HANDLED:x};')
             k = ins.kind
             if self.mod_menu_hook and a == mod_menu.BUILD_LABEL:
+                self.uses_hooks = True
                 emit(i, "    c->x[3] = rt_mod_menu_message(c->x[0], c->x[1], c->x[23], c->x[21], c->x[3]);")
             if self.mod_menu_hook and a == mod_menu.INSTALL:
+                self.uses_hooks = True
                 emit(i, '    rt_mod_menu_install(c->x[19]);')
             if self.mod_menu_hook and a == mod_menu.LABEL_TAIL:
                 emit(i, f'    if (menu_label) {{ c->x[1] = menu_label; {jump(mod_menu.RAW_SETTER,i)} }}')
@@ -810,6 +831,7 @@ def chunk_text(name, number, emitter, fns):
     body, refs = [], set()
     emitter.uses_patches = False
     emitter.uses_patch_math = False
+    emitter.uses_hooks = False
     for entry, end in fns:
         lines, r = emitter.function(entry, end)
         body.append('\n'.join(lines))
@@ -818,7 +840,9 @@ def chunk_text(name, number, emitter, fns):
     protos = ''.join(f'void {fname(r)}(Cpu *c);\n' for r in sorted(refs))
     if emitter.uses_patches:
         protos += 'extern uint8_t rt_patch_on[];\n'
-    hook_header = '#include "appendage_glyph.h"\n' if any('appendage_glyph_' in s for s in body) else ''
+    hook_header = '#include "hooks.h"\n' if emitter.uses_hooks else ''
+    if any('appendage_glyph_' in s for s in body):
+        hook_header += '#include "appendage_glyph.h"\n'
     if any('rt_save_pages_' in s for s in body):
         hook_header += '#include "save_pages.h"\n'
     if any('romfs_mod_declines' in s for s in body):

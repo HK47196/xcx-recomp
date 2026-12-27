@@ -16,6 +16,7 @@
 // as its hooks are the 2.0.0 game's too): the addresses are that build's.
 #include "dev_warp.h"
 #include "game_watch.h"
+#include "hooks.h"
 #include "host.h"
 #include "mod_events.h"
 #include "mod_state.h"

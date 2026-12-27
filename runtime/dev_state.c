@@ -60,6 +60,7 @@
 
 #include "dev_state.h"
 #include "flag_store.h"
+#include "hooks.h"
 #include "host.h"
 #include "platform/platform.h"
 

@@ -1,5 +1,6 @@
 // Synthetic descriptor fixtures and real generated selection/text functions, without game descriptor bytes.
 #define _GNU_SOURCE
+#include "hooks.h"
 #include "host.h"
 #include "mod_menu.h"
 #include "mod_settings.h"

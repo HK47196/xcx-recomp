@@ -13,6 +13,7 @@
 // header is written here around our own JPEG, into <profile>/tutorials/, at boot.
 #include "tutorials.h"
 #include "cfg.h"
+#include "hooks.h"
 #include "host.h"
 #include "mod_state.h"
 #include "platform/platform.h"

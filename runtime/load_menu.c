@@ -16,6 +16,7 @@
 // The title then starts the saved game by running the field script "fld_continue" once the request ends with a positive
 // result. The menu does the same when the request it made ends the same way (op 4 asks "has the request ended?").
 // Unlike the title, the menu comes from a running game, so it first clears what the last map jump left (below).
+#include "hooks.h"
 #include "host.h"
 #include "mod_state.h"
 #include "test_hooks.h"

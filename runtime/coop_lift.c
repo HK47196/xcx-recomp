@@ -28,6 +28,7 @@
 // not change because a game joins. Rides made for another game's ride are not counted, so they are not answered in
 // turn.
 #include "coop_lift.h"
+#include "hooks.h"
 
 #include <stdatomic.h>
 #include <string.h>

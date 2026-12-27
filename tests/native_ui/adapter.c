@@ -1,5 +1,6 @@
 // Synthetic fixture for the native Online-screen hooks: a fake squad screen view, a scripted pad and a recording rt_call.
 // No game bytes and no generated code; only the adapter, the registry and the intent queue are real.
+#include "hooks.h"
 #include "host.h"
 #include "message_text.h"
 #include "mod_native_ui.h"

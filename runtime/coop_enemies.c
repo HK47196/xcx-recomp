@@ -22,6 +22,7 @@
 // Hits, deaths and rewards across games are a later step; an enemy the owner removes is removed from the others by the
 // game's own removal of its object.
 #include "coop_enemies.h"
+#include "hooks.h"
 
 #include <math.h>
 #include <stdatomic.h>

@@ -347,6 +347,8 @@ int rt_crowd_available(void);                              // the crowd patch se
 int rt_effects_available(void);
 // Simulated online (sim_online.c): the 2.0.0 update's online play with no server.
 void sim_online_init(void);                                // after rt_patches_init, before hostfn_seal
+// Once from rt_boot after sim_online_init(): the Online mode is applied and the route is fixed (native_ui_adapter.c).
+void rt_native_ui_route_fixed(void);
 int rt_world_loaded(void);   // romfs_mods.c: 1 in the world after the title screen; 0 at the title and before either
 int sim_online_joined(void);                                // the player is in a squad
 int sim_online_connected(void);                             // logged in (Connect to Server) or in a squad

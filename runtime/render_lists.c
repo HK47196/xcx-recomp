@@ -66,6 +66,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+#include "hooks.h"
 #include "host.h"
 #include "platform/platform.h"
 #include "test_hooks.h"

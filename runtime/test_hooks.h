@@ -99,6 +99,9 @@ struct Cpu;
 void game_menu_label(struct Cpu *c);
 void game_menu_label_text(uint32_t level, uint32_t slot, const char *text);
 void game_menu_update(uint64_t menu);
+void dev_grant_frame(struct Cpu *c);       // dev_grant.c: XCX_DEV_GRANT's grants, from rt_dev_warp_frame behind TEST_HOOKS_ON()
+void fight_lab_frame(struct Cpu *c);       // fight_lab.c: the plan line "lab"'s changes, the same way
+void test_avatar_frame(struct Cpu *c);     // test_avatar.c: the calls of the plan lines "face" and "hair", the same way
 void test_traces_init(void);        // test_traces.c: plan lines fnrec and watch
 // save_meta.c, behind TEST_HOOKS_ON() (fs_host.c, a save written): the next present dumps the game data object
 void save_meta_committed(void);

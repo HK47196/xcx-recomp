@@ -172,7 +172,7 @@ class HookSites(unittest.TestCase):
         the console's log line sits behind TEST_HOOKS_ON(), says the same thing a plan waits on, and has no game text."""
         text = (ROOT / 'runtime' / 'dev_warp.c').read_text(encoding='utf-8')
         state = (ROOT / 'runtime' / 'dev_state.c').read_text(encoding='utf-8')   # the load step's hook
-        header = (ROOT / 'runtime' / 'cpu.h').read_text(encoding='utf-8')
+        header = (ROOT / 'runtime' / 'hooks.h').read_text(encoding='utf-8')
         for hook in dev_warp.HOOKS.values():
             name = re.match(r'(\w+)\(c\);', hook).group(1)
             self.assertRegex(text + state, rf'(?m)^void {name}\(Cpu \*c\) \{{', name)
@@ -342,6 +342,52 @@ class HookSites(unittest.TestCase):
         self.check(enemy_index)
         self.mismatch(enemy_index)
         self.refuses(enemy_index, enemy_index.WORDS)
+
+    def test_hooks_header_separation(self):
+        """cpu.h keeps only core lifter primitives and neither cpu.h nor host.h pulls in hooks.h."""
+        import load_menu
+        cpu_h = (ROOT / 'runtime' / 'cpu.h').read_text(encoding='utf-8')
+        host_h = (ROOT / 'runtime' / 'host.h').read_text(encoding='utf-8')
+        hooks_h = (ROOT / 'runtime' / 'hooks.h').read_text(encoding='utf-8')
+        self.assertNotIn('#include "hooks.h"', cpu_h)
+        self.assertNotIn('#include "hooks.h"', host_h)
+        core_protos = set()
+        in_sec = False
+        for line in cpu_h.splitlines():
+            if '// ---- runtime services' in line:
+                in_sec = True
+            if 'static inline void rt_fpcr_threshold' in line:
+                break
+            if in_sec:
+                m = re.match(r'^(?:int|void|uint64_t)\s+(\w+)\s*\(', line)
+                if m:
+                    core_protos.add(m.group(1))
+        self.assertEqual(core_protos, {'rt_dispatch', 'rt_spin_gate', 'rt_svc', 'rt_brk', 'rt_udf', 'rt_ticks'})
+
+        # Every prototype emitted by the 13 hooks.h-backed modules plus mod_menu must be declared in runtime/hooks.h.
+        declared = set(re.findall(r'^(?:int|void|uint64_t)\s+(\w+)\s*\(', hooks_h, re.M))
+        emitted = {'rt_mod_menu_select', 'rt_mod_menu_install', 'rt_mod_menu_invalidate',
+                   'rt_mod_menu_row', 'rt_mod_menu_label', 'rt_mod_menu_message'}
+        hook_modules = (battle_results, battle_spoils, field, battle_music, file_cancel, load_menu,
+                        coop_hooks, tutorials, session_test, dev_warp, render_lists, layout_files, native_ui)
+        for hooks in hook_modules:
+            mod = FakeModule(hooks)
+            for a in addresses(hooks):
+                if hasattr(hooks, 'entry'):
+                    emitted.update(re.findall(r'\brt_\w+(?=\()', hooks.entry(mod, BASE + a) or ''))
+                if hasattr(hooks, 'call'):
+                    w = hooks.WORDS.get(a)
+                    if w is not None and w >> 26 == 0x25:
+                        imm = w & 0x3FFFFFF
+                        target = BASE + a + 4 * (imm - (1 << 26) if imm >> 25 else imm)
+                    else:
+                        target = BASE + 0x100000
+                    try:
+                        text = hooks.call(mod, BASE + a, target) or ''
+                    except AssertionError:
+                        continue
+                    emitted.update(re.findall(r'\brt_\w+(?=\()', text))
+        self.assertEqual(sorted(emitted - declared), [])
 
 
 if __name__ == '__main__':

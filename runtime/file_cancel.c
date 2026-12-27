@@ -9,6 +9,7 @@
 // A job says whether it is in use and who its listener is, and the holder is its own read's listener. So the holder forgets
 // a job that is free or has another listener. The cancel itself (main+0x13a0790) gets only the job, not who asks, so it
 // could not tell. A holder without a job is let go a few steps later, the way of one whose read succeeded.
+#include "hooks.h"
 #include "host.h"
 #include <stdatomic.h>
 

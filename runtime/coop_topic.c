@@ -1,5 +1,6 @@
 // The messaging service behind the co-op session's one topic (coop_topic.h, docs/sim-online/provider.md).
 #include "coop_topic.h"
+#include "hooks.h"
 
 #include <stdatomic.h>
 #include <string.h>

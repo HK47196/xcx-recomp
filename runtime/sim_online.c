@@ -18,6 +18,7 @@
 // run is wholly simulated or wholly as shipped, never half of each.
 #include "cfg.h"
 #include "coop_addon.h"
+#include "hooks.h"
 #include "host.h"
 #include "platform/platform.h"
 #include "test_hooks.h"

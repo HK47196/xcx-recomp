@@ -29,6 +29,7 @@
 // and the notices play as in the game (no holds; nothing covers them). Without that, step 8 holds the character still
 // for as long as they take, ~5 s with a rank-up. A battle's end without spoils stays as this setting has it.
 #include "cfg.h"
+#include "hooks.h"
 #include "host.h"
 #include <stdint.h>
 #include <string.h>
